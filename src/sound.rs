@@ -11,7 +11,7 @@ use windows_sys::Win32::System::Threading::{CreateEventW, WaitForSingleObject};
 use crate::rng::Rng;
 use crate::voxel::Species;
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
 #[repr(u8)]
 pub enum Sfx {
     Step,
@@ -326,6 +326,10 @@ pub struct Sound {
     rng: Rng,
     pub who: Who,
     looped: Option<(Sfx, Who)>,
+    /// The main pet's own recorded or uploaded voices, used instead of the built-in sounds.
+    custom: std::collections::HashMap<Sfx, Arc<[i16]>>,
+    /// Playing for the second pet: its voice stays built-in.
+    as_other: bool,
 }
 
 impl Sound {
@@ -341,6 +345,8 @@ impl Sound {
             rng: Rng::new(),
             who: Who::Animal(Species::Cat),
             looped: None,
+            custom: Default::default(),
+            as_other: false,
         }
     }
 
@@ -370,8 +376,49 @@ impl Sound {
         }
     }
 
+    /// Uses a recorded voice for an action (None goes back to the built-in sound).
+    pub fn set_custom(&mut self, s: Sfx, data: Option<Arc<[i16]>>) {
+        match data {
+            Some(d) => self.custom.insert(s, d),
+            None => self.custom.remove(&s),
+        };
+        // A running loop picks the new voice up on its next change.
+        self.looped = None;
+    }
+
+    /// Plays samples once, even with sounds switched off (a preview the user asked for).
+    pub fn preview(&mut self, data: Arc<[i16]>) {
+        let own = self.volume;
+        self.volume = self.volume.max(0.6);
+        self.with_mix(|m| m.voices.push(Voice { data, pos: 0.0, rate: 1.0, gain: 1.0, looping: false, sfx: None, level: 1.0, fade: 0.0 }));
+        self.volume = own;
+    }
+
+    /// Plays the built-in sound of an action once, even with sounds switched off.
+    pub fn preview_sfx(&mut self, s: Sfx) {
+        let (on, vol) = (self.enabled, self.volume);
+        self.enabled = true;
+        self.volume = vol.max(0.6);
+        self.last = [None; COUNT];
+        self.play(s);
+        self.enabled = on;
+        self.volume = vol;
+    }
+
     pub fn play(&mut self, s: Sfx) {
         if !self.enabled || self.volume <= 0.0 {
+            return;
+        }
+        if let Some(data) = self.custom.get(&s).filter(|_| !self.as_other).cloned() {
+            if self.last[s as usize].is_some_and(|t| t.elapsed() < Duration::from_secs_f32(0.15)) {
+                return;
+            }
+            self.last[s as usize] = Some(Instant::now());
+            self.with_mix(|m| {
+                if !m.voices.iter().any(|v| v.sfx == Some(s)) {
+                    m.voices.push(Voice { data, pos: 0.0, rate: 1.0, gain: 1.0, looping: false, sfx: Some(s), level: 1.0, fade: 0.0 });
+                }
+            });
             return;
         }
         let Some(s) = voice(self.who, s) else { return };
@@ -419,7 +466,9 @@ impl Sound {
     pub fn play_as(&mut self, who: Who, s: Sfx) {
         let own = self.who;
         self.who = who;
+        self.as_other = true;
         self.play(s);
+        self.as_other = false;
         self.who = own;
     }
 
@@ -433,7 +482,7 @@ impl Sound {
         if self.thread.is_none() && want.is_none() {
             return;
         }
-        let data = want.and_then(|(s, who)| loop_clip(s, who)).map(samples);
+        let data = want.and_then(|(s, who)| self.custom.get(&s).cloned().or_else(|| loop_clip(s, who).map(samples)));
         let step = 1.0 / (0.25 * RATE as f32);
         self.with_mix(|m| {
             for v in m.voices.iter_mut().filter(|v| v.looping) {

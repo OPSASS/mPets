@@ -11,7 +11,7 @@ use crate::win::{self, Dib, EvKind, PetWindow, WinKind};
 /// What the user picked in the import window.
 pub struct Request {
     pub path: PathBuf,
-    /// The image is a 4-view turnaround sheet (front, right, back, left).
+    /// The image is a turnaround sheet with 4 or 8 views.
     pub three_d: bool,
     pub human: bool,
 }
@@ -25,15 +25,15 @@ const GEMINI: &str = "https://gemini.google.com/app";
 
 const PROMPT_2D_PERSON: &str = "Draw one full-body character in cute pixel-art game sprite style: a person standing in side view, facing right. Whole body visible from head to feet, arms relaxed and slightly away from the body, legs slightly apart. Plain pure white background, no shadow, no text, no other objects, the character centered. If I attached a photo, make the character look like the person in it.";
 const PROMPT_2D_PET: &str = "Draw one full-body character in cute pixel-art game sprite style: a pet animal standing on its legs in side view, facing right. Whole body visible including tail and paws. Plain pure white background, no shadow, no text, no other objects, the character centered. If I attached a photo, make it look like the pet in it.";
-const PROMPT_3D_PERSON: &str = "Make a character turnaround sheet of one cute chibi 3D person: 4 views in a single row, left to right: front view, right side view (facing right), back view, left side view (facing left). Same standing pose and same size in every view, arms slightly away from the body, whole body visible, clear empty space between the views. Plain pure white background, no shadow, no text, no labels. If I attached a photo, make the character look like the person in it.";
-const PROMPT_3D_PET: &str = "Make a character turnaround sheet of one cute chibi 3D pet animal: 4 views in a single row, left to right: front view, right side view (facing right), back view, left side view (facing left). Same standing pose and same size in every view, whole body visible including tail and paws, clear empty space between the views. Plain pure white background, no shadow, no text, no labels. If I attached a photo, make it look like the pet in it.";
+const PROMPT_3D_PERSON: &str = "Make a character turnaround sheet of one cute chibi 3D person with 8 views, in two rows of four. Top row, left to right: 1) facing the viewer, 2) three-quarter view turned to face the right side of the image, 3) side view facing right, 4) three-quarter back view facing away to the right. Bottom row, left to right: 5) back view, 6) three-quarter back view facing away to the left, 7) side view facing left, 8) three-quarter view turned to face the left side of the image. Same standing pose and same size in every view, arms held a little away from the body, whole body visible, clear empty space between all views. Plain pure white background, no shadow, no text, no labels or numbers. If I attached a photo, make the character look like the person in it.";
+const PROMPT_3D_PET: &str = "Make a character turnaround sheet of one cute chibi 3D pet animal with 8 views, in two rows of four. Top row, left to right: 1) facing the viewer, 2) three-quarter view turned to face the right side of the image, 3) side view facing right, 4) three-quarter back view facing away to the right. Bottom row, left to right: 5) back view, 6) three-quarter back view facing away to the left, 7) side view facing left, 8) three-quarter view turned to face the left side of the image. Same standing pose and same size in every view, whole body visible including tail and paws, clear empty space between all views. Plain pure white background, no shadow, no text, no labels or numbers. If I attached a photo, make it look like the pet in it.";
 const PROMPTS: [&str; 4] = [PROMPT_2D_PERSON, PROMPT_2D_PET, PROMPT_3D_PERSON, PROMPT_3D_PET];
 
 const STEP1: &str = "1. Chép câu lệnh (prompt) cho AI:";
 const STEP2: &str = "2. Mở trang tạo ảnh, dán câu lệnh (Ctrl+V) rồi gửi. Gửi kèm ảnh thật để giống hơn.";
 const STEP3: &str = "3. AI vẽ xong: bấm vào ảnh rồi nút Tải xuống (hoặc chuột phải → Lưu ảnh) để lưu về máy.";
 const NOTE_2D: &str = "Ảnh cần 1 nhân vật đứng nghiêng, nền trắng.";
-const NOTE_3D: &str = "Ảnh cần 4 góc nhìn xếp một hàng: trước, phải, sau, trái.";
+const NOTE_3D: &str = "Ảnh cần 8 góc nhìn, 2 hàng x 4 (ảnh 4 góc một hàng vẫn dùng được).";
 
 type Rect = (i32, i32, i32, i32);
 

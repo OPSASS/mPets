@@ -332,8 +332,8 @@ fn two_pets_square_up_fight_and_stop() {
     let (mut puffs, mut closest) = (0, f32::MAX);
     let mut t = 0.0;
     while t < 12.0 && (s.pet.social().is_some() || b.social().is_some()) {
-        s.pet.buddy = Some(Buddy { x: b.x, y: b.y, half_w: b.half_w() });
-        b.buddy = Some(Buddy { x: s.pet.x, y: s.pet.y, half_w: s.pet.half_w() });
+        s.pet.buddy = Some(Buddy { x: b.x, y: b.y, half_w: b.half_w(), toy: None });
+        b.buddy = Some(Buddy { x: s.pet.x, y: s.pet.y, half_w: s.pet.half_w(), toy: None });
         s.pet.update(0.05, &s.inp, &s.world, &mut s.props, &mut s.mis, &mut s.rng);
         b.update(0.05, &s.inp, &s.world, &mut bp, &mut s.mis, &mut s.rng);
         puffs += s.pet.particles.iter().filter(|p| p.glyph == Glyph::Puff).count();
@@ -453,4 +453,66 @@ fn free_roam_walks_diagonally_and_stays_on_screen() {
     s.pet.path = None;
     s.run(0.15, |_, _, _, _| {});
     assert!(s.pet.mode != Mode::Air && (s.pet.y - held).abs() < 2.0, "no gravity while roaming: {held} -> {} {:?}", s.pet.y, s.pet.mode);
+}
+
+#[test]
+fn the_friend_joins_in_and_bats_the_toy() {
+    let mut s = Sim::new(false);
+    let floor = s.world.surfaces.iter().find(|f| f.hwnd == 0).copied().unwrap();
+    let mut b = Pet::new(0.0, 0.0);
+    b.companion = true;
+    b.set_body(96.0, 68.0);
+    b.put_on(floor, s.pet.x + 350.0);
+    let mut bp = Props::new();
+    bp.s = 5.0;
+    s.start(Activity::Ball);
+    b.start_social(Social::Play, &mut bp, &mut s.mis);
+    let mut kicks = 0;
+    let mut t = 0.0;
+    while t < 30.0 {
+        let toy = s.props.ball.as_ref().map(|t| (t.x, t.y, t.grounded() && !t.held));
+        b.buddy = Some(Buddy { x: s.pet.x, y: s.pet.y, half_w: s.pet.half_w(), toy });
+        s.pet.update(0.05, &s.inp, &s.world, &mut s.props, &mut s.mis, &mut s.rng);
+        b.update(0.05, &s.inp, &s.world, &mut bp, &mut s.mis, &mut s.rng);
+        s.props.update(0.05, &s.world, s.inp.cursor);
+        if std::env::var_os("MPETS_TRACE").is_some() && (t * 20.0) as i32 % 20 == 0 {
+            eprintln!("{t:.1} b {:?} {:?} x={:.0} y={:.0} | ball {:?}", b.mode, b.social(), b.x, b.y, toy);
+        }
+        if let (Some(d), Some(ball)) = (b.want_kick.take(), s.props.ball.as_mut()) {
+            ball.vx = d * 300.0;
+            ball.vy = -200.0;
+            ball.ground = None;
+            kicks += 1;
+        }
+        t += 0.05;
+    }
+    assert!(kicks >= 1, "the friend gets to the toy and bats it: {kicks}");
+}
+
+#[test]
+fn a_roaming_pet_moved_by_the_user_carries_on_from_where_it_was_put() {
+    let mut s = Sim::new(false);
+    let v = s.world.virt;
+    s.pet.roam = true;
+    s.pet.roam_area = [v.left as f32, v.top as f32, v.right as f32, s.pet.y];
+    s.pet.start_path(v.left as f32 + 200.0, v.top as f32 + 250.0);
+    s.run(1.0, |_, _, _, _| {});
+    assert!(s.pet.path.is_some());
+    // Picked up and dropped far away from its route.
+    let area = windows_sys::Win32::Foundation::RECT { left: v.left, top: v.top, right: v.right, bottom: v.bottom };
+    let drop = (v.right as f32 - 300.0, v.top as f32 + 500.0);
+    s.pet.press((s.pet.x, s.pet.y - 20.0));
+    s.pet.drag_move((drop.0, drop.1 - 20.0), 1.0, area);
+    s.pet.drag_move((drop.0, drop.1 - 20.0), 1.3, area);
+    let (w, r) = (&s.world as *const World, &mut s.rng as *mut Rng);
+    // SAFETY: separate fields of `s`.
+    unsafe { s.pet.release((drop.0, drop.1 - 20.0), 2.0, &*w, &mut s.props, &mut s.mis, &mut *r) };
+    let landed = (s.pet.x, s.pet.y);
+    let mut biggest = 0.0f32;
+    let mut last = landed;
+    s.run(3.0, |pet, _, _, _| {
+        biggest = biggest.max((pet.x - last.0).abs() + (pet.y - last.1).abs());
+        last = (pet.x, pet.y);
+    });
+    assert!(biggest < 30.0, "no jump back onto the old route: {biggest}");
 }

@@ -892,6 +892,28 @@ pub fn popup_menu(hwnd: HWND, items: &[Item]) -> u32 {
     }
 }
 
+/// File picker for a WAV sound.
+pub fn open_wav_dialog(owner: HWND) -> Option<PathBuf> {
+    let filter: Vec<u16> = "Âm thanh WAV (*.wav) *.wav  ".encode_utf16().collect();
+    let title = wide("Chọn file âm thanh WAV");
+    let mut file = vec![0u16; 1024];
+    unsafe {
+        let mut ofn: OPENFILENAMEW = zeroed();
+        ofn.lStructSize = size_of::<OPENFILENAMEW>() as u32;
+        ofn.hwndOwner = owner;
+        ofn.lpstrFilter = filter.as_ptr();
+        ofn.lpstrFile = file.as_mut_ptr();
+        ofn.nMaxFile = file.len() as u32;
+        ofn.lpstrTitle = title.as_ptr();
+        ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
+        if GetOpenFileNameW(&mut ofn) == 0 {
+            return None;
+        }
+    }
+    let n = file.iter().position(|&c| c == 0).unwrap_or(file.len());
+    Some(PathBuf::from(String::from_utf16_lossy(&file[..n])))
+}
+
 pub fn open_image_dialog(owner: HWND) -> Option<PathBuf> {
     let filter: Vec<u16> = "Ảnh (*.png;*.jpg;*.jpeg;*.webp;*.bmp)\0*.png;*.jpg;*.jpeg;*.webp;*.bmp\0\0"
         .encode_utf16()

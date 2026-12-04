@@ -50,7 +50,7 @@ pub struct Config {
     pub three_d: bool,
     /// Which built-in animal (when not a person or a photo).
     pub species: Species,
-    /// The photo character is a 4-view turnaround (files `..._v0.png` .. `..._v3.png`).
+    /// The photo character is a turnaround of 4 or 8 views (files `..._v0.png` onwards).
     pub photo_3d: bool,
     /// A second, companion animal that keeps the pet company.
     pub friend: Option<Species>,

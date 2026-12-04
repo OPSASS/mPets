@@ -22,6 +22,7 @@ mod sound;
 mod speech;
 mod talk;
 mod update;
+mod voice;
 mod win;
 mod voxel;
 mod world;
@@ -219,6 +220,7 @@ mod cmd {
     pub const FRIEND_LAST: u32 = 125;
     pub const SHOP: u32 = 126;
     pub const ROAM: u32 = 127;
+    pub const VOICE: u32 = 128;
     pub const AUTOSTART: u32 = 78;
     pub const DRESS: u32 = 79;
     pub const TALK0: u32 = 80;
@@ -406,9 +408,8 @@ fn load_character(cfg: &Config) -> Character {
     }
     if let Some(p) = &cfg.character {
         if cfg.photo_3d {
-            let views: Vec<image::RgbaImage> =
-                (0..builder::SHEET_VIEWS).filter_map(|i| image::open(builder::view_path(p, i)).ok()).map(|i| i.to_rgba8()).collect();
-            if views.len() == builder::SHEET_VIEWS {
+            let views: Vec<image::RgbaImage> = builder::sheet_views(p).iter().filter_map(|v| image::open(v).ok()).map(|i| i.to_rgba8()).collect();
+            if views.len() == 4 || views.len() == 8 {
                 return Character::from_views(&views, cfg.style, cfg.size);
             }
         }
@@ -481,6 +482,9 @@ impl App {
         pet.brain = Brain::new(Personality::from_index(pers), cfg.energy, cfg.affection);
         let mut sound = Sound::new(cfg.sound, cfg.volume as f32 / 100.0);
         sound.who = who_of(&cfg);
+        for (sfx, data) in voice::load_all() {
+            sound.set_custom(sfx, Some(data));
+        }
         let speech = Speech::new(win::system_scale());
         let talker = Talker::new(persona(&cfg));
         let chat_t = rng.range(4.0, 8.0);
@@ -598,8 +602,30 @@ impl App {
     fn socialize(&mut self, dt: f32) {
         let Some(f) = &mut self.friend else { return };
         let (a, b) = (&mut self.pet, &mut f.pet);
-        a.buddy = Some(pet::Buddy { x: b.x, y: b.y, half_w: b.half_w() });
-        b.buddy = Some(pet::Buddy { x: a.x, y: a.y, half_w: a.half_w() });
+        // Each pet sees the other one's toy, so whoever is not playing can join in.
+        let toy_of = |p: &Props| p.ball.as_ref().map(|t| (t.x, t.y, t.grounded() && !t.held)).or(p.toy.as_ref().map(|t| (t.x, t.y, false)));
+        let (toy_a, toy_b) = (toy_of(&self.props), toy_of(&f.props));
+        a.buddy = Some(pet::Buddy { x: b.x, y: b.y, half_w: b.half_w(), toy: toy_b });
+        b.buddy = Some(pet::Buddy { x: a.x, y: a.y, half_w: a.half_w(), toy: toy_a });
+        // A pet that joined in bats the other one's toy about.
+        let rng = &mut self.rng;
+        let mut kick = |dir: Option<f32>, props: &mut Props| {
+            if let (Some(d), Some(t)) = (dir, props.ball.as_mut().filter(|t| !t.held)) {
+                t.vx = d * rng.range(250.0, 500.0);
+                t.vy = -rng.range(150.0, 400.0);
+                t.ground = None;
+            }
+        };
+        kick(b.want_kick.take(), &mut self.props);
+        kick(a.want_kick.take(), &mut f.props);
+        let free = |p: &Pet| p.activity == Activity::None && p.ground().is_some() && p.calm();
+        if !self.fighting {
+            if matches!(a.activity, Activity::Ball | Activity::Toy) && toy_a.is_some() && free(b) {
+                b.start_social(Social::Play, &mut f.props, &mut self.mis);
+            } else if matches!(b.activity, Activity::Ball | Activity::Toy) && toy_b.is_some() && free(a) && !a.human {
+                a.start_social(Social::Play, &mut self.props, &mut self.mis);
+            }
+        }
         if self.fighting {
             if a.social() != Some(Social::Fight) && b.social() != Some(Social::Fight) {
                 self.fighting = false;
@@ -630,7 +656,14 @@ impl App {
             self.fighting = true;
             a.start_social(Social::Fight, props, mis);
             b.start_social(Social::Fight, &mut f.props, mis);
-        } else if r < 0.6 {
+        } else if r < 0.45 && !a.human {
+            // Get a toy out and play with it together (the other one joins in next tick).
+            if self.rng.chance(0.5) {
+                a.start_ball(props::BallKind::Ball, props, mis);
+            } else {
+                b.start_ball(props::BallKind::Ball, &mut f.props, mis);
+            }
+        } else if r < 0.7 {
             a.start_social(Social::Greet, props, mis);
             b.start_social(Social::Greet, &mut f.props, mis);
             if a.human {
@@ -1973,6 +2006,7 @@ impl App {
             Item::Cmd(cmd::SUMMON, "Gọi pet tới đây", false),
             Item::Cmd(cmd::PROFILE, "Hồ sơ pet (tên, ngoại hình, xưng hô)...", false),
             Item::Cmd(cmd::SHOP, "Cửa hàng trang phục, phụ kiện...", false),
+            Item::Cmd(cmd::VOICE, "Giọng của pet (ghi âm, tải file)...", false),
             Item::Sep,
             Item::Sub("Trò chuyện", talk),
             Item::Sub("Mức tự sinh hoạt", auto),
@@ -2093,6 +2127,7 @@ impl App {
             }
             cmd::PROFILE => self.edit_profile(),
             cmd::SHOP => self.open_shop(),
+            cmd::VOICE => voice::run(&self.ch, &mut self.sound),
             cmd::ROAM => {
                 self.cfg.roam = !self.cfg.roam;
                 self.save();
@@ -2302,9 +2337,9 @@ impl App {
                 // Remove the previous cut-out(s) made by the app.
                 if let Some(old) = self.cfg.character.take() {
                     if old.starts_with(config::characters_dir()) {
-                        let n = if self.cfg.photo_3d { builder::SHEET_VIEWS } else { 1 };
-                        for i in 0..n {
-                            let _ = std::fs::remove_file(if self.cfg.photo_3d { builder::view_path(&old, i) } else { old.clone() });
+                        let files = if self.cfg.photo_3d { builder::sheet_views(&old) } else { vec![old.clone()] };
+                        for f in files {
+                            let _ = std::fs::remove_file(f);
                         }
                     }
                 }

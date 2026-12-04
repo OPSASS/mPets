@@ -105,6 +105,8 @@ pub enum Social {
     Flee,
     /// Arch, hiss and scuffle.
     Fight,
+    /// Join in when the user plays with the other pet: run after its toy and bat it about.
+    Play,
 }
 
 /// A curved walk across the screen (free-roam mode): a quadratic Bézier from `a` to `b`.
@@ -133,6 +135,8 @@ pub struct Buddy {
     pub x: f32,
     pub y: f32,
     pub half_w: f32,
+    /// The toy the other pet is playing with: x, y, lying on the ground.
+    pub toy: Option<(f32, f32, bool)>,
 }
 
 /// High-level state of the pet (one at a time); effects like emotes or the dream bubble run on top.
@@ -388,6 +392,9 @@ pub struct Pet {
     path: Option<RoamPath>,
     /// Direction of travel while roaming (yaw), so the 3D figure faces where it goes.
     roam_yaw: Option<f32>,
+    /// Wants to kick the other pet's toy this way (the app applies it to that toy).
+    pub want_kick: Option<f32>,
+    toy_cd: f32,
     /// Dog fetch: 0 off, 1 carrying the ball to the cursor, 2 waiting for the next throw.
     fetch: u8,
     fetch_t: f32,
@@ -536,6 +543,8 @@ impl Pet {
             roam_area: [0.0, 0.0, 1920.0, 1040.0],
             path: None,
             roam_yaw: None,
+            want_kick: None,
+            toy_cd: 0.0,
             fetch: 0,
             fetch_t: 0.0,
             activity: Activity::None,
@@ -1427,6 +1436,9 @@ impl Pet {
             self.ground = None;
             self.wall = None;
             self.climb_goal = None;
+            // Picked up mid-walk: the old route is dropped, it sets off afresh from where it lands.
+            self.path = None;
+            self.roam_yaw = None;
             self.particles.retain(|p| p.glyph != Glyph::Zed);
             self.samples.clear();
             self.sink = 0.0;
@@ -2543,6 +2555,51 @@ impl Pet {
                     self.ensure(Mode::Sit);
                 }
             }
+            Social::Play => {
+                let Some((tx, ty, grounded)) = b.toy else {
+                    // The toy may not be out yet: wait a moment before giving up.
+                    if self.act_t < 3.0 {
+                        face(self);
+                        self.ensure(Mode::Watch);
+                        return;
+                    }
+                    self.end_activity(props, mis);
+                    self.set_mode(Mode::Happy, 1.0);
+                    return;
+                };
+                self.toy_cd -= dt;
+                if self.act_t > 60.0 {
+                    self.end_activity(props, mis);
+                    return;
+                }
+                if self.mode == Mode::Kick && self.timer > 0.0 {
+                    return;
+                }
+                let dxt = tx - self.x;
+                let near = dxt.abs() < self.half_w + 24.0 && (ty - self.y).abs() < 40.0;
+                if near {
+                    if dxt.abs() > 1.0 {
+                        self.facing = dxt.signum();
+                    }
+                    if grounded && self.toy_cd <= 0.0 {
+                        self.toy_cd = rng.range(0.8, 1.6);
+                        self.want_kick = Some(self.facing);
+                        self.sfx(Sfx::Play);
+                        self.set_mode(Mode::Kick, 0.3);
+                    } else {
+                        self.ensure(Mode::Watch);
+                    }
+                    return;
+                }
+                if self.roam {
+                    self.roam_to(tx - dxt.signum() * self.half_w, ty);
+                } else if (ty - self.y).abs() < 10.0 {
+                    self.go_toward(tx, self.run_speed() * 0.8, dt, world, rng, 0.0, Mode::Chase);
+                } else {
+                    face(self);
+                    self.ensure(Mode::Watch);
+                }
+            }
             Social::Fight => match self.phase {
                 0 => {
                     if level && dx.abs() > gap * 0.95 && self.act_t < 5.0 {
@@ -2627,7 +2684,7 @@ impl Pet {
         let on_it = hwnd.is_some_and(|h| h != 0 && h == g.hwnd);
         let same = (on_it || (g.y as f32 - ty).abs() <= 3.0) && tx >= g.left as f32 - 2.0 && tx <= g.right as f32 + 2.0;
         if self.roam && !same {
-            self.start_path(tx, ty);
+            self.roam_to(tx, ty);
             return false;
         }
         if same {
@@ -2959,14 +3016,17 @@ impl Pet {
             if dx.abs() > 1.0 {
                 self.facing = dx.signum();
             }
-            self.ensure(Mode::Watch);
+            // Keep running while it bounces close by; only stop to watch a high throw.
+            if !(self.mode == Mode::Chase && b.y > self.y - self.body_h * 2.0) {
+                self.ensure(Mode::Watch);
+            }
             return;
         }
         let bg: Surface = b.ground.unwrap();
         let (bx, by) = (b.x, b.y);
         if self.roam {
-            if self.path.is_none() && self.act_over() {
-                self.start_path(bx - dx.signum() * (self.half_w + r), by);
+            if self.act_over() {
+                self.roam_to(bx - dx.signum() * (self.half_w + r), by);
             }
             return;
         }
@@ -3155,8 +3215,41 @@ impl Pet {
         }
     }
 
+    /// Free-roam: heads for (tx, ty). Once a path ends short of it (the spot lies at the
+    /// screen edge, or is only a few pixels off) the pet simply steps onto it, so walking to
+    /// a bowl, basin or toy always arrives instead of running on the spot forever.
+    fn roam_to(&mut self, tx: f32, ty: f32) {
+        if self.path.is_some() {
+            return;
+        }
+        let (dx, dy) = (tx - self.x, ty - self.y);
+        if dx * dx + dy * dy > 40.0 * 40.0 {
+            self.start_path(tx, ty);
+            if let Some(p) = self.path {
+                // The path ends where the work area allows; that counts as arriving too.
+                let (ex, ey) = p.b;
+                if (ex - tx).abs() > 1.0 || (ey - ty).abs() > 1.0 {
+                    self.path = Some(RoamPath { b: (ex, ey), ..p });
+                }
+                return;
+            }
+        }
+        self.x = tx;
+        self.y = ty;
+        self.roam_ground();
+        self.roam_yaw = None;
+    }
+
     fn follow_path(&mut self, dt: f32) {
         let Some(mut p) = self.path else { return };
+        // Moved by something else (dragged, summoned): forget the old route instead of
+        // snapping back onto it.
+        let (ex, ey) = p.at(p.t);
+        if (ex - self.x).abs() + (ey - self.y).abs() > 20.0 {
+            self.path = None;
+            self.roam_yaw = None;
+            return;
+        }
         let fast = self.mode == Mode::Chase || self.pace > 1.6 || self.activity != Activity::None;
         let speed = if fast { self.run_speed() * 0.8 } else { self.walk_speed() * self.pace.max(0.8) };
         p.t = (p.t + speed * dt / p.len.max(1.0)).min(1.0);
@@ -3188,6 +3281,8 @@ impl Pet {
             // No gravity in free-roam: it stays where it was let go or thrown.
             self.vx = 0.0;
             self.vy = 0.0;
+            self.path = None;
+            self.roam_yaw = None;
             self.roam_ground();
             self.set_mode(Mode::Sit, 1.0);
             return;

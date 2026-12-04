@@ -254,11 +254,12 @@ impl Character {
         c
     }
 
-    /// A photo character that turns: built from 4 imported views (front, right, back, left).
+    /// A photo character that turns: built from imported views, either 4 (front, right, back,
+    /// left) or 8 (front, front-right, right, back-right, back, back-left, left, front-left).
     pub fn from_views(views: &[RgbaImage], style: Style, size: usize) -> Self {
         let chars: Vec<Character> = views.iter().map(|v| Character::from_cutout(v, style, size)).collect();
-        // Yaw of each view: front faces the viewer (PI/2), right faces right (0), back PI*1.5, left PI.
-        let yaws = [90.0f32, 0.0, 270.0, 180.0];
+        // Yaw (degrees) each view shows: 0 faces right, 90 faces the viewer, 180 left, 270 away.
+        let yaws: &[f32] = if chars.len() >= 8 { &[90.0, 45.0, 0.0, 315.0, 270.0, 225.0, 180.0, 135.0] } else { &[90.0, 0.0, 270.0, 180.0] };
         let turn_map = std::array::from_fn(|v| {
             let a = v as f32 * 360.0 / voxel::VIEWS as f32;
             let d = |y: f32| ((a - y).rem_euclid(360.0)).min((y - a).rem_euclid(360.0));
@@ -271,7 +272,7 @@ impl Character {
             turn.push((c.frames, c.map));
         }
         // Metrics (size, eyes, head) come from the right-side view when there is one.
-        let side = 1.min(turn.len() - 1);
+        let side = yaws.iter().position(|y| *y == 0.0).unwrap_or(0).min(turn.len() - 1);
         base.frames = turn[side].0.clone();
         base.map = turn[side].1;
         base.max_w = turn.iter().flat_map(|v| v.0.iter()).map(|f| f.w).max().unwrap_or(1);

@@ -32,8 +32,8 @@ pub fn import(src: &Path, out_dir: &Path) -> Result<PathBuf, String> {
     Ok(path)
 }
 
-/// Number of views in a turnaround sheet: front, right side, back, left side.
-pub const SHEET_VIEWS: usize = 4;
+/// Most views a turnaround sheet can have (8: every 45 degrees); 4 is the small layout.
+pub const MAX_VIEWS: usize = 8;
 
 /// Path of view `i` of an imported turnaround sheet, given the path of view 0.
 pub fn view_path(first: &Path, i: usize) -> PathBuf {
@@ -41,21 +41,29 @@ pub fn view_path(first: &Path, i: usize) -> PathBuf {
     PathBuf::from(s.replacen("_v0.png", &format!("_v{i}.png"), 1))
 }
 
-/// Imports a 4-view turnaround sheet: splits it into the views, removes the background of
-/// each and saves them as `..._v0.png` .. `..._v3.png`. Returns the path of view 0.
+/// The saved views of an imported sheet (4 or 8), in sheet order.
+pub fn sheet_views(first: &Path) -> Vec<PathBuf> {
+    (0..MAX_VIEWS).map(|i| view_path(first, i)).take_while(|p| p.exists()).collect()
+}
+
+/// Imports a turnaround sheet: 4 views in a row (front, right, back, left) or 8 views in two
+/// rows of four (front, front-right, right, back-right / back, back-left, left, front-left).
+/// Splits it, removes the background of each view and saves them as `..._v0.png` onwards.
+/// Returns the path of view 0.
 pub fn import_sheet(src: &Path, out_dir: &Path) -> Result<PathBuf, String> {
     let img = image::open(src).map_err(|e| format!("Không đọc được ảnh: {e}"))?.to_rgba8();
     let (w0, h0) = img.dimensions();
-    let k = (MAX_DIM as f32 / h0 as f32).min(MAX_DIM as f32 * SHEET_VIEWS as f32 / w0 as f32).min(1.0);
+    // Each view keeps up to MAX_DIM pixels of height.
+    let k = (MAX_DIM as f32 * 2.0 / h0 as f32).min(MAX_DIM as f32 * 4.0 / w0 as f32).min(1.0);
     let img = if k < 1.0 {
         imageops::resize(&img, ((w0 as f32 * k) as u32).max(1), ((h0 as f32 * k) as u32).max(1), imageops::FilterType::Triangle)
     } else {
         img
     };
-    let spans = split_views(&img);
-    let views: Vec<RgbaImage> = spans
+    let cells = split_sheet(&img);
+    let views: Vec<RgbaImage> = cells
         .iter()
-        .map(|&(x0, x1)| cut_out(&imageops::crop_imm(&img, x0, 0, x1 - x0, img.height()).to_image()))
+        .map(|&(x0, y0, x1, y1)| cut_out(&imageops::crop_imm(&img, x0, y0, x1 - x0, y1 - y0).to_image()))
         .collect::<Result<_, _>>()?;
     // Same height for every view, so the figure keeps its size while turning.
     let h = views[0].height();
@@ -74,50 +82,72 @@ pub fn import_sheet(src: &Path, out_dir: &Path) -> Result<PathBuf, String> {
     Ok(first)
 }
 
-/// Column ranges of the views in a sheet: the widest runs of non-background columns,
-/// or equal slices when the views touch.
-fn split_views(img: &RgbaImage) -> Vec<(u32, u32)> {
+/// Background colour of a sheet (average of its corners) and an "is this pixel drawn" test.
+fn inked(img: &RgbaImage) -> impl Fn(u32, u32) -> bool + '_ {
     let (w, h) = img.dimensions();
     let corners = [img.get_pixel(0, 0), img.get_pixel(w - 1, 0), img.get_pixel(0, h - 1), img.get_pixel(w - 1, h - 1)];
     let bg: [i32; 3] = std::array::from_fn(|c| corners.iter().map(|p| p[c] as i32).sum::<i32>() / 4);
-    let ink = |x: u32| {
-        (0..h).step_by(2).any(|y| {
-            let p = img.get_pixel(x, y);
-            p[3] > 40 && (0..3).map(|c| (p[c] as i32 - bg[c]).abs()).sum::<i32>() > 60
-        })
-    };
-    let mut runs: Vec<(u32, u32)> = Vec::new();
+    move |x, y| {
+        let p = img.get_pixel(x, y);
+        p[3] > 40 && (0..3).map(|c| (p[c] as i32 - bg[c]).abs()).sum::<i32>() > 60
+    }
+}
+
+/// Runs of `true` in `0..n`, joining gaps up to `gap` and dropping runs shorter than `min`.
+fn runs(n: u32, gap: u32, min: u32, on: impl Fn(u32) -> bool) -> Vec<(u32, u32)> {
+    let mut out: Vec<(u32, u32)> = Vec::new();
     let mut start = None;
-    for x in 0..=w {
-        let on = x < w && ink(x);
-        match (on, start) {
-            (true, None) => start = Some(x),
+    for i in 0..=n {
+        match (i < n && on(i), start) {
+            (true, None) => start = Some(i),
             (false, Some(s)) => {
-                runs.push((s, x));
+                match out.last_mut() {
+                    Some(l) if s - l.1 <= gap => l.1 = i,
+                    _ => out.push((s, i)),
+                }
                 start = None;
             }
             _ => {}
         }
     }
-    // Join runs split by tiny gaps (thin parts like tails), then drop specks.
+    out.retain(|r| r.1 - r.0 >= min);
+    out
+}
+
+/// The `n` widest runs, back in left-to-right order, padded a little.
+fn widest(mut r: Vec<(u32, u32)>, n: usize, pad: u32, limit: u32) -> Vec<(u32, u32)> {
+    r.sort_by_key(|x| std::cmp::Reverse(x.1 - x.0));
+    r.truncate(n);
+    r.sort_by_key(|x| x.0);
+    r.into_iter().map(|(a, b)| (a.saturating_sub(pad), (b + pad).min(limit))).collect()
+}
+
+/// Cells (x0, y0, x1, y1) of the views in a sheet, in reading order: two rows of four, one
+/// row of eight, or one row of four; equal slices when the views touch.
+fn split_sheet(img: &RgbaImage) -> Vec<(u32, u32, u32, u32)> {
+    let (w, h) = img.dimensions();
+    let ink = inked(img);
     let gap = (w / 120).max(2);
-    let mut joined: Vec<(u32, u32)> = Vec::new();
-    for r in runs {
-        match joined.last_mut() {
-            Some(l) if r.0 - l.1 <= gap => l.1 = r.1,
-            _ => joined.push(r),
+    let cols = |y0: u32, y1: u32| runs(w, gap, w / 40, |x| (y0..y1).step_by(2).any(|y| ink(x, y)));
+    let rows = runs(h, (h / 60).max(2), h / 8, |y| (0..w).step_by(2).any(|x| ink(x, y)));
+    if rows.len() >= 2 {
+        let bands = widest(rows, 2, gap, h);
+        let per: Vec<Vec<(u32, u32)>> = bands.iter().map(|&(a, b)| cols(a, b)).collect();
+        if per.iter().all(|c| c.len() >= 4) {
+            return bands
+                .iter()
+                .zip(per)
+                .flat_map(|(&(y0, y1), c)| widest(c, 4, gap * 2, w).into_iter().map(move |(x0, x1)| (x0, y0, x1, y1)))
+                .collect();
         }
     }
-    joined.retain(|r| r.1 - r.0 >= w / 40);
-    if joined.len() >= SHEET_VIEWS {
-        joined.sort_by_key(|r| std::cmp::Reverse(r.1 - r.0));
-        joined.truncate(SHEET_VIEWS);
-        joined.sort_by_key(|r| r.0);
-        let pad = gap * 2;
-        return joined.into_iter().map(|(a, b)| (a.saturating_sub(pad), (b + pad).min(w))).collect();
+    let c = cols(0, h);
+    for n in [8, 4] {
+        if c.len() >= n {
+            return widest(c, n, gap * 2, w).into_iter().map(|(x0, x1)| (x0, 0, x1, h)).collect();
+        }
     }
-    let n = SHEET_VIEWS as u32;
-    (0..n).map(|i| (w * i / n, w * (i + 1) / n)).collect()
+    (0..4u32).map(|i| (w * i / 4, 0, w * (i + 1) / 4, h)).collect()
 }
 
 pub fn cut_out(img: &RgbaImage) -> Result<RgbaImage, String> {
@@ -394,24 +424,85 @@ mod tests {
         assert!(cut_out(&img).is_err());
     }
 
-    #[test]
-    fn a_turnaround_sheet_splits_into_its_four_views() {
-        let mut img = RgbaImage::from_pixel(800, 300, Rgba([255, 255, 255, 255]));
-        for (i, x0) in [40u32, 230, 420, 610].into_iter().enumerate() {
-            for y in 40..260 {
-                for x in x0..x0 + 120 + i as u32 * 10 {
+    fn sheet(w: u32, h: u32, boxes: &[(u32, u32, u32, u32)]) -> RgbaImage {
+        let mut img = RgbaImage::from_pixel(w, h, Rgba([255, 255, 255, 255]));
+        for &(x0, y0, bw, bh) in boxes {
+            for y in y0..y0 + bh {
+                for x in x0..x0 + bw {
                     img.put_pixel(x, y, Rgba([200, 90, 60, 255]));
                 }
             }
         }
-        let spans = split_views(&img);
-        assert_eq!(spans.len(), SHEET_VIEWS);
-        for (s, x0) in spans.iter().zip([40u32, 230, 420, 610]) {
-            assert!(s.0 <= x0 && s.1 >= x0 + 120, "{s:?}");
+        img
+    }
+
+    #[test]
+    fn a_four_view_row_splits_into_four() {
+        let xs = [40u32, 230, 420, 610];
+        let img = sheet(800, 300, &xs.map(|x| (x, 40, 120, 220)));
+        let cells = split_sheet(&img);
+        assert_eq!(cells.len(), 4);
+        for (c, x0) in cells.iter().zip(xs) {
+            assert!(c.0 <= x0 && c.2 >= x0 + 120, "{c:?}");
         }
         // Touching views fall back to equal slices.
-        let solid = RgbaImage::from_pixel(400, 100, Rgba([10, 10, 10, 255]));
-        assert_eq!(split_views(&solid).len(), SHEET_VIEWS);
+        assert_eq!(split_sheet(&RgbaImage::from_pixel(400, 100, Rgba([10, 10, 10, 255]))).len(), 4);
         assert_eq!(view_path(Path::new("a/character_1_v0.png"), 3), PathBuf::from("a/character_1_v3.png"));
+    }
+
+    #[test]
+    fn two_rows_of_four_split_into_eight_in_reading_order() {
+        let mut boxes = Vec::new();
+        for y in [30u32, 330] {
+            for x in [40u32, 230, 420, 610] {
+                boxes.push((x, y, 110, 230));
+            }
+        }
+        let cells = split_sheet(&sheet(800, 600, &boxes));
+        assert_eq!(cells.len(), 8);
+        for (c, b) in cells.iter().zip(&boxes) {
+            assert!(c.0 <= b.0 && c.2 >= b.0 + 110 && c.1 <= b.1 && c.3 >= b.1 + 230, "{c:?} vs {b:?}");
+        }
+        // One long row of eight works too.
+        let row: Vec<_> = (0..8u32).map(|i| (20 + i * 120, 40, 80, 200)).collect();
+        assert_eq!(split_sheet(&sheet(980, 280, &row)).len(), 8);
+    }
+}
+
+#[cfg(test)]
+mod sheet_live {
+    use super::*;
+
+    /// Runs a real turnaround image through the 3D import: `MPETS_SHEET=img MPETS_PREVIEW=dir cargo test sheet_import -- --ignored`
+    #[test]
+    #[ignore]
+    fn sheet_import() {
+        let src = std::env::var("MPETS_SHEET").expect("MPETS_SHEET");
+        let dir = std::env::var("MPETS_PREVIEW").expect("MPETS_PREVIEW");
+        let first = import_sheet(Path::new(&src), Path::new(&dir)).unwrap();
+        let views: Vec<RgbaImage> = sheet_views(&first).iter().map(|p| image::open(p).unwrap().to_rgba8()).collect();
+        for (i, v) in views.iter().enumerate() {
+            println!("view {i}: {}x{}", v.width(), v.height());
+        }
+        let ch = crate::character::Character::from_views(&views, crate::character::Style::Detail, 1);
+        let (w, h) = ch.window_size();
+        let keys = [crate::character::Key::Stand, crate::character::Key::Walk0, crate::character::Key::Sit, crate::character::Key::Wave0, crate::character::Key::Sleep];
+        let mut sheet = RgbaImage::from_pixel((w * 8) as u32, (h * keys.len()) as u32, Rgba([225, 228, 235, 255]));
+        let mut buf = vec![0u32; w * h];
+        for (r, k) in keys.iter().enumerate() {
+            for c in 0..8 {
+                ch.compose(&mut buf, w, h, *k, (c * 2) as u8, &[], 0);
+                for (i, p) in buf.iter().enumerate() {
+                    let a = (p >> 24) as f32 / 255.0;
+                    if a > 0.0 {
+                        let (x, y) = ((c * w + i % w) as u32, (r * h + i / w) as u32);
+                        let bg = sheet.get_pixel(x, y).0;
+                        let m = |s: u32, b: u8| (((p >> s) & 0xFF) as f32 + b as f32 * (1.0 - a)) as u8;
+                        sheet.put_pixel(x, y, Rgba([m(16, bg[0]), m(8, bg[1]), m(0, bg[2]), 255]));
+                    }
+                }
+            }
+        }
+        sheet.save(format!("{dir}/sheet_views.png")).unwrap();
     }
 }

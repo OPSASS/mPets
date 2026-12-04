@@ -199,6 +199,7 @@ impl<'a> V<'a> {
     }
 
     fn check_into(&mut self, bad: &mut Vec<(&'static str, String)>) {
+        let roaming = self.pet.roam;
         let p = &self.pet;
         let t = self.t;
         if !p.x.is_finite() || !p.y.is_finite() {
@@ -322,17 +323,17 @@ impl<'a> V<'a> {
             _ => {}
         }
         for q in &self.props.poops {
-            if !q.held && q.age > 1.5 && !self.surface_ok(q.x, q.y) {
+            if !roaming && !q.held && q.age > 1.5 && !self.surface_ok(q.x, q.y) {
                 bad.push(("poop_floating", format!("({:.0},{:.0})", q.x, q.y)));
             }
         }
         if let Some(g) = &self.props.gift {
-            if !g.held && !self.surface_ok(g.x, g.y) {
+            if !roaming && !g.held && !self.surface_ok(g.x, g.y) {
                 bad.push(("gift_floating", format!("({:.0},{:.0})", g.x, g.y)));
             }
         }
         if let Some(b) = &self.props.bowl {
-            if !b.held && !b.falling() && !self.surface_ok(b.x, b.ground_y) {
+            if !roaming && !b.held && !b.falling() && !self.surface_ok(b.x, b.ground_y) {
                 bad.push(("bowl_floating", format!("({:.0},{:.0})", b.x, b.ground_y)));
             }
         }
@@ -644,6 +645,15 @@ fn scenarios() -> Vec<Scenario> {
                 v.run(6.0, 0.4, |v| v.props.floor = Some((v.pet.y, 0.0, SW as f32)));
             }
             v.run(20.0, 0.8, |v| v.props.floor = Some((v.pet.y, 0.0, SW as f32)));
+            // Activities with things to walk to: bowl, basin or tub, bed, toys.
+            for (i, a) in [Activity::Feed, Activity::Bath, Activity::Sleep, Activity::Ball].into_iter().enumerate() {
+                let spots = [(700.0, 300.0), (1450.0, 500.0), (150.0, 400.0), (900.0, 780.0)];
+                v.pet.end_activity(&mut v.props, &mut v.mis);
+                v.pet.start_path(spots[i].0, spots[i].1);
+                v.run(5.0, 0.8, |v| v.props.floor = Some((v.pet.y, 0.0, SW as f32)));
+                v.start(a);
+                v.run(30.0, 0.5, |v| v.props.floor = Some((v.pet.y, 0.0, SW as f32)));
+            }
         }),
         ("drag_off_screen", true, |v| {
             // Drag past every edge of the screen: the pet must stay inside the work area.

@@ -1,0 +1,634 @@
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use windows_sys::Win32::Foundation::RECT;
+use windows_sys::Win32::Graphics::Gdi::HFONT;
+use windows_sys::Win32::Media::Audio::{
+    waveInAddBuffer, waveInClose, waveInOpen, waveInPrepareHeader, waveInReset, waveInStart, waveInUnprepareHeader, HWAVEIN,
+    WAVEFORMATEX, WAVEHDR, WAVE_FORMAT_PCM, WAVE_MAPPER, WHDR_DONE,
+};
+
+use crate::character::{Character, Key};
+use crate::setup::{blend, BG, GREEN, GREEN_D, INK, PINK, PINK_D, PINK_L, RED, SKY, SKY_D, SOFT, WHITE, YELLOW, YELLOW_D};
+use crate::sound::{Sound, Sfx};
+use crate::win::{self, Dib, EvKind, PetWindow, WinKind};
+
+const RATE: u32 = 22050;
+/// Longest recording or upload kept (seconds).
+const MAX_SECS: f32 = 6.0;
+
+/// The pet's actions that can get their own voice: sound, label, picture of the pet doing it.
+pub const ACTIONS: [(Sfx, &str, &str, Key); 12] = [
+    (Sfx::Meow, "meow", "Kêu, chào", Key::Wave0),
+    (Sfx::Happy, "happy", "Vui vẻ", Key::Happy),
+    (Sfx::Sad, "sad", "Buồn", Key::Sad),
+    (Sfx::Startle, "startle", "Giật mình", Key::Alert),
+    (Sfx::Hiss, "angry", "Tức giận", Key::Angry),
+    (Sfx::Purr, "petted", "Được vuốt ve", Key::Shy),
+    (Sfx::Munch, "eat", "Ăn", Key::Eat0),
+    (Sfx::Yawn, "yawn", "Ngáp", Key::Yawn),
+    (Sfx::Snore, "sleep", "Ngủ, ngáy", Key::Sleep),
+    (Sfx::Play, "play", "Chơi đùa", Key::Crouch),
+    (Sfx::Sneeze, "sneeze", "Hắt hơi", Key::Shake0),
+    (Sfx::Coin, "coin", "Nhận xu", Key::ArmsUp),
+];
+
+pub fn dir() -> PathBuf {
+    crate::config::data_dir().join("voices")
+}
+
+fn file(id: &str) -> PathBuf {
+    dir().join(format!("{id}.wav"))
+}
+
+/// Every recorded or uploaded voice, ready for the mixer.
+pub fn load_all() -> Vec<(Sfx, Arc<[i16]>)> {
+    ACTIONS
+        .iter()
+        .filter_map(|(s, id, _, _)| std::fs::read(file(id)).ok().and_then(|b| decode(&b)).map(|d| (*s, Arc::from(d))))
+        .collect()
+}
+
+/// Mono 16-bit samples at RATE from a PCM or float WAV of any rate and channel count.
+pub fn decode(wav: &[u8]) -> Option<Vec<i16>> {
+    if wav.len() < 12 || &wav[..4] != b"RIFF" || &wav[8..12] != b"WAVE" {
+        return None;
+    }
+    let (mut fmt, mut data) = (None, None);
+    let mut pos = 12;
+    while pos + 8 <= wav.len() {
+        let size = u32::from_le_bytes(wav[pos + 4..pos + 8].try_into().ok()?) as usize;
+        let body = &wav[pos + 8..(pos + 8 + size).min(wav.len())];
+        match &wav[pos..pos + 4] {
+            b"fmt " if body.len() >= 16 => fmt = Some(body),
+            b"data" => data = Some(body),
+            _ => {}
+        }
+        pos += 8 + size + (size & 1);
+    }
+    let (fmt, data) = (fmt?, data?);
+    let tag = u16::from_le_bytes([fmt[0], fmt[1]]);
+    let ch = u16::from_le_bytes([fmt[2], fmt[3]]).max(1) as usize;
+    let rate = u32::from_le_bytes([fmt[4], fmt[5], fmt[6], fmt[7]]).max(1);
+    let bits = u16::from_le_bytes([fmt[14], fmt[15]]) as usize;
+    // WAVE_FORMAT_EXTENSIBLE keeps the real format in its sub-format GUID.
+    let tag = if tag == 0xFFFE && fmt.len() >= 26 { u16::from_le_bytes([fmt[24], fmt[25]]) } else { tag };
+    let bytes = bits / 8;
+    if bytes == 0 {
+        return None;
+    }
+    let frame = bytes * ch;
+    let sample = |b: &[u8]| -> f32 {
+        match (tag, bits) {
+            (3, 32) => f32::from_le_bytes([b[0], b[1], b[2], b[3]]),
+            (1, 8) => (b[0] as f32 - 128.0) / 128.0,
+            (1, 16) => i16::from_le_bytes([b[0], b[1]]) as f32 / 32768.0,
+            (1, 24) => ((b[0] as i32) << 8 | (b[1] as i32) << 16 | (b[2] as i32) << 24) as f32 / 2_147_483_648.0,
+            (1, 32) => i32::from_le_bytes([b[0], b[1], b[2], b[3]]) as f32 / 2_147_483_648.0,
+            _ => 0.0,
+        }
+    };
+    if !matches!((tag, bits), (3, 32) | (1, 8) | (1, 16) | (1, 24) | (1, 32)) {
+        return None;
+    }
+    let mono: Vec<f32> = data.chunks_exact(frame).map(|f| f.chunks_exact(bytes).map(sample).sum::<f32>() / ch as f32).collect();
+    Some(tidy(&resample(&mono, rate)))
+}
+
+fn resample(x: &[f32], rate: u32) -> Vec<f32> {
+    if rate == RATE || x.is_empty() {
+        return x.to_vec();
+    }
+    let step = rate as f64 / RATE as f64;
+    let n = (x.len() as f64 / step) as usize;
+    (0..n)
+        .map(|i| {
+            let p = i as f64 * step;
+            let (j, f) = (p as usize, (p.fract()) as f32);
+            let a = x[j.min(x.len() - 1)];
+            let b = x[(j + 1).min(x.len() - 1)];
+            a + (b - a) * f
+        })
+        .collect()
+}
+
+/// Cuts the silence at both ends, keeps at most MAX_SECS, evens out the loudness and fades
+/// the edges so it never clicks.
+fn tidy(x: &[f32]) -> Vec<i16> {
+    let peak = x.iter().fold(0.0f32, |m, v| m.max(v.abs()));
+    if peak < 1e-4 {
+        return Vec::new();
+    }
+    let gate = peak * 0.06;
+    let start = x.iter().position(|v| v.abs() > gate).unwrap_or(0).saturating_sub((RATE / 50) as usize);
+    let end = (x.iter().rposition(|v| v.abs() > gate).unwrap_or(x.len() - 1) + (RATE / 20) as usize).min(x.len());
+    let max = (MAX_SECS * RATE as f32) as usize;
+    let seg = &x[start..end.min(start + max)];
+    let k = 0.9 / peak;
+    let fade = (RATE / 100) as usize;
+    let n = seg.len();
+    seg.iter()
+        .enumerate()
+        .map(|(i, v)| {
+            let edge = (i.min(n - 1 - i) as f32 / fade as f32).min(1.0);
+            (v * k * edge * 32767.0).clamp(-32767.0, 32767.0) as i16
+        })
+        .collect()
+}
+
+/// Mono 16-bit WAV file bytes.
+pub fn encode(s: &[i16]) -> Vec<u8> {
+    let data = s.len() as u32 * 2;
+    let mut v = Vec::with_capacity(44 + data as usize);
+    v.extend_from_slice(b"RIFF");
+    v.extend_from_slice(&(36 + data).to_le_bytes());
+    v.extend_from_slice(b"WAVEfmt ");
+    v.extend_from_slice(&16u32.to_le_bytes());
+    v.extend_from_slice(&1u16.to_le_bytes());
+    v.extend_from_slice(&1u16.to_le_bytes());
+    v.extend_from_slice(&RATE.to_le_bytes());
+    v.extend_from_slice(&(RATE * 2).to_le_bytes());
+    v.extend_from_slice(&2u16.to_le_bytes());
+    v.extend_from_slice(&16u16.to_le_bytes());
+    v.extend_from_slice(b"data");
+    v.extend_from_slice(&data.to_le_bytes());
+    for x in s {
+        v.extend_from_slice(&x.to_le_bytes());
+    }
+    v
+}
+
+/// Microphone recording into one buffer of up to MAX_SECS.
+struct Recorder {
+    dev: HWAVEIN,
+    hdr: Box<WAVEHDR>,
+    buf: Box<[i16]>,
+    started: Instant,
+}
+
+impl Recorder {
+    fn start() -> Option<Recorder> {
+        let fmt = WAVEFORMATEX {
+            wFormatTag: WAVE_FORMAT_PCM as u16,
+            nChannels: 1,
+            nSamplesPerSec: RATE,
+            nAvgBytesPerSec: RATE * 2,
+            nBlockAlign: 2,
+            wBitsPerSample: 16,
+            cbSize: 0,
+        };
+        let mut buf: Box<[i16]> = vec![0i16; (MAX_SECS * RATE as f32) as usize].into_boxed_slice();
+        // SAFETY: the buffer and header are boxed, so they stay put until `finish` unprepares them.
+        unsafe {
+            let mut dev: HWAVEIN = std::mem::zeroed();
+            if waveInOpen(&mut dev, WAVE_MAPPER, &fmt, 0, 0, 0) != 0 {
+                return None;
+            }
+            let mut hdr: Box<WAVEHDR> = Box::new(std::mem::zeroed());
+            hdr.lpData = buf.as_mut_ptr() as *mut u8;
+            hdr.dwBufferLength = (buf.len() * 2) as u32;
+            let size = std::mem::size_of::<WAVEHDR>() as u32;
+            if waveInPrepareHeader(dev, &mut *hdr, size) != 0 || waveInAddBuffer(dev, &mut *hdr, size) != 0 || waveInStart(dev) != 0 {
+                waveInClose(dev);
+                return None;
+            }
+            Some(Recorder { dev, hdr, buf, started: Instant::now() })
+        }
+    }
+
+    fn full(&self) -> bool {
+        self.hdr.dwFlags & WHDR_DONE != 0
+    }
+
+    /// Stops and returns what was recorded.
+    fn finish(mut self) -> Vec<i16> {
+        // SAFETY: same device and header as in `start`.
+        unsafe {
+            waveInReset(self.dev);
+            let n = (self.hdr.dwBytesRecorded / 2) as usize;
+            waveInUnprepareHeader(self.dev, &mut *self.hdr, std::mem::size_of::<WAVEHDR>() as u32);
+            waveInClose(self.dev);
+            let raw: Vec<f32> = self.buf[..n.min(self.buf.len())].iter().map(|v| *v as f32 / 32768.0).collect();
+            tidy(&raw)
+        }
+    }
+}
+
+const W: i32 = 372;
+const COLS: i32 = 3;
+const CARD: (i32, i32) = (116, 66);
+const GRID: (i32, i32) = (8, 62);
+type Rect = (i32, i32, i32, i32);
+
+fn height() -> i32 {
+    let rows = (ACTIONS.len() as i32 + COLS - 1) / COLS;
+    GRID.1 + rows * (CARD.1 + 6) + 6
+}
+
+fn card(i: usize) -> Rect {
+    let (c, r) = (i as i32 % COLS, i as i32 / COLS);
+    (GRID.0 + c * (CARD.0 + 6), GRID.1 + r * (CARD.1 + 6), CARD.0, CARD.1)
+}
+
+/// The four buttons of a card: record, upload, play, reset.
+fn buttons(i: usize) -> [Rect; 4] {
+    let c = card(i);
+    let (y, bw) = (c.1 + c.3 - 19, 25);
+    std::array::from_fn(|k| (c.0 + 5 + k as i32 * (bw + 3), y, bw, 15))
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Hit {
+    Record(usize),
+    Upload(usize),
+    Play(usize),
+    Reset(usize),
+    Close,
+    Header,
+}
+
+fn inside(r: Rect, x: i32, y: i32) -> bool {
+    x >= r.0 && y >= r.1 && x < r.0 + r.2 && y < r.1 + r.3
+}
+
+fn hit(x: i32, y: i32) -> Option<Hit> {
+    if inside((W - 22, 7, 15, 15), x, y) {
+        return Some(Hit::Close);
+    }
+    if (0..38).contains(&y) {
+        return Some(Hit::Header);
+    }
+    for i in 0..ACTIONS.len() {
+        let b = buttons(i);
+        let make = [Hit::Record(i), Hit::Upload(i), Hit::Play(i), Hit::Reset(i)];
+        for k in 0..4 {
+            if inside(b[k], x, y) {
+                return Some(make[k]);
+            }
+        }
+    }
+    None
+}
+
+struct Ui {
+    win: PetWindow,
+    dib: Dib,
+    p: i32,
+    h: i32,
+    font: HFONT,
+    bold: HFONT,
+    big: HFONT,
+    logo: (usize, usize, Vec<u32>),
+    pics: Vec<(usize, usize, Vec<u32>)>,
+}
+
+impl Ui {
+    fn rect(&mut self, x: i32, y: i32, w: i32, h: i32, c: u32) {
+        let hh = self.h;
+        let px = self.dib.buffer();
+        for yy in y.max(0)..(y + h).min(hh) {
+            for xx in x.max(0)..(x + w).min(W) {
+                px[(yy * W + xx) as usize] = 0xFF00_0000 | c;
+            }
+        }
+    }
+
+    fn panel(&mut self, (x, y, w, h): Rect, fill: u32, line: u32, shadow: Option<u32>) {
+        if let Some(s) = shadow {
+            self.rect(x + 2, y + h, w - 2, 2, s);
+            self.rect(x + w, y + 2, 2, h - 2, s);
+        }
+        self.rect(x + 1, y, w - 2, h, line);
+        self.rect(x, y + 1, w, h - 2, line);
+        self.rect(x + 1, y + 1, w - 2, h - 2, fill);
+    }
+
+    fn text(&self, s: &str, r: Rect, font: HFONT, color: u32) {
+        win::draw_text(self.dib.dc(), font, s, RECT { left: r.0, top: r.1, right: r.0 + r.2, bottom: r.1 + r.3 }, color);
+    }
+
+    fn center(&self, s: &str, (x, y, w, h): Rect, font: HFONT, color: u32) {
+        let (tw, th) = win::measure_text(self.dib.dc(), font, s, w);
+        self.text(s, (x + (w - tw) / 2, y + (h - th) / 2, tw + 2, th), font, color);
+    }
+
+    fn draw(&mut self, custom: &[bool], recording: Option<(usize, f32)>, hover: Option<Hit>, note: &str) {
+        let h = self.h;
+        self.rect(0, 0, W, h, BG);
+        self.rect(0, 0, W, 38, PINK);
+        self.rect(0, 34, W, 4, PINK_D);
+        for x in (0..W).step_by(8) {
+            self.rect(x, 31, 4, 2, PINK_L);
+        }
+        self.panel((W - 22, 7, 15, 15), if hover == Some(Hit::Close) { RED } else { PINK_L }, INK, None);
+        for i in 0..ACTIONS.len() {
+            let c = card(i);
+            let rec = recording.is_some_and(|(r, _)| r == i);
+            self.panel(c, if rec { 0xFFE8EE } else { WHITE }, if rec { RED } else { INK }, Some(0xE8D8B8));
+            self.panel((c.0 + 4, c.1 + 4, 36, 36), SKY, SKY_D, None);
+            let b = buttons(i);
+            let colors = [(if rec { RED } else { PINK_L }, PINK_D), (YELLOW, YELLOW_D), (GREEN, GREEN_D), (0xE0D8D0, 0xC8BEB4)];
+            for k in 0..4 {
+                let hot = matches!((k, hover), (0, Some(Hit::Record(j))) | (1, Some(Hit::Upload(j))) | (2, Some(Hit::Play(j))) | (3, Some(Hit::Reset(j))) if j == i);
+                let (fill, dark) = colors[k];
+                self.panel(b[k], if hot { 0xFFF6D8 } else { fill }, INK, None);
+                self.rect(b[k].0 + 2, b[k].1 + b[k].3 - 3, b[k].2 - 4, 2, dark);
+            }
+        }
+        self.text("Giọng của pet", (38, 2, 260, 18), self.big, WHITE);
+        self.text("Ghi âm hoặc tải file WAV cho từng hành động", (38, 19, 300, 14), self.font, INK);
+        self.text("×", (W - 18, 6, 12, 14), self.bold, INK);
+        self.text(note, (10, 43, W - 20, 14), self.font, SOFT);
+        for (i, (_, _, name, _)) in ACTIONS.iter().enumerate() {
+            let c = card(i);
+            self.text(name, (c.0 + 44, c.1 + 6, c.2 - 48, 14), self.bold, INK);
+            let status = match recording {
+                Some((r, t)) if r == i => format!("Đang ghi {:.1}s", t),
+                _ if custom[i] => "Giọng tự ghi".to_string(),
+                _ => "Âm gốc".to_string(),
+            };
+            self.text(&status, (c.0 + 44, c.1 + 22, c.2 - 48, 14), self.font, if custom[i] { GREEN_D } else { SOFT });
+            let b = buttons(i);
+            let rec = recording.is_some_and(|(r, _)| r == i);
+            for (k, label) in [if rec { "Dừng" } else { "Ghi" }, "Tải", "Nghe", "Xoá"].iter().enumerate() {
+                self.center(label, (b[k].0, b[k].1, b[k].2, b[k].3 - 2), self.font, INK);
+            }
+        }
+        let p = self.p as usize;
+        let (ww, wh) = (W as usize * p, h as usize * p);
+        let low: Vec<u32> = self.dib.buffer()[..(W * h) as usize].iter().map(|c| c | 0xFF00_0000).collect();
+        let logo = self.logo.clone();
+        let buf = self.win.buffer();
+        for y in 0..wh {
+            let src = &low[(y / p) * W as usize..];
+            for (x, o) in buf[y * ww..(y + 1) * ww].iter_mut().enumerate() {
+                *o = src[x / p];
+            }
+        }
+        for (cx, cy) in [(0, 0), (W - 1, 0), (0, h - 1), (W - 1, h - 1)] {
+            for yy in 0..p {
+                for xx in 0..p {
+                    buf[(cy as usize * p + yy) * ww + cx as usize * p + xx] = 0;
+                }
+            }
+        }
+        blend(buf, ww, &logo, 8 * p, 4 * p);
+        // Each action shows the pet itself doing it.
+        for (i, pic) in self.pics.iter().enumerate() {
+            let c = card(i);
+            let (bx, by) = ((c.0 + 4) as usize * p, (c.1 + 4) as usize * p);
+            let (pw, ph, _) = pic;
+            let side = 36 * p;
+            blend(buf, ww, pic, bx + side.saturating_sub(*pw) / 2, by + side.saturating_sub(*ph) / 2);
+        }
+    }
+}
+
+fn save(id: &str, s: &[i16]) -> std::io::Result<()> {
+    std::fs::create_dir_all(dir())?;
+    std::fs::write(file(id), encode(s))
+}
+
+/// The voice window. `ch` draws the action pictures; `sound` plays previews and gets the new
+/// voices right away.
+pub fn run(ch: &Character, sound: &mut Sound) {
+    let h = height();
+    let p = crate::import::fit_scale(W, h);
+    let area = win::work_area();
+    let (sw, sh) = (W * p, h * p);
+    let (mut wx, mut wy) = ((area.left + area.right - sw) / 2, (area.top + area.bottom - sh) / 2);
+    let mut window = PetWindow::create(WinKind::Menu);
+    window.resize(sw, sh);
+    let hwnd = window.hwnd as usize;
+    let pics = ACTIONS.iter().map(|(_, _, _, k)| ch.mini(*k, 34 * p as usize)).collect();
+    let mut ui = Ui {
+        win: window,
+        dib: Dib::new(W, h),
+        p,
+        h,
+        font: win::pixel_font(10, false),
+        bold: win::pixel_font(10, true),
+        big: win::pixel_font(15, true),
+        logo: Character::cat(0).mini(Key::Happy, 28 * p as usize),
+        pics,
+    };
+    let load = |id: &str| std::fs::read(file(id)).ok().and_then(|b| decode(&b));
+    let mut voices: Vec<Option<Vec<i16>>> = ACTIONS.iter().map(|(_, id, _, _)| load(id)).collect();
+    let mut rec: Option<(usize, Recorder)> = None;
+    let mut note = String::from("Ghi: ghi âm · Tải: file WAV · Nghe: nghe thử · Xoá: về âm gốc");
+    let (mut others, mut drag, mut hover, mut dirty, mut shown) = (Vec::new(), None::<(f32, f32)>, None, true, false);
+    let mut tick = Instant::now();
+    loop {
+        if !win::pump() {
+            win::post_quit();
+            break;
+        }
+        let c = win::cursor();
+        let (ux, uy) = ((c.0 as i32 - wx).div_euclid(p), (c.1 as i32 - wy).div_euclid(p));
+        let mut done = false;
+        let mut stop_rec = rec.as_ref().is_some_and(|(_, r)| r.full());
+        for ev in win::take_events() {
+            if ev.hwnd != hwnd {
+                others.push(ev);
+                continue;
+            }
+            dirty = true;
+            match ev.kind {
+                EvKind::LDown => match hit(ux, uy) {
+                    Some(Hit::Header) => drag = Some((c.0 - wx as f32, c.1 - wy as f32)),
+                    Some(Hit::Close) => done = true,
+                    Some(Hit::Record(i)) => {
+                        if rec.as_ref().is_some_and(|(r, _)| *r == i) {
+                            stop_rec = true;
+                        } else if rec.is_none() {
+                            match Recorder::start() {
+                                Some(r) => {
+                                    sound.stop();
+                                    rec = Some((i, r));
+                                    note = format!("Đang ghi \"{}\": nói vào micro, bấm Dừng khi xong.", ACTIONS[i].2);
+                                }
+                                None => note = "Không mở được micro. Kiểm tra micro và quyền Micro trong Cài đặt Windows.".into(),
+                            }
+                        }
+                    }
+                    Some(Hit::Upload(i)) => {
+                        if let Some(path) = win::open_wav_dialog(ui.win.hwnd) {
+                            match std::fs::read(&path).ok().and_then(|b| decode(&b)).filter(|s| !s.is_empty()) {
+                                Some(s) => {
+                                    note = match save(ACTIONS[i].1, &s) {
+                                        Ok(()) => format!("Đã dùng file cho \"{}\".", ACTIONS[i].2),
+                                        Err(e) => format!("Không lưu được: {e}"),
+                                    };
+                                    sound.set_custom(ACTIONS[i].0, Some(Arc::from(s.clone())));
+                                    voices[i] = Some(s);
+                                }
+                                None => note = "File không đọc được: hãy chọn file WAV (không nén).".into(),
+                            }
+                        }
+                    }
+                    Some(Hit::Play(i)) => match &voices[i] {
+                        Some(s) => sound.preview(Arc::from(s.clone())),
+                        None => sound.preview_sfx(ACTIONS[i].0),
+                    },
+                    Some(Hit::Reset(i)) => {
+                        let _ = std::fs::remove_file(file(ACTIONS[i].1));
+                        voices[i] = None;
+                        sound.set_custom(ACTIONS[i].0, None);
+                        note = format!("\"{}\" dùng lại âm gốc.", ACTIONS[i].2);
+                    }
+                    None => {}
+                },
+                EvKind::Move => {
+                    if let Some((ox, oy)) = drag {
+                        wx = (c.0 - ox) as i32;
+                        wy = (c.1 - oy) as i32;
+                        ui.win.move_to(wx, wy);
+                    }
+                }
+                EvKind::LUp | EvKind::CaptureLost => drag = None,
+                EvKind::Escape | EvKind::Close => done = true,
+                _ => {}
+            }
+        }
+        if stop_rec || (done && rec.is_some()) {
+            if let Some((i, r)) = rec.take() {
+                let s = r.finish();
+                if s.len() < (RATE / 10) as usize {
+                    note = "Không nghe thấy gì, hãy thử ghi lại.".into();
+                } else {
+                    note = match save(ACTIONS[i].1, &s) {
+                        Ok(()) => format!("Đã lưu giọng cho \"{}\" ({:.1}s).", ACTIONS[i].2, s.len() as f32 / RATE as f32),
+                        Err(e) => format!("Không lưu được: {e}"),
+                    };
+                    sound.set_custom(ACTIONS[i].0, Some(Arc::from(s.clone())));
+                    voices[i] = Some(s);
+                }
+                dirty = true;
+            }
+        }
+        if done {
+            break;
+        }
+        let hv = hit(ux, uy).filter(|h| *h != Hit::Header);
+        if hv != hover {
+            hover = hv;
+            dirty = true;
+        }
+        if rec.is_some() && tick.elapsed() > Duration::from_millis(100) {
+            tick = Instant::now();
+            dirty = true;
+        }
+        if dirty {
+            dirty = false;
+            let custom: Vec<bool> = voices.iter().map(|v| v.is_some()).collect();
+            let r = rec.as_ref().map(|(i, r)| (*i, r.started.elapsed().as_secs_f32()));
+            ui.draw(&custom, r, hover, &note);
+            ui.win.present(wx, wy);
+            if !shown {
+                shown = true;
+                ui.win.activate();
+            }
+        }
+        std::thread::sleep(Duration::from_millis(16));
+    }
+    for f in [ui.font, ui.bold, ui.big] {
+        win::delete_font(f);
+    }
+    drop(ui);
+    win::requeue(others);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wav_files_of_any_common_format_decode() {
+        // 44.1 kHz stereo 16-bit with a quiet lead-in.
+        let mut raw = Vec::new();
+        for i in 0..44100 {
+            let v = if i < 8000 { 0.0 } else { (i as f32 * 0.05).sin() * 0.5 };
+            let s = (v * 32767.0) as i16;
+            raw.extend_from_slice(&s.to_le_bytes());
+            raw.extend_from_slice(&s.to_le_bytes());
+        }
+        let mut wav = Vec::new();
+        wav.extend_from_slice(b"RIFF");
+        wav.extend_from_slice(&(36 + raw.len() as u32).to_le_bytes());
+        wav.extend_from_slice(b"WAVEfmt ");
+        wav.extend_from_slice(&16u32.to_le_bytes());
+        wav.extend_from_slice(&1u16.to_le_bytes());
+        wav.extend_from_slice(&2u16.to_le_bytes());
+        wav.extend_from_slice(&44100u32.to_le_bytes());
+        wav.extend_from_slice(&(44100u32 * 4).to_le_bytes());
+        wav.extend_from_slice(&4u16.to_le_bytes());
+        wav.extend_from_slice(&16u16.to_le_bytes());
+        wav.extend_from_slice(b"data");
+        wav.extend_from_slice(&(raw.len() as u32).to_le_bytes());
+        wav.extend_from_slice(&raw);
+        let s = decode(&wav).unwrap();
+        // Resampled to 22 kHz, the silent start trimmed, loud enough.
+        let secs = s.len() as f32 / RATE as f32;
+        assert!((0.75..0.9).contains(&secs), "{secs}");
+        assert!(s.iter().map(|v| v.unsigned_abs()).max().unwrap() > 25_000);
+        // Our own files read back the same.
+        assert_eq!(decode(&encode(&s)).unwrap().len(), s.len());
+        assert!(decode(b"not a wav").is_none());
+    }
+
+    #[test]
+    fn every_card_button_is_reachable() {
+        for i in 0..ACTIONS.len() {
+            let b = buttons(i);
+            assert_eq!(hit(b[0].0 + 2, b[0].1 + 2), Some(Hit::Record(i)));
+            assert_eq!(hit(b[3].0 + 2, b[3].1 + 2), Some(Hit::Reset(i)));
+            let c = card(i);
+            assert!(c.0 + c.2 <= W && c.1 + c.3 <= height());
+            assert!(b[3].0 + b[3].2 <= c.0 + c.2 - 2);
+        }
+    }
+}
+
+#[cfg(test)]
+mod live {
+    use super::*;
+
+    /// Screenshot of the voice window: `MPETS_PREVIEW=dir cargo test voice_live -- --ignored`
+    #[test]
+    #[ignore]
+    fn voice_live() {
+        let dir = std::env::var("MPETS_PREVIEW").expect("MPETS_PREVIEW");
+        unsafe {
+            windows_sys::Win32::UI::HiDpi::SetProcessDpiAwarenessContext(
+                windows_sys::Win32::UI::HiDpi::DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+            );
+        }
+        let h = height();
+        let shot = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(1200));
+            let area = win::work_area();
+            let p = crate::import::fit_scale(W, h);
+            let (sw, sh) = (W * p, h * p);
+            let (x, y) = ((area.left + area.right - sw) / 2, (area.top + area.bottom - sh) / 2);
+            let r = RECT { left: x, top: y, right: x + sw, bottom: y + sh };
+            if let Some(px) = crate::mischief::capture(r) {
+                let (w, h) = ((r.right - r.left) as u32, (r.bottom - r.top) as u32);
+                let img = image::RgbaImage::from_fn(w, h, |x, y| {
+                    let c = px[(y * w + x) as usize];
+                    image::Rgba([(c >> 16) as u8, (c >> 8) as u8, c as u8, 255])
+                });
+                img.save(format!("{dir}/voice.png")).unwrap();
+            }
+            unsafe {
+                use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
+                keybd_event(VK_ESCAPE as u8, 0, 0, 0);
+                keybd_event(VK_ESCAPE as u8, 0, KEYEVENTF_KEYUP, 0);
+            }
+        });
+        let ch = Character::cat_3d(1);
+        let mut sound = Sound::new(false, 0.5);
+        run(&ch, &mut sound);
+        shot.join().unwrap();
+    }
+}
