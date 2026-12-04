@@ -1,0 +1,501 @@
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::{Duration, Instant};
+
+use windows_sys::Win32::Foundation::CloseHandle;
+use windows_sys::Win32::Media::Audio::{
+    waveOutClose, waveOutOpen, waveOutPrepareHeader, waveOutReset, waveOutUnprepareHeader, waveOutWrite, CALLBACK_EVENT,
+    HWAVEOUT, WAVEFORMATEX, WAVEHDR, WAVE_FORMAT_PCM, WAVE_MAPPER, WHDR_DONE,
+};
+use windows_sys::Win32::System::Threading::{CreateEventW, WaitForSingleObject};
+
+use crate::rng::Rng;
+use crate::voxel::Species;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[repr(u8)]
+pub enum Sfx {
+    Step,
+    Yawn,
+    Snore,
+    Munch,
+    Splash,
+    Drop,
+    Play,
+    Meow,
+    /// A person humming / whistling.
+    Hum,
+    Happy,
+    Sad,
+    Startle,
+    Purr,
+    Hiss,
+    Coin,
+    Bark,
+    Growl,
+    /// Gecko-like clicking chirp.
+    Chirp,
+    Laugh,
+    Sneeze,
+    Cough,
+    Kiss,
+    Whine,
+    Rustle,
+    /// A cat's complaining meow.
+    MeowSad,
+}
+
+const COUNT: usize = Sfx::MeowSad as usize + 1;
+const RATE: u32 = 22050;
+
+macro_rules! wav {
+    ($n:literal) => {
+        include_bytes!(concat!("../assets/sounds/", $n, ".wav"))
+    };
+}
+
+/// A clip plus the playback speed it is used at (pitching one recording up or down
+/// turns it into another voice without adding files).
+macro_rules! c {
+    ($n:literal) => {
+        (wav!($n) as &[u8], 1.0f32)
+    };
+    ($n:literal, $r:literal) => {
+        (wav!($n) as &[u8], $r as f32)
+    };
+}
+
+type Clip = (&'static [u8], f32);
+
+/// Recorded sounds (CC0, BigSoundBank.com; see assets/sounds/CREDITS.txt), mono 16-bit 22 kHz WAV
+/// built into the program. Each voice comes from a single recording so a pet keeps one voice;
+/// a woman's version reuses the same recording a little higher. `female` picks it.
+fn clips(s: Sfx, female: bool) -> &'static [Clip] {
+    match s {
+        Sfx::Step => &[c!("step_1"), c!("step_2"), c!("step_3"), c!("step_4"), c!("step_5"), c!("step_6")],
+        Sfx::Yawn if female => &[c!("yawn_1", 1.15), c!("yawn_2", 1.15)],
+        Sfx::Yawn => &[c!("yawn_1"), c!("yawn_2")],
+        Sfx::Snore if female => &[c!("woman_snore_1"), c!("woman_snore_2"), c!("woman_snore_3")],
+        Sfx::Snore => &[c!("man_snore_1"), c!("man_snore_2"), c!("man_snore_3")],
+        Sfx::Munch => &[c!("munch_1"), c!("munch_2")],
+        Sfx::Splash => &[c!("splash"), c!("splash2"), c!("splash3"), c!("splash4")],
+        Sfx::Drop => &[c!("drop_1"), c!("drop_2"), c!("drop_3"), c!("drop_4")],
+        Sfx::Play => &[c!("play_1"), c!("play_2"), c!("play_3"), c!("play_4")],
+        Sfx::Meow => &[c!("cat_meow_1"), c!("cat_meow_2"), c!("cat_meow_3"), c!("cat_meow_4"), c!("cat_meow_5"), c!("cat_meow_6")],
+        Sfx::Hum if female => &[c!("man_hum_1", 1.2), c!("man_hum_2", 1.2), c!("man_hum_3", 1.2), c!("man_hum_4", 1.2)],
+        Sfx::Hum => &[c!("man_hum_1"), c!("man_hum_2"), c!("man_hum_3"), c!("man_hum_4")],
+        Sfx::Happy => &[c!("happy")],
+        Sfx::Sad if female => &[c!("sigh_1", 1.15), c!("sigh_2", 1.15)],
+        Sfx::Sad => &[c!("sigh_1"), c!("sigh_2")],
+        Sfx::Startle => &[c!("startle")],
+        Sfx::Purr => &[c!("cat_purr_1"), c!("cat_purr_2"), c!("cat_purr_3")],
+        Sfx::Hiss => &[c!("cat_hiss")],
+        Sfx::Coin => &[c!("coin"), c!("coin2"), c!("coin3"), c!("coin4")],
+        Sfx::Bark => &[c!("dog_bark_1"), c!("dog_bark_2"), c!("dog_bark_3"), c!("dog_bark_4"), c!("dog_bark_5"), c!("dog_bark_6")],
+        Sfx::Growl => &[c!("dog_growl_1"), c!("dog_growl_2"), c!("dog_growl_3"), c!("dog_growl_4")],
+        Sfx::Chirp => &[c!("chirp_1"), c!("chirp_2")],
+        Sfx::Laugh if female => &[c!("woman_laugh")],
+        Sfx::Laugh => &[c!("man_laugh")],
+        Sfx::Sneeze if female => &[c!("woman_sneeze")],
+        Sfx::Sneeze => &[c!("man_sneeze")],
+        Sfx::Cough if female => &[c!("woman_cough_1"), c!("woman_cough_2"), c!("woman_cough_3")],
+        Sfx::Cough => &[c!("man_cough_1"), c!("man_cough_2")],
+        Sfx::Kiss => &[c!("kiss1"), c!("kiss2"), c!("kiss3"), c!("kiss4")],
+        Sfx::Whine => &[c!("dog_whine_1"), c!("dog_whine_2")],
+        Sfx::Rustle => &[c!("rustle_1"), c!("rustle_2"), c!("rustle_3"), c!("rustle_4")],
+        Sfx::MeowSad => &[c!("cat_meow_1", 0.92), c!("cat_meow_2", 0.92), c!("cat_meow_3", 0.92), c!("cat_meow_4", 0.92), c!("cat_meow_5", 0.92), c!("cat_meow_6", 0.92)],
+    }
+}
+
+/// Who is making the sound.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Who {
+    Person { female: bool },
+    Animal(Species),
+}
+
+/// Seamless loop for a continuous sound (petting, eating, sleeping).
+fn loop_clip(s: Sfx, who: Who) -> Option<&'static [u8]> {
+    Some(match (s, who) {
+        (Sfx::Purr, Who::Person { female: false }) => wav!("man_hum_loop"),
+        (Sfx::Purr, Who::Person { female: true }) => wav!("woman_laugh_loop"),
+        (Sfx::Purr, Who::Animal(Species::Cat)) => wav!("cat_purr_loop"),
+        (Sfx::Purr, Who::Animal(Species::Dog)) => wav!("dog_whine_loop"),
+        (Sfx::Purr, Who::Animal(Species::Rabbit)) => wav!("munch_loop"),
+        (Sfx::Purr, Who::Animal(Species::Lizard)) => wav!("chirp_loop"),
+        (Sfx::Purr | Sfx::Munch, Who::Animal(Species::Roach)) => wav!("rustle_loop"),
+        (Sfx::Munch, _) => wav!("munch_loop"),
+        (Sfx::Snore, Who::Person { female: true }) => wav!("woman_snore_loop"),
+        (Sfx::Snore, Who::Person { female: false }) => wav!("man_snore_loop"),
+        (Sfx::Snore, Who::Animal(Species::Cat)) => wav!("cat_purr_loop"),
+        _ => return None,
+    })
+}
+
+/// The speaker's own version of a sound; None = it makes no such sound.
+fn voice(who: Who, s: Sfx) -> Option<Sfx> {
+    use Sfx::*;
+    let sp = match who {
+        Who::Person { .. } => {
+            return Some(match s {
+                Happy => Laugh,
+                Purr => Kiss,
+                Meow => Hum,
+                Hiss => Sad,
+                Bark | Growl | Chirp | Whine | Rustle => return None,
+                s => s,
+            });
+        }
+        Who::Animal(sp) => sp,
+    };
+    if matches!(s, Laugh | Hum | Kiss | Sneeze | Cough | Yawn | Snore) {
+        return None;
+    }
+    Some(match (sp, s) {
+        (Species::Cat, Sad) => MeowSad,
+        (Species::Cat, Startle | Growl) => Hiss,
+        (Species::Cat, s) => s,
+        (Species::Dog, Meow | Startle) => Bark,
+        (Species::Dog, Hiss) => Growl,
+        (Species::Dog, Sad | Purr) => Whine,
+        (Species::Lizard, Meow | Startle | Purr) => Chirp,
+        (Species::Lizard | Species::Roach, Hiss | Growl) => Hiss,
+        (Species::Rabbit, Growl) => return None,
+        (Species::Roach, Meow | Startle | Purr) => Rustle,
+        (_, Meow | Purr | Hiss | Sad | Startle) => return None,
+        (_, s) => s,
+    })
+}
+
+/// 16-bit samples of a mono WAV's data chunk.
+fn samples(wav: &[u8]) -> Arc<[i16]> {
+    let mut pos = 12;
+    while pos + 8 <= wav.len() {
+        let size = u32::from_le_bytes([wav[pos + 4], wav[pos + 5], wav[pos + 6], wav[pos + 7]]) as usize;
+        if &wav[pos..pos + 4] == b"data" {
+            let end = (pos + 8 + size).min(wav.len());
+            return wav[pos + 8..end].chunks_exact(2).map(|b| i16::from_le_bytes([b[0], b[1]])).collect();
+        }
+        pos += 8 + size + (size & 1);
+    }
+    Arc::from(Vec::new())
+}
+
+struct Voice {
+    data: Arc<[i16]>,
+    /// Read position in samples; fractional when played faster or slower.
+    pos: f64,
+    /// Samples advanced per output sample (pitch / speed).
+    rate: f64,
+    gain: f32,
+    looping: bool,
+    /// The sound a one-shot plays, so the same sound does not pile up on itself.
+    sfx: Option<Sfx>,
+    level: f32,
+    /// Level change per sample (fade in > 0, fade out < 0).
+    fade: f32,
+}
+
+#[derive(Default)]
+struct Mix {
+    voices: Vec<Voice>,
+    master: f32,
+    quit: bool,
+}
+
+#[derive(Default)]
+struct Shared {
+    mix: Mutex<Mix>,
+    wake: Condvar,
+}
+
+impl Mix {
+    fn render(&mut self, out: &mut [i16]) {
+        let mut acc = vec![0f32; out.len()];
+        for v in &mut self.voices {
+            let n = v.data.len();
+            for a in acc.iter_mut() {
+                if v.pos >= n as f64 {
+                    if !v.looping || n == 0 {
+                        v.level = 0.0;
+                        break;
+                    }
+                    v.pos -= n as f64;
+                }
+                v.level = (v.level + v.fade).min(1.0);
+                if v.level <= 0.0 {
+                    break;
+                }
+                let i = v.pos as usize;
+                let f = (v.pos - i as f64) as f32;
+                let s0 = v.data[i] as f32;
+                let s1 = match v.data.get(i + 1) {
+                    Some(&x) => x as f32,
+                    None if v.looping => v.data[0] as f32,
+                    None => 0.0,
+                };
+                *a += (s0 + (s1 - s0) * f) * v.gain * v.level;
+                v.pos += v.rate;
+            }
+        }
+        self.voices.retain(|v| v.level > 0.0);
+        for (o, a) in out.iter_mut().zip(acc) {
+            *o = (a * self.master).clamp(-32767.0, 32767.0) as i16;
+        }
+    }
+}
+
+/// Audio thread: keeps a few short buffers queued on the wave device while anything plays,
+/// and sleeps on a condition variable otherwise.
+fn run(sh: Arc<Shared>) {
+    const BUFS: usize = 4;
+    const LEN: usize = 1024;
+    // SAFETY: plain winmm calls; the buffers and headers live until the device is closed below.
+    unsafe {
+        let ev = CreateEventW(std::ptr::null(), 0, 0, std::ptr::null());
+        let fmt = WAVEFORMATEX {
+            wFormatTag: WAVE_FORMAT_PCM as u16,
+            nChannels: 1,
+            nSamplesPerSec: RATE,
+            nAvgBytesPerSec: RATE * 2,
+            nBlockAlign: 2,
+            wBitsPerSample: 16,
+            cbSize: 0,
+        };
+        let mut dev: HWAVEOUT = std::mem::zeroed();
+        if waveOutOpen(&mut dev, WAVE_MAPPER, &fmt, ev as usize, 0, CALLBACK_EVENT) != 0 {
+            CloseHandle(ev);
+            return;
+        }
+        let mut bufs = vec![[0i16; LEN]; BUFS];
+        let mut hdrs: Vec<WAVEHDR> = (0..BUFS).map(|_| std::mem::zeroed()).collect();
+        let mut busy = [false; BUFS];
+        for i in 0..BUFS {
+            hdrs[i].lpData = bufs[i].as_mut_ptr() as *mut u8;
+            hdrs[i].dwBufferLength = (LEN * 2) as u32;
+            waveOutPrepareHeader(dev, &mut hdrs[i], std::mem::size_of::<WAVEHDR>() as u32);
+        }
+        loop {
+            for i in 0..BUFS {
+                if busy[i] && hdrs[i].dwFlags & WHDR_DONE != 0 {
+                    busy[i] = false;
+                }
+            }
+            {
+                let mut m = sh.mix.lock().unwrap();
+                if m.quit {
+                    break;
+                }
+                if m.voices.is_empty() && !busy.iter().any(|&b| b) {
+                    m = sh.wake.wait_while(m, |m| m.voices.is_empty() && !m.quit).unwrap();
+                    if m.quit {
+                        break;
+                    }
+                }
+                for i in 0..BUFS {
+                    if !busy[i] && !m.voices.is_empty() {
+                        m.render(&mut bufs[i]);
+                        hdrs[i].dwFlags &= !WHDR_DONE;
+                        waveOutWrite(dev, &mut hdrs[i], std::mem::size_of::<WAVEHDR>() as u32);
+                        busy[i] = true;
+                    }
+                }
+            }
+            WaitForSingleObject(ev, 40);
+        }
+        waveOutReset(dev);
+        for h in hdrs.iter_mut() {
+            waveOutUnprepareHeader(dev, h, std::mem::size_of::<WAVEHDR>() as u32);
+        }
+        waveOutClose(dev);
+        CloseHandle(ev);
+    }
+}
+
+/// Plays the built-in WAV sounds through a small mixer: several at once, plus one
+/// continuous loop (purring while petted, munching, snoring) that never gaps.
+pub struct Sound {
+    pub enabled: bool,
+    /// 0..1
+    volume: f32,
+    shared: Arc<Shared>,
+    thread: Option<std::thread::JoinHandle<()>>,
+    cache: Vec<Vec<Option<Arc<[i16]>>>>,
+    last: [Option<Instant>; COUNT],
+    /// Clip index played last per sound and voice, so the same one never plays twice in a row.
+    last_clip: [usize; COUNT * 2],
+    rng: Rng,
+    pub who: Who,
+    looped: Option<(Sfx, Who)>,
+}
+
+impl Sound {
+    pub fn new(enabled: bool, volume: f32) -> Self {
+        Sound {
+            enabled,
+            volume: volume.clamp(0.0, 1.0),
+            shared: Arc::new(Shared::default()),
+            thread: None,
+            cache: (0..COUNT * 2).map(|_| Vec::new()).collect(),
+            last: [None; COUNT],
+            last_clip: [usize::MAX; COUNT * 2],
+            rng: Rng::new(),
+            who: Who::Animal(Species::Cat),
+            looped: None,
+        }
+    }
+
+    fn with_mix(&mut self, f: impl FnOnce(&mut Mix)) {
+        if self.thread.is_none() {
+            let sh = self.shared.clone();
+            self.thread = std::thread::Builder::new().name("audio".into()).spawn(move || run(sh)).ok();
+        }
+        let mut m = self.shared.mix.lock().unwrap();
+        m.master = self.volume;
+        f(&mut m);
+        drop(m);
+        self.shared.wake.notify_one();
+    }
+
+    pub fn set_volume(&mut self, v: f32) {
+        self.volume = v.clamp(0.0, 1.0);
+        if self.thread.is_some() {
+            self.shared.mix.lock().unwrap().master = self.volume;
+        }
+    }
+
+    pub fn stop(&mut self) {
+        self.looped = None;
+        if self.thread.is_some() {
+            self.shared.mix.lock().unwrap().voices.clear();
+        }
+    }
+
+    pub fn play(&mut self, s: Sfx) {
+        if !self.enabled || self.volume <= 0.0 {
+            return;
+        }
+        let Some(s) = voice(self.who, s) else { return };
+        let gap = if s == Sfx::Step { 0.35 } else { 0.15 };
+        if self.last[s as usize].is_some_and(|t| t.elapsed() < Duration::from_secs_f32(gap)) {
+            return;
+        }
+        self.last[s as usize] = Some(Instant::now());
+        let female = matches!(self.who, Who::Person { female: true });
+        let list = clips(s, female);
+        let key = s as usize * 2 + female as usize;
+        let mut i = (self.rng.next_u64() % list.len() as u64) as usize;
+        if i == self.last_clip[key] && list.len() > 1 {
+            i = (i + 1 + (self.rng.next_u64() % (list.len() as u64 - 1)) as usize) % list.len();
+        }
+        self.last_clip[key] = i;
+        let slot = &mut self.cache[key];
+        if slot.len() < list.len() {
+            slot.resize(list.len(), None);
+        }
+        let (bytes, base) = list[i];
+        let data = slot[i].get_or_insert_with(|| samples(bytes)).clone();
+        // Voices only drift a hair in pitch (more would sound like another animal);
+        // objects such as steps and balls vary more.
+        let object = matches!(s, Sfx::Step | Sfx::Drop | Sfx::Play | Sfx::Splash | Sfx::Coin | Sfx::Munch);
+        let wobble = if object { 0.05 } else { 0.015 };
+        let rate = (base * (1.0 + (self.rng.f32() * 2.0 - 1.0) * wobble)) as f64;
+        let gain = if s == Sfx::Step { 0.35 } else { 1.0 } * (0.9 + self.rng.f32() * 0.1);
+        self.with_mix(|m| {
+            // A voice does not start again over itself: no meows or barks stacked on each other.
+            if !object && m.voices.iter().any(|v| v.sfx == Some(s)) {
+                return;
+            }
+            // Never more than a handful at once: drop the oldest one-shot.
+            if m.voices.iter().filter(|v| !v.looping).count() >= 5 {
+                if let Some(j) = m.voices.iter().position(|v| !v.looping) {
+                    m.voices.remove(j);
+                }
+            }
+            m.voices.push(Voice { data, pos: 0.0, rate, gain, looping: false, sfx: Some(s), level: 1.0, fade: 0.0 });
+        });
+    }
+
+    /// Plays a sound in someone else's voice (the second pet).
+    pub fn play_as(&mut self, who: Who, s: Sfx) {
+        let own = self.who;
+        self.who = who;
+        self.play(s);
+        self.who = own;
+    }
+
+    /// The continuous sound to keep running (None stops it); cross-fades on change.
+    pub fn set_loop(&mut self, s: Option<Sfx>) {
+        let want = if self.enabled && self.volume > 0.0 { s.map(|s| (s, self.who)) } else { None };
+        if want == self.looped {
+            return;
+        }
+        self.looped = want;
+        if self.thread.is_none() && want.is_none() {
+            return;
+        }
+        let data = want.and_then(|(s, who)| loop_clip(s, who)).map(samples);
+        let step = 1.0 / (0.25 * RATE as f32);
+        self.with_mix(|m| {
+            for v in m.voices.iter_mut().filter(|v| v.looping) {
+                v.fade = -step;
+            }
+            if let Some(data) = data {
+                m.voices.push(Voice { data, pos: 0.0, rate: 1.0, gain: 0.55, looping: true, sfx: None, level: 0.0, fade: step });
+            }
+        });
+    }
+}
+
+impl Drop for Sound {
+    fn drop(&mut self) {
+        if let Some(t) = self.thread.take() {
+            self.shared.mix.lock().unwrap().quit = true;
+            self.shared.wake.notify_one();
+            let _ = t.join();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_sound_is_a_short_mono_wav() {
+        for i in 0..COUNT {
+            let s: Sfx = unsafe { std::mem::transmute(i as u8) };
+            for female in [false, true] {
+                for &(w, rate) in clips(s, female) {
+                    assert!((0.5..=2.0).contains(&rate), "{s:?} rate {rate}");
+                    assert_eq!(&w[..4], b"RIFF");
+                    assert_eq!(&w[8..12], b"WAVE");
+                    assert_eq!(u16::from_le_bytes([w[22], w[23]]), 1, "{s:?} mono");
+                    assert!(w.len() < 400_000, "{s:?} {} bytes", w.len());
+                    assert!(!samples(w).is_empty(), "{s:?} has samples");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn loops_wrap_without_gaps() {
+        let mut m = Mix { master: 1.0, ..Default::default() };
+        let data: Arc<[i16]> = Arc::from(vec![1000i16; 100]);
+        m.voices.push(Voice { data, pos: 0.0, rate: 1.0, gain: 1.0, looping: true, sfx: None, level: 1.0, fade: 0.0 });
+        let mut out = vec![0i16; 1024];
+        m.render(&mut out);
+        assert!(out.iter().all(|&s| s == 1000));
+        assert_eq!(m.voices.len(), 1);
+    }
+
+    #[test]
+    fn animals_keep_their_own_voices() {
+        assert_eq!(voice(Who::Animal(Species::Dog), Sfx::Meow), Some(Sfx::Bark));
+        assert_eq!(voice(Who::Animal(Species::Rabbit), Sfx::Meow), None);
+        assert_eq!(voice(Who::Animal(Species::Cat), Sfx::Laugh), None);
+        assert_eq!(voice(Who::Person { female: true }, Sfx::Happy), Some(Sfx::Laugh));
+        for sp in Species::ALL {
+            assert!(loop_clip(Sfx::Purr, Who::Animal(sp)).is_some(), "{sp:?} petting loop");
+        }
+    }
+}

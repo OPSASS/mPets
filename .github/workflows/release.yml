@@ -1,0 +1,59 @@
+name: Release
+
+# Pushing a tag like v0.2.0 builds MPets and publishes a GitHub Release with:
+#   mpets.exe + mpets.exe.sha256   (used by the in-app updater)
+#   MPets-v0.2.0-win-x64.zip       (exe + LICENSE + THIRD-PARTY-NOTICES + README, for people)
+on:
+  push:
+    tags: ["v*.*.*"]
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check that the tag matches Cargo.toml
+        run: |
+          tag="${GITHUB_REF_NAME#v}"
+          ver=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
+          if [ "$tag" != "$ver" ]; then
+            echo "Tag v$tag does not match Cargo.toml version $ver" >&2
+            exit 1
+          fi
+
+      - name: Build
+        run: |
+          rustup toolchain install stable --profile minimal
+          cargo test --release
+          cargo build --release
+
+      - name: Package
+        run: |
+          name="MPets-${GITHUB_REF_NAME}-win-x64"
+          mkdir -p dist "$name"
+          cp target/release/mpets.exe dist/mpets.exe
+          (cd dist && sha256sum mpets.exe > mpets.exe.sha256)
+          cp target/release/mpets.exe "$name/"
+          cp LICENSE "$name/LICENSE.txt"
+          cp THIRD-PARTY-NOTICES.md README.md "$name/"
+          7z a "dist/$name.zip" "$name" > /dev/null
+          (cd dist && sha256sum "$name.zip" >> SHA256SUMS.txt && cat mpets.exe.sha256 >> SHA256SUMS.txt)
+
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cat > notes.md <<EOF
+          Free to use, not for resale. Licensed under the MPets No-Resale License 1.0, see LICENSE.
+
+          Download \`MPets-${GITHUB_REF_NAME}-win-x64.zip\`. Existing installs can update from
+          Settings > Cập nhật inside the app.
+          EOF
+          gh release create "$GITHUB_REF_NAME" dist/* LICENSE --title "MPets $GITHUB_REF_NAME" --notes-file notes.md

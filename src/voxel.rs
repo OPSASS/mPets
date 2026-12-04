@@ -1,0 +1,1511 @@
+use std::collections::HashMap;
+use std::f32::consts::{FRAC_PI_2, PI, TAU};
+
+use crate::character::{palette, Key};
+use crate::look::{Look, Wear, HAIR_COLORS};
+
+/// Yaw steps rendered per pose (22.5 degrees apart).
+pub const VIEWS: usize = 16;
+/// Camera tilt: it looks slightly down at the pet.
+const ELEV: f32 = 0.36;
+const OUTLINE: u32 = 0xFF2B_2233;
+const MAX_PARTS: usize = 12;
+
+/// Face voxel codes, colored per expression at render time.
+const EYE_TOP: u8 = b'1';
+const EYE_LOW: u8 = b'2';
+const CHEEK: u8 = b'3';
+const MOUTH: u8 = b'4';
+
+type M3 = [[f32; 3]; 3];
+
+fn mul(a: &M3, b: &M3) -> M3 {
+    let mut o = [[0.0; 3]; 3];
+    for (i, row) in o.iter_mut().enumerate() {
+        for (j, v) in row.iter_mut().enumerate() {
+            *v = (0..3).map(|k| a[i][k] * b[k][j]).sum();
+        }
+    }
+    o
+}
+
+fn apply(m: &M3, v: [f32; 3]) -> [f32; 3] {
+    [
+        m[0][0] * v[0] + m[0][1] * v[1] + m[0][2] * v[2],
+        m[1][0] * v[0] + m[1][1] * v[1] + m[1][2] * v[2],
+        m[2][0] * v[0] + m[2][1] * v[1] + m[2][2] * v[2],
+    ]
+}
+
+/// Rotation from (roll about the forward x axis, turn about up y, pitch about lateral z),
+/// applied in that order. Model axes: x forward, y up, z toward the pet's left side.
+fn rot([rx, ry, rz]: [f32; 3]) -> M3 {
+    let (sx, cx) = rx.sin_cos();
+    let (sy, cy) = ry.sin_cos();
+    let (sz, cz) = rz.sin_cos();
+    let x = [[1.0, 0.0, 0.0], [0.0, cx, -sx], [0.0, sx, cx]];
+    let y = [[cy, 0.0, sy], [0.0, 1.0, 0.0], [-sy, 0.0, cy]];
+    let z = [[cz, -sz, 0.0], [sz, cz, 0.0], [0.0, 0.0, 1.0]];
+    mul(&y, &mul(&z, &x))
+}
+
+struct Part {
+    /// Voxel centers in part space, palette code, outward normal (zero inside).
+    vox: Vec<([f32; 3], u8, [f32; 3])>,
+    parent: Option<usize>,
+    /// Joint position in the parent's space (world space for the root).
+    joint: [f32; 3],
+}
+
+/// A posable voxel figure made of rigid parts joined in a tree.
+pub struct Model {
+    parts: Vec<Part>,
+    /// Color code used where a face feature is hidden (closed eye, no blush).
+    skin: u8,
+}
+
+struct Builder {
+    parts: Vec<(HashMap<[i32; 3], u8>, Option<usize>, [f32; 3])>,
+}
+
+impl Builder {
+    fn new() -> Self {
+        Builder { parts: Vec::new() }
+    }
+
+    fn part(&mut self, parent: Option<usize>, joint: [f32; 3]) -> usize {
+        self.parts.push((HashMap::new(), parent, joint));
+        self.parts.len() - 1
+    }
+
+    fn fill(&mut self, p: usize, x: (i32, i32), y: (i32, i32), z: (i32, i32), c: u8) {
+        for xx in x.0..=x.1 {
+            for yy in y.0..=y.1 {
+                for zz in z.0..=z.1 {
+                    self.parts[p].0.insert([xx, yy, zz], c);
+                }
+            }
+        }
+    }
+
+    fn set(&mut self, p: usize, x: i32, y: i32, z: i32, c: u8) {
+        self.parts[p].0.insert([x, y, z], c);
+    }
+
+    /// Recolors existing voxels in the box.
+    fn paint(&mut self, p: usize, x: (i32, i32), y: (i32, i32), z: (i32, i32), c: u8) {
+        for (k, v) in self.parts[p].0.iter_mut() {
+            if (x.0..=x.1).contains(&k[0]) && (y.0..=y.1).contains(&k[1]) && (z.0..=z.1).contains(&k[2]) {
+                *v = c;
+            }
+        }
+    }
+
+    fn remove(&mut self, p: usize, x: i32, y: i32, z: i32) {
+        self.parts[p].0.remove(&[x, y, z]);
+    }
+
+    /// Keeps the outer two layers of every part (inner voxels are never seen) and works out
+    /// the surface normals used for shading.
+    fn build(self, skin: u8) -> Model {
+        const DIRS: [[i32; 3]; 6] = [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]];
+        let parts = self
+            .parts
+            .into_iter()
+            .map(|(map, parent, joint)| {
+                let open = |k: &[i32; 3]| DIRS.iter().any(|d| !map.contains_key(&[k[0] + d[0], k[1] + d[1], k[2] + d[2]]));
+                let mut keys: Vec<&[i32; 3]> = map.keys().collect();
+                keys.sort();
+                let vox = keys
+                    .into_iter()
+                    .filter(|k| open(k) || DIRS.iter().any(|d| open(&[k[0] + d[0], k[1] + d[1], k[2] + d[2]])))
+                    .map(|k| {
+                        let mut n = [0.0f32; 3];
+                        for d in DIRS {
+                            if !map.contains_key(&[k[0] + d[0], k[1] + d[1], k[2] + d[2]]) {
+                                n[0] += d[0] as f32;
+                                n[1] += d[1] as f32;
+                                n[2] += d[2] as f32;
+                            }
+                        }
+                        let len = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt();
+                        if len > 0.0 {
+                            n = [n[0] / len, n[1] / len, n[2] / len];
+                        }
+                        ([k[0] as f32, k[1] as f32, k[2] as f32], map[k], n)
+                    })
+                    .collect();
+                Part { vox, parent, joint }
+            })
+            .collect();
+        Model { parts, skin }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Eyes {
+    Open,
+    Closed,
+    Happy,
+    Wide,
+    Sad,
+    Angry,
+}
+
+/// Joint rotations of every part plus a whole-body shift and the facial expression.
+#[derive(Clone, Copy, PartialEq)]
+pub struct Pose {
+    rot: [[f32; 3]; MAX_PARTS],
+    shift: [f32; 3],
+    eyes: Eyes,
+    blush: bool,
+    mouth: bool,
+}
+
+impl Pose {
+    fn new() -> Self {
+        Pose { rot: [[0.0; 3]; MAX_PARTS], shift: [0.0; 3], eyes: Eyes::Open, blush: false, mouth: false }
+    }
+    fn eyes(mut self, e: Eyes) -> Self {
+        self.eyes = e;
+        self
+    }
+    fn blush(mut self) -> Self {
+        self.blush = true;
+        self
+    }
+    fn mouth(mut self) -> Self {
+        self.mouth = true;
+        self
+    }
+}
+
+/// One rendered view, premultiplied ARGB, with the model origin at the horizontal center.
+pub struct Shot {
+    pub w: usize,
+    pub h: usize,
+    pub px: Vec<u32>,
+}
+
+fn shade(c: u32, k: f32) -> u32 {
+    let ch = |s: u32| ((((c >> s) & 0xFF) as f32 * k).min(255.0)) as u32;
+    0xFF00_0000 | ch(16) << 16 | ch(8) << 8 | ch(0)
+}
+
+impl Model {
+    fn color(&self, code: u8, pose: &Pose) -> u32 {
+        let c = match code {
+            EYE_TOP => match pose.eyes {
+                Eyes::Open | Eyes::Wide | Eyes::Happy | Eyes::Angry => b'K',
+                Eyes::Closed | Eyes::Sad => self.skin,
+            },
+            EYE_LOW => match pose.eyes {
+                Eyes::Happy => self.skin,
+                _ => b'K',
+            },
+            CHEEK if pose.blush || pose.eyes == Eyes::Angry => {
+                if pose.eyes == Eyes::Angry {
+                    b'R'
+                } else {
+                    b'P'
+                }
+            }
+            CHEEK => self.skin,
+            MOUTH if pose.mouth => b'r',
+            MOUTH => b'P',
+            c => c,
+        };
+        palette(c)
+    }
+
+    /// Draws the posed model seen from `yaw` (0 = facing right, PI/2 = facing the viewer):
+    /// one pixel per voxel, three shading tones, a dark outline and dark edges where a nearer
+    /// part covers a farther one.
+    pub fn render(&self, pose: &Pose, yaw: f32) -> Shot {
+        self.render_at(pose, yaw, ELEV)
+    }
+
+    /// Like `render` with the camera tilted down by `elev` (0 = flat side view, for 2D style).
+    pub fn render_at(&self, pose: &Pose, yaw: f32, elev: f32) -> Shot {
+        let n = self.parts.len();
+        let mut world: Vec<(M3, [f32; 3])> = Vec::with_capacity(n);
+        for (i, p) in self.parts.iter().enumerate() {
+            let r = rot(pose.rot[i]);
+            let t = match p.parent {
+                None => [p.joint[0] + pose.shift[0], p.joint[1] + pose.shift[1], p.joint[2] + pose.shift[2]],
+                Some(q) => {
+                    let (pm, pt) = &world[q];
+                    let j = apply(pm, p.joint);
+                    [pt[0] + j[0], pt[1] + j[1], pt[2] + j[2]]
+                }
+            };
+            let m = match p.parent {
+                None => r,
+                Some(q) => mul(&world[q].0, &r),
+            };
+            world.push((m, t));
+        }
+        let (sy, cy) = yaw.sin_cos();
+        let (se, ce) = elev.sin_cos();
+        let cam = |v: [f32; 3]| {
+            let xc = v[0] * cy - v[2] * sy;
+            let zc = v[0] * sy + v[2] * cy;
+            (xc, v[1] * ce - zc * se, zc * ce + v[1] * se)
+        };
+        let light = {
+            let l = [-0.45f32, 0.75, 0.55];
+            let k = (l[0] * l[0] + l[1] * l[1] + l[2] * l[2]).sqrt();
+            [l[0] / k, l[1] / k, l[2] / k]
+        };
+        let mut pts: Vec<(f32, f32, f32, u32)> = Vec::new();
+        for (i, p) in self.parts.iter().enumerate() {
+            let (m, t) = &world[i];
+            for &(v, code, nrm) in &p.vox {
+                let w = apply(m, v);
+                let (sx, up, depth) = cam([w[0] + t[0], w[1] + t[1], w[2] + t[2]]);
+                let base = self.color(code, pose);
+                let k = if nrm == [0.0; 3] {
+                    0.8
+                } else {
+                    let (nx, ny, nz) = cam(apply(m, nrm));
+                    let d = nx * light[0] + ny * light[1] + nz * light[2];
+                    if d > 0.5 {
+                        1.06
+                    } else if d > 0.1 {
+                        0.94
+                    } else {
+                        0.8
+                    }
+                };
+                pts.push((sx, -up, depth, shade(base, k)));
+            }
+        }
+        let (mut x0, mut x1, mut y0, mut y1) = (f32::MAX, f32::MIN, f32::MAX, f32::MIN);
+        for p in &pts {
+            x0 = x0.min(p.0);
+            x1 = x1.max(p.0);
+            y0 = y0.min(p.1);
+            y1 = y1.max(p.1);
+        }
+        // Symmetric around the model origin so turning never shifts the pet sideways.
+        let half = (-x0).max(x1).round() as i32 + 2;
+        let top = y0.round() as i32 - 1;
+        let w = (half * 2 + 1) as usize;
+        let h = (y1.round() as i32 - top + 2) as usize;
+        let mut px = vec![0u32; w * h];
+        let mut zb = vec![f32::MIN; w * h];
+        for &(sx, sy, d, c) in &pts {
+            let x = sx.round() as i32 + half;
+            let y = sy.round() as i32 - top;
+            if x < 0 || y < 0 || x as usize >= w || y as usize >= h {
+                continue;
+            }
+            let i = y as usize * w + x as usize;
+            if d > zb[i] {
+                zb[i] = d;
+                px[i] = c;
+            }
+        }
+        // Pinholes left by rotated voxel grids.
+        for y in 1..h - 1 {
+            for x in 1..w - 1 {
+                let i = y * w + x;
+                if px[i] != 0 {
+                    continue;
+                }
+                let pair = if px[i - 1] != 0 && px[i + 1] != 0 {
+                    Some(if zb[i - 1] > zb[i + 1] { i - 1 } else { i + 1 })
+                } else if px[i - w] != 0 && px[i + w] != 0 {
+                    Some(if zb[i - w] > zb[i + w] { i - w } else { i + w })
+                } else {
+                    None
+                };
+                if let Some(j) = pair {
+                    px[i] = px[j];
+                    zb[i] = zb[j];
+                }
+            }
+        }
+        // Edges between a near part and the farther surface behind it.
+        let mut out = px.clone();
+        for y in 0..h {
+            for x in 0..w {
+                let i = y * w + x;
+                if px[i] == 0 {
+                    continue;
+                }
+                // A level surface seen from above steps ~2.7 in depth per pixel, so only larger
+                // jumps are real edges.
+                let near = |j: usize| px[j] != 0 && zb[j] > zb[i] + 4.0;
+                if (x > 0 && near(i - 1)) || (x + 1 < w && near(i + 1)) || (y > 0 && near(i - w)) || (y + 1 < h && near(i + w)) {
+                    out[i] = OUTLINE;
+                }
+            }
+        }
+        // Silhouette outline.
+        for y in 0..h {
+            for x in 0..w {
+                let i = y * w + x;
+                if px[i] != 0 {
+                    continue;
+                }
+                let solid = (x > 0 && px[i - 1] != 0) || (x + 1 < w && px[i + 1] != 0) || (y > 0 && px[i - w] != 0) || (y + 1 < h && px[i + w] != 0);
+                if solid {
+                    out[i] = OUTLINE;
+                }
+            }
+        }
+        Shot { w, h, px: out }
+    }
+}
+
+/// Yaw of view `i`.
+pub fn view_yaw(i: usize) -> f32 {
+    i as f32 * TAU / VIEWS as f32
+}
+
+/// Nearest view for a yaw.
+pub fn view_of(yaw: f32) -> usize {
+    ((yaw / TAU * VIEWS as f32).round() as i64).rem_euclid(VIEWS as i64) as usize
+}
+
+// Cat
+
+const C_BODY: usize = 0;
+const C_HEAD: usize = 1;
+/// Legs: front left, front right, back left, back right ("left" = +z).
+const C_LEGS: [usize; 4] = [2, 3, 4, 5];
+const C_TAIL: usize = 6;
+const C_TIP: usize = 7;
+
+fn cat_model(w: Wear) -> Model {
+    let mut b = Builder::new();
+    let body = b.part(None, [0.0, 7.0, 0.0]);
+    b.fill(body, (-6, 6), (-3, 2), (-3, 3), b'O');
+    for x in -6i32..=6 {
+        if x.rem_euclid(3) == 0 {
+            b.paint(body, (x, x), (0, 2), (-3, 3), b'o');
+        }
+    }
+    b.paint(body, (-5, 6), (-3, -3), (-2, 2), b'W');
+    b.paint(body, (6, 6), (-3, 0), (-2, 2), b'W');
+    let head = b.part(Some(body), [6.0, 2.0, 0.0]);
+    b.fill(head, (-2, 4), (-1, 5), (-4, 4), b'O');
+    for z in [-4, 4] {
+        b.remove(head, 4, 5, z);
+        b.remove(head, -2, 5, z);
+    }
+    b.fill(head, (3, 5), (-1, 1), (-2, 2), b'W');
+    b.remove(head, 5, 1, -2);
+    b.remove(head, 5, 1, 2);
+    b.set(head, 5, 1, 0, b'P');
+    b.set(head, 5, -1, 0, MOUTH);
+    for s in [-1, 1] {
+        // Eyes wrap around the face corners so they show from the side as well.
+        for (x, z) in [(4, 3 * s), (3, 4 * s)] {
+            b.set(head, x, 3, z, EYE_TOP);
+            b.set(head, x, 2, z, EYE_LOW);
+        }
+        b.set(head, 4, 1, 3 * s, CHEEK);
+        b.fill(head, (0, 1), (6, 6), (2 * s, 4 * s).min_max(), b'O');
+        b.fill(head, (0, 1), (7, 7), (3 * s, 4 * s).min_max(), b'O');
+        b.set(head, 1, 6, 3 * s, b'P');
+    }
+    for (i, (x, z)) in [(4.0, 2.0), (4.0, -1.0), (-4.0, 2.0), (-4.0, -1.0)].into_iter().enumerate() {
+        let leg = b.part(Some(body), [x, -2.0, z]);
+        debug_assert_eq!(leg, C_LEGS[i]);
+        b.fill(leg, (-1, 0), (-5, 0), (-1, 0), b'O');
+        b.paint(leg, (-1, 0), (-5, -5), (-1, 0), b'W');
+    }
+    let tail = b.part(Some(body), [-6.0, 2.0, 0.0]);
+    b.fill(tail, (-1, 0), (0, 4), (0, 0), b'O');
+    let tip = b.part(Some(tail), [-0.5, 4.5, 0.0]);
+    b.fill(tip, (-1, 0), (0, 3), (0, 0), b'O');
+    b.paint(tip, (-1, 0), (2, 3), (0, 0), b'o');
+    dress(&mut b, w);
+    b.build(b'O')
+}
+
+trait MinMax {
+    fn min_max(self) -> (i32, i32);
+}
+impl MinMax for (i32, i32) {
+    fn min_max(self) -> (i32, i32) {
+        (self.0.min(self.1), self.0.max(self.1))
+    }
+}
+
+/// Cat pose for a key. Leg pitch > 0 swings a leg forward; body pitch > 0 lifts the nose.
+pub fn cat_pose(key: Key) -> Pose {
+    let mut p = Pose::new();
+    p.rot[C_TAIL] = [0.0, 0.0, 0.55];
+    p.rot[C_TIP] = [0.0, 0.0, -0.6];
+    let legs = |p: &mut Pose, a: [f32; 4]| {
+        for (i, v) in a.into_iter().enumerate() {
+            p.rot[C_LEGS[i]][2] = v;
+        }
+    };
+    let sit = |p: &mut Pose| {
+        let b = 0.75;
+        p.rot[C_BODY][2] = b;
+        p.rot[C_HEAD][2] = -b;
+        legs(p, [-b, -b, FRAC_PI_2 - b + 0.15, FRAC_PI_2 - b + 0.15]);
+        p.rot[C_TAIL] = [0.0, 0.0, 1.9 - b];
+        p.rot[C_TIP] = [0.0, 0.0, 0.5];
+    };
+    let loaf = |p: &mut Pose| {
+        p.shift[1] = -4.0;
+        legs(p, [1.35, 1.35, -1.5, -1.5]);
+        p.rot[C_TAIL] = [0.0, 0.0, 1.55];
+        p.rot[C_TIP] = [0.0, 0.0, 0.45];
+    };
+    let lie = |p: &mut Pose| {
+        p.rot[C_BODY][0] = -1.35;
+        p.rot[C_HEAD][0] = 1.0;
+        legs(p, [0.5, 0.3, -0.4, -0.6]);
+        p.rot[C_TAIL] = [0.0, 0.0, 1.6];
+        p.rot[C_TIP] = [0.0, 0.0, 0.3];
+    };
+    match key {
+        Key::Stand => {}
+        Key::Blink => p = p.eyes(Eyes::Closed),
+        Key::Tail => {
+            p.rot[C_TAIL] = [0.0, 0.0, 0.2];
+            p.rot[C_TIP] = [0.0, 0.0, -1.1];
+        }
+        Key::Walk0 | Key::Walk2 => {
+            let s = if key == Key::Walk0 { 1.0 } else { -1.0 };
+            legs(&mut p, [0.5 * s, -0.5 * s, -0.5 * s, 0.5 * s]);
+            p.rot[C_TAIL] = [0.0, 0.0, 0.75];
+        }
+        Key::Walk1 | Key::Walk3 => {
+            legs(&mut p, [0.1, -0.1, -0.1, 0.1]);
+            p.rot[C_TAIL] = [0.0, 0.0, 0.7];
+        }
+        Key::Loaf => loaf(&mut p),
+        Key::LoafBlink | Key::Sleep => {
+            loaf(&mut p);
+            p = p.eyes(Eyes::Closed);
+        }
+        Key::Happy | Key::Lick => {
+            p.rot[C_HEAD][2] = 0.2;
+            p.rot[C_TAIL] = [0.0, 0.0, 0.1];
+            p.rot[C_TIP] = [0.0, 0.0, -0.3];
+            p = p.eyes(Eyes::Happy);
+        }
+        Key::Alert => {
+            p.rot[C_HEAD][2] = 0.15;
+            p.rot[C_TAIL] = [0.0, 0.0, 0.15];
+            p.rot[C_TIP] = [0.0, 0.0, 0.0];
+            p = p.eyes(Eyes::Wide);
+        }
+        Key::Air => {
+            legs(&mut p, [0.9, 0.7, -0.9, -0.7]);
+            p.rot[C_TAIL] = [0.0, 0.0, 1.3];
+            p = p.eyes(Eyes::Wide);
+        }
+        Key::Drag => {
+            p.rot[C_BODY][2] = 0.5;
+            p.rot[C_HEAD][2] = -0.3;
+            legs(&mut p, [-0.5, -0.3, -0.5, -0.7]);
+            p.rot[C_TAIL] = [0.0, 0.0, 2.4];
+            p.rot[C_TIP] = [0.0, 0.0, 0.2];
+            p = p.eyes(Eyes::Wide);
+        }
+        Key::Sit => sit(&mut p),
+        Key::SitBlink => {
+            sit(&mut p);
+            p = p.eyes(Eyes::Closed);
+        }
+        Key::Paw | Key::Wave0 | Key::Wave1 | Key::RubEyes | Key::Type0 | Key::Pad0 | Key::Comb => {
+            sit(&mut p);
+            let up = if key == Key::Wave1 { 1.9 } else { 1.3 };
+            p.rot[C_LEGS[0]][2] += up;
+            if key == Key::RubEyes {
+                p = p.eyes(Eyes::Closed);
+            } else if matches!(key, Key::Wave0 | Key::Wave1) {
+                p = p.eyes(Eyes::Happy);
+            }
+        }
+        Key::Type1 | Key::Pad1 => sit(&mut p),
+        Key::Lie => lie(&mut p),
+        Key::LieBlink => {
+            lie(&mut p);
+            p = p.eyes(Eyes::Closed);
+        }
+        Key::Eat0 | Key::Eat1 | Key::Spoon => {
+            p.rot[C_HEAD][2] = if key == Key::Eat0 { -0.95 } else { -0.7 };
+            legs(&mut p, [-0.2, -0.2, 0.0, 0.0]);
+            p = p.eyes(Eyes::Closed);
+        }
+        Key::Crouch | Key::Squat => {
+            p.shift[1] = -2.5;
+            p.rot[C_BODY][2] = -0.08;
+            legs(&mut p, [0.95, 0.95, -0.95, -0.95]);
+            p.rot[C_TAIL] = [0.0, 0.0, 1.45];
+            p.rot[C_TIP] = [0.0, 0.0, 0.0];
+            p = p.eyes(Eyes::Wide);
+        }
+        Key::Climb0 | Key::Climb1 => {
+            let s = if key == Key::Climb0 { 1.0 } else { -1.0 };
+            p.rot[C_BODY][2] = FRAC_PI_2;
+            p.rot[C_HEAD][2] = -0.45;
+            legs(&mut p, [0.45 * s, -0.45 * s, -0.45 * s, 0.45 * s]);
+            p.rot[C_TAIL] = [0.0, 0.0, FRAC_PI_2 + 0.1];
+            p.rot[C_TIP] = [0.0, 0.0, -0.2];
+        }
+        Key::Yawn => {
+            sit(&mut p);
+            p.rot[C_HEAD][2] += 0.45;
+            p = p.eyes(Eyes::Closed).mouth();
+        }
+        Key::Stretch | Key::Tired => {
+            p.rot[C_BODY][2] = -0.28;
+            p.rot[C_HEAD][2] = 0.25;
+            p.shift[1] = -1.0;
+            legs(&mut p, [1.2, 1.2, -0.1, -0.1]);
+            p.rot[C_TAIL] = [0.0, 0.0, 0.3];
+            p = p.eyes(Eyes::Closed);
+        }
+        Key::Sad | Key::Cry0 | Key::Cry1 => {
+            p.shift[1] = -1.0;
+            p.rot[C_HEAD][2] = -0.4;
+            legs(&mut p, [0.15, 0.15, -0.15, -0.15]);
+            p.rot[C_TAIL] = [0.0, 0.0, 1.9];
+            p.rot[C_TIP] = [0.0, 0.0, 0.3];
+            p = p.eyes(Eyes::Sad);
+        }
+        Key::Angry => {
+            // Halloween-cat stance: tall on straight legs drawn together, tail bolt upright,
+            // head turned to hiss at whoever is in front.
+            p.shift[1] = 1.5;
+            p.rot[C_HEAD] = [0.0, 0.55, -0.3];
+            legs(&mut p, [-0.3, -0.3, 0.3, 0.3]);
+            p.rot[C_TAIL] = [0.0, 0.0, -0.15];
+            p.rot[C_TIP] = [0.0, 0.0, 0.0];
+            p = p.eyes(Eyes::Angry).mouth();
+        }
+        Key::Curl | Key::CurlBreath => {
+            loaf(&mut p);
+            p.rot[C_HEAD][2] = if key == Key::Curl { -0.55 } else { -0.45 };
+            p.rot[C_HEAD][1] = 0.35;
+            p.rot[C_TAIL] = [0.0, -0.9, 1.6];
+            p = p.eyes(Eyes::Closed);
+        }
+        Key::BellyUp => {
+            p.rot[C_BODY][0] = -2.7;
+            p.rot[C_HEAD][0] = 1.6;
+            legs(&mut p, [0.6, 0.3, -0.3, -0.6]);
+            p.rot[C_TAIL] = [0.0, 0.0, 1.7];
+            p = p.eyes(Eyes::Happy);
+        }
+        Key::Shake0 | Key::Shake1 => {
+            let s = if key == Key::Shake0 { 1.0 } else { -1.0 };
+            p.rot[C_BODY][0] = 0.25 * s;
+            p.rot[C_HEAD][0] = -0.45 * s;
+            p.rot[C_TAIL] = [0.0, 0.5 * s, 0.6];
+            p = p.eyes(Eyes::Closed);
+        }
+        Key::Scrub0 | Key::Scrub1 => {
+            sit(&mut p);
+            p.rot[C_HEAD][1] = if key == Key::Scrub0 { 0.5 } else { -0.5 };
+            p = p.eyes(Eyes::Closed);
+        }
+        Key::ArmsUp | Key::Lift | Key::Pose | Key::Selfie => {
+            sit(&mut p);
+            p.rot[C_LEGS[0]][2] += 2.0;
+            p.rot[C_LEGS[1]][2] += 2.0;
+            p = p.eyes(Eyes::Happy);
+        }
+        Key::ArmsOut | Key::Tree => {
+            legs(&mut p, [0.6, 0.6, -0.6, -0.6]);
+            p = p.eyes(Eyes::Happy);
+        }
+        Key::Shy => {
+            loaf(&mut p);
+            p.rot[C_HEAD][2] = -0.3;
+            p.rot[C_HEAD][1] = 0.4;
+            p = p.eyes(Eyes::Closed).blush();
+        }
+        Key::ChinRest => {
+            loaf(&mut p);
+            p.rot[C_HEAD][2] = -0.25;
+            p = p.eyes(Eyes::Sad);
+        }
+        Key::Nod => {
+            p.rot[C_HEAD][2] = -0.35;
+        }
+        Key::Tilt => {
+            p.rot[C_HEAD][0] = 0.4;
+        }
+    }
+    p
+}
+
+/// Built-in animals; all share the cat's part layout, so they share its poses.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Species {
+    Cat,
+    Dog,
+    Rabbit,
+    Lizard,
+    Roach,
+}
+
+impl Species {
+    pub const ALL: [Species; 5] = [Species::Cat, Species::Dog, Species::Rabbit, Species::Lizard, Species::Roach];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Species::Cat => "Mèo",
+            Species::Dog => "Chó",
+            Species::Rabbit => "Thỏ",
+            Species::Lizard => "Thằn lằn",
+            Species::Roach => "Gián",
+        }
+    }
+
+    pub fn id(self) -> &'static str {
+        match self {
+            Species::Cat => "cat",
+            Species::Dog => "dog",
+            Species::Rabbit => "rabbit",
+            Species::Lizard => "lizard",
+            Species::Roach => "roach",
+        }
+    }
+
+    pub fn from_id(s: &str) -> Species {
+        Species::ALL.into_iter().find(|x| x.id() == s).unwrap_or(Species::Cat)
+    }
+
+    pub fn model(self, w: Wear) -> Model {
+        match self {
+            Species::Cat => cat_model(w),
+            Species::Dog => dog_model(w),
+            Species::Rabbit => rabbit_model(w),
+            Species::Lizard => lizard_model(w),
+            Species::Roach => roach_model(w),
+        }
+    }
+
+    pub fn pose(self) -> fn(Key) -> Pose {
+        match self {
+            Species::Cat | Species::Dog => cat_pose,
+            Species::Rabbit => rabbit_pose,
+            Species::Lizard => lizard_pose,
+            Species::Roach => roach_pose,
+        }
+    }
+
+    /// Particle anchor (head) as a fraction of the standing side view.
+    pub fn head(self) -> (f32, f32) {
+        match self {
+            Species::Lizard | Species::Roach => (0.85, 0.3),
+            Species::Rabbit => (0.75, 0.1),
+            _ => (0.8, 0.12),
+        }
+    }
+
+    /// Extra screen pixels per voxel over the cat (small flat animals are drawn bigger).
+    pub fn zoom(self) -> usize {
+        match self {
+            Species::Lizard | Species::Roach => 1,
+            _ => 0,
+        }
+    }
+}
+
+/// Puts the bought clothes on an animal: collar / bow tie / bandana at the front of the body,
+/// a hat on top of the head (between the ears), sunglasses over the eyes. Works for every
+/// species from the shape of its body (part 0) and head (part 1).
+fn dress(b: &mut Builder, w: Wear) {
+    let bounds = |b: &Builder, p: usize, f: &dyn Fn(&[i32; 3]) -> bool| {
+        let (mut lo, mut hi) = ([i32::MAX; 3], [i32::MIN; 3]);
+        for k in b.parts[p].0.keys().filter(|k| f(k)) {
+            for i in 0..3 {
+                lo[i] = lo[i].min(k[i]);
+                hi[i] = hi[i].max(k[i]);
+            }
+        }
+        (lo, hi)
+    };
+    let (body, head) = (0, C_HEAD);
+    let (blo, bhi) = bounds(b, body, &|_| true);
+    if w.neck > 0 {
+        let x0 = bhi[0] - 1;
+        let color = match w.neck {
+            1 => b'R',
+            2 => b'M',
+            _ => b'B',
+        };
+        if w.neck != 2 {
+            // A ring around the front of the body.
+            for x in x0..=bhi[0] {
+                for y in blo[1] - 1..=bhi[1] + 1 {
+                    for z in blo[2] - 1..=bhi[2] + 1 {
+                        let edge = y == blo[1] - 1 || y == bhi[1] + 1 || z == blo[2] - 1 || z == bhi[2] + 1;
+                        if edge {
+                            b.set(body, x, y, z, color);
+                        }
+                    }
+                }
+            }
+        }
+        let front = bhi[0] + 1;
+        let y = (blo[1] + bhi[1]) / 2;
+        match w.neck {
+            1 => b.set(body, front, blo[1], 0, b'Y'),
+            2 => {
+                for z in -2..=2 {
+                    b.set(body, front, y, z, if z == 0 { b'm' } else { b'M' });
+                }
+                b.set(body, front, y + 1, -2, b'M');
+                b.set(body, front, y + 1, 2, b'M');
+                b.set(body, front, y - 1, -2, b'M');
+                b.set(body, front, y - 1, 2, b'M');
+            }
+            _ => {
+                b.fill(body, (front, front), (blo[1] - 1, blo[1]), (-1, 1), b'B');
+                b.set(body, front, blo[1] - 2, 0, b'B');
+                b.set(body, front, blo[1], 0, b'H');
+            }
+        }
+    }
+    let (hlo, hhi) = bounds(b, head, &|_| true);
+    // Top of the skull along the middle (ears stick up at the sides).
+    let top = b.parts[head].0.keys().filter(|k| k[2] == 0).map(|k| k[1]).max().unwrap_or(hhi[1]);
+    let cx = b.parts[head].0.keys().filter(|k| k[2] == 0 && k[1] == top).map(|k| k[0]).sum::<i32>()
+        / b.parts[head].0.keys().filter(|k| k[2] == 0 && k[1] == top).count().max(1) as i32;
+    let half = ((hhi[2] - hlo[2]) / 2 - 1).max(1);
+    match w.head {
+        1 => {
+            for (y, z) in [(0, -2), (0, 2), (1, -2), (1, 2), (0, -1), (0, 1)] {
+                b.set(head, cx, top + 1 + y, z, b'M');
+            }
+            b.set(head, cx, top + 1, 0, b'm');
+        }
+        2 => {
+            for (y, r) in [(1, 1), (2, 1), (3, 0), (4, 0)] {
+                b.fill(head, (cx - r, cx + r), (top + y, top + y), (-r, r), if y % 2 == 0 { b'Y' } else { b'M' });
+            }
+            b.set(head, cx, top + 5, 0, b'H');
+        }
+        3 => {
+            let r = half.min(2);
+            for x in cx - r..=cx + r {
+                for z in -r..=r {
+                    if x == cx - r || x == cx + r || z == -r || z == r {
+                        b.set(head, x, top + 1, z, b'Y');
+                    }
+                }
+            }
+            for (x, z) in [(cx + r, 0), (cx - r, 0), (cx, r), (cx, -r)] {
+                b.set(head, x, top + 2, z, b'Y');
+            }
+            b.set(head, cx + r, top + 1, 0, b'R');
+        }
+        4 => {
+            let r = half.min(3);
+            b.fill(head, (cx - r, cx + r), (top + 1, top + 1), (-r, r), b'U');
+            b.fill(head, (cx - r + 1, cx + r - 1), (top + 2, top + 2), (-r + 1, r - 1), b'U');
+            b.set(head, cx, top + 3, 0, b'H');
+        }
+        _ => {}
+    }
+    if w.face == 1 {
+        let eyes: Vec<[i32; 3]> = b.parts[head].0.iter().filter(|(_, c)| **c == EYE_TOP || **c == EYE_LOW).map(|(k, _)| *k).collect();
+        for e in &eyes {
+            b.set(head, e[0], e[1], e[2], b'S');
+            b.set(head, e[0], e[1], e[2] - e[2].signum(), b'S');
+        }
+        if let Some(front) = eyes.iter().map(|e| e[0]).max() {
+            let y = eyes.iter().map(|e| e[1]).max().unwrap_or(0);
+            for z in -1..=1 {
+                if !b.parts[head].0.contains_key(&[front + 1, y, z]) {
+                    b.set(head, front, y, z, b'K');
+                }
+            }
+        }
+    }
+}
+
+/// Body and four legs on the cat layout (head part created empty); `leg` is the leg height.
+fn quadruped(b: &mut Builder, body_y: f32, body: (i32, i32, i32, i32, i32, i32), fur: u8, leg: i32, paw: u8) -> usize {
+    let p = b.part(None, [0.0, body_y, 0.0]);
+    b.fill(p, (body.0, body.1), (body.2, body.3), (body.4, body.5), fur);
+    let (fx, bx) = (body.1 as f32 - 2.0, body.0 as f32 + 2.0);
+    let head = b.part(Some(p), [body.1 as f32, body.3 as f32, 0.0]);
+    debug_assert_eq!(head, C_HEAD);
+    for (i, (x, z)) in [(fx, 2.0), (fx, -1.0), (bx, 2.0), (bx, -1.0)].into_iter().enumerate() {
+        let l = b.part(Some(p), [x, body.2 as f32 + 1.0, z]);
+        debug_assert_eq!(l, C_LEGS[i]);
+        b.fill(l, (-1, 0), (-leg, 0), (-1, 0), fur);
+        b.paint(l, (-1, 0), (-leg, -leg), (-1, 0), paw);
+    }
+    p
+}
+
+fn dog_model(w: Wear) -> Model {
+    let mut b = Builder::new();
+    let body = quadruped(&mut b, 8.0, (-6, 6, -3, 2, -3, 3), b'w', 6, b'W');
+    b.paint(body, (-5, 6), (-3, -3), (-2, 2), b'W');
+    b.paint(body, (-4, 1), (2, 2), (-2, 2), b'b');
+    let h = C_HEAD;
+    b.fill(h, (-2, 4), (-1, 4), (-3, 3), b'w');
+    b.fill(h, (5, 7), (-1, 1), (-2, 2), b'w');
+    b.paint(h, (5, 7), (-1, -1), (-2, 2), b'W');
+    b.fill(h, (8, 8), (0, 1), (-1, 1), b'K');
+    b.set(h, 7, -1, 0, MOUTH);
+    for s in [-1, 1] {
+        for (x, z) in [(4, 2 * s), (3, 3 * s)] {
+            b.set(h, x, 3, z, EYE_TOP);
+            b.set(h, x, 2, z, EYE_LOW);
+        }
+        b.set(h, 5, 1, 2 * s, CHEEK);
+        // Floppy ears hanging down the sides of the head.
+        b.fill(h, (0, 2), (0, 5), (4 * s, 4 * s), b'b');
+    }
+    let tail = b.part(Some(body), [-6.0, 2.0, 0.0]);
+    b.fill(tail, (-1, 0), (0, 3), (0, 0), b'w');
+    let tip = b.part(Some(tail), [-0.5, 3.5, 0.0]);
+    b.fill(tip, (-1, 0), (0, 2), (0, 0), b'W');
+    dress(&mut b, w);
+    b.build(b'w')
+}
+
+fn rabbit_model(w: Wear) -> Model {
+    let mut b = Builder::new();
+    let body = quadruped(&mut b, 6.0, (-5, 4, -3, 3, -3, 3), b'k', 3, b'W');
+    b.paint(body, (-4, 4), (-3, -3), (-2, 2), b'W');
+    b.paint(body, (4, 4), (-3, 1), (-2, 2), b'W');
+    let h = C_HEAD;
+    b.fill(h, (-2, 3), (-1, 4), (-3, 3), b'k');
+    b.fill(h, (3, 4), (-1, 1), (-2, 2), b'W');
+    b.set(h, 5, 1, 0, b'P');
+    b.set(h, 4, -1, 0, MOUTH);
+    for s in [-1, 1] {
+        for (x, z) in [(3, 2 * s), (2, 3 * s)] {
+            b.set(h, x, 3, z, EYE_TOP);
+            b.set(h, x, 2, z, EYE_LOW);
+        }
+        b.set(h, 4, 1, 3 * s, CHEEK);
+        // Long upright ears with pink insides.
+        b.fill(h, (-1, 0), (5, 11), (2 * s, 3 * s).min_max(), b'k');
+        b.paint(h, (0, 0), (6, 10), (2 * s, 2 * s), b'P');
+    }
+    let tail = b.part(Some(body), [-5.0, 1.0, 0.0]);
+    b.fill(tail, (-2, 0), (-1, 1), (-1, 1), b'H');
+    let tip = b.part(Some(tail), [0.0, 0.0, 0.0]);
+    b.set(tip, -2, 0, 0, b'H');
+    dress(&mut b, w);
+    b.build(b'k')
+}
+
+/// House gecko: pale beige skin with faint speckles, big black eyes, splayed toes, thin tail.
+fn lizard_model(w: Wear) -> Model {
+    let mut b = Builder::new();
+    let p = b.part(None, [0.0, 3.0, 0.0]);
+    b.fill(p, (-6, 5), (-1, 0), (-2, 2), b'z');
+    b.fill(p, (-5, 4), (1, 1), (-1, 1), b'z');
+    b.paint(p, (-6, 5), (-1, -1), (-2, 2), b'Z');
+    for (x, z) in [(-4, -1), (-2, 1), (0, 0), (2, -1), (3, 1), (-5, 1)] {
+        b.paint(p, (x, x), (1, 1), (z, z), b'T');
+    }
+    let h = b.part(Some(p), [5.0, 0.0, 0.0]);
+    b.fill(h, (1, 4), (-1, 1), (-2, 2), b'z');
+    b.fill(h, (2, 4), (-1, 0), (-3, 3), b'z');
+    b.fill(h, (5, 5), (-1, 0), (-1, 1), b'z');
+    b.paint(h, (1, 5), (-1, -1), (-3, 3), b'Z');
+    // Dark lip line along the jaw.
+    for z in -2..=2 {
+        b.set(h, 5, -1, z.clamp(-1, 1), b'd');
+    }
+    b.set(h, 4, -1, -3, b'd');
+    b.set(h, 4, -1, 3, b'd');
+    for s in [-1, 1] {
+        // Big bulging eyes on the sides of the head.
+        for (x, z) in [(3, 3 * s), (4, 3 * s), (3, 4 * s)] {
+            b.set(h, x, 1, z, EYE_TOP);
+            b.set(h, x, 0, z, EYE_LOW);
+        }
+        b.set(h, 2, 1, 3 * s, b'z');
+        b.set(h, 3, 1, 2 * s, b'z');
+        b.set(h, 4, 0, 2 * s, CHEEK);
+    }
+    // Thin legs out to the side and down, ending in splayed toes.
+    for (i, (x, zs)) in [(3.0, 1), (3.0, -1), (-4.0, 1), (-4.0, -1)].into_iter().enumerate() {
+        let l = b.part(Some(p), [x, -0.5, 2.0 * zs as f32]);
+        debug_assert_eq!(l, C_LEGS[i]);
+        b.fill(l, (0, 0), (0, 0), (zs, 2 * zs).min_max(), b'z');
+        b.fill(l, (0, 0), (-2, -1), (3 * zs, 3 * zs), b'z');
+        for (tx, tz) in [(-1, 3), (1, 3), (0, 4), (-1, 4), (1, 4)] {
+            b.set(l, tx, -3, tz * zs, b'Z');
+        }
+        b.set(l, 0, -3, 3 * zs, b'z');
+    }
+    let tail = b.part(Some(p), [-6.0, 0.0, 0.0]);
+    b.fill(tail, (-3, -1), (-1, 0), (-1, 1), b'z');
+    b.fill(tail, (-7, -4), (-1, 0), (0, 0), b'z');
+    b.paint(tail, (-7, -1), (-1, -1), (-1, 1), b'Z');
+    b.paint(tail, (-6, -6), (0, 0), (0, 0), b'T');
+    let tip = b.part(Some(tail), [-7.0, -0.5, 0.0]);
+    b.fill(tip, (-7, -1), (0, 0), (0, 0), b'z');
+    b.paint(tip, (-3, -3), (0, 0), (0, 0), b'T');
+    dress(&mut b, w);
+    b.build(b'z')
+}
+
+fn roach_model(w: Wear) -> Model {
+    let mut b = Builder::new();
+    let p = b.part(None, [0.0, 3.0, 0.0]);
+    b.fill(p, (-6, 4), (-1, 1), (-3, 3), b'b');
+    for (x, z) in [(-6, 3), (-6, -3), (4, 3), (4, -3), (4, 2), (4, -2), (-6, 2), (-6, -2)] {
+        b.remove(p, x, 1, z);
+        b.remove(p, x, -1, z);
+    }
+    // Wing seam down the back, dark pronotum near the head.
+    b.paint(p, (-6, 2), (1, 1), (0, 0), b'd');
+    b.paint(p, (2, 4), (0, 1), (-3, 3), b'd');
+    b.paint(p, (-6, 4), (-1, -1), (-3, 3), b'e');
+    let h = b.part(Some(p), [4.0, -0.5, 0.0]);
+    b.fill(h, (1, 2), (-1, 0), (-2, 2), b'd');
+    for s in [-1, 1] {
+        b.set(h, 2, 0, 2 * s, EYE_TOP);
+        b.set(h, 2, -1, 2 * s, EYE_LOW);
+    }
+    for (i, (x, zs)) in [(2.0, 1), (2.0, -1), (-4.0, 1), (-4.0, -1)].into_iter().enumerate() {
+        let l = b.part(Some(p), [x, -0.5, 3.0 * zs as f32]);
+        debug_assert_eq!(l, C_LEGS[i]);
+        b.fill(l, (0, 0), (0, 0), (zs, 2 * zs).min_max(), b'd');
+        b.fill(l, (0, 0), (-3, -1), (3 * zs, 3 * zs), b'd');
+    }
+    // Antennae sit where the tail parts are on the other animals, so tail poses wave them.
+    for zs in [1, -1] {
+        let a = b.part(Some(h), [2.0, 0.0, zs as f32]);
+        for i in 0..7 {
+            b.set(a, i, i / 2, (i / 3) * zs, b'd');
+        }
+    }
+    for zs in [1, -1] {
+        let l = b.part(Some(p), [-1.0, -0.5, 3.0 * zs as f32]);
+        b.fill(l, (0, 0), (0, 0), (zs, 2 * zs).min_max(), b'd');
+        b.fill(l, (0, 0), (-3, -1), (3 * zs, 3 * zs), b'd');
+    }
+    dress(&mut b, w);
+    b.build(b'b')
+}
+
+/// Rabbit: cat poses with a fixed puff tail.
+pub fn rabbit_pose(key: Key) -> Pose {
+    let mut p = cat_pose(key);
+    p.rot[C_TAIL] = [0.0; 3];
+    p.rot[C_TIP] = [0.0; 3];
+    p
+}
+
+/// Lizard: cat poses with a tail that lies flat and sways sideways.
+pub fn lizard_pose(key: Key) -> Pose {
+    let mut p = cat_pose(key);
+    let sway = match key {
+        Key::Walk0 => 0.3,
+        Key::Walk2 => -0.3,
+        Key::Tail => 0.5,
+        Key::Climb0 => 0.25,
+        Key::Climb1 => -0.25,
+        _ => 0.1,
+    };
+    let lift = p.rot[C_BODY][2];
+    p.rot[C_TAIL] = [0.0, sway, -lift * 0.8];
+    p.rot[C_TIP] = [0.0, sway * 1.4, 0.0];
+    p
+}
+
+const R_MID: [usize; 2] = [8, 9];
+
+/// Cockroach: cat poses; the antennae wave and the middle legs step against the front ones.
+pub fn roach_pose(key: Key) -> Pose {
+    let mut p = cat_pose(key);
+    let w = match key {
+        Key::Walk0 | Key::Climb0 | Key::Tail => 0.3,
+        Key::Walk2 | Key::Climb1 => -0.3,
+        _ => 0.0,
+    };
+    p.rot[C_TAIL] = [0.0, 0.35 + w, 0.15];
+    p.rot[C_TIP] = [0.0, -0.35 + w, 0.15];
+    p.rot[R_MID[0]][2] = -p.rot[C_LEGS[0]][2];
+    p.rot[R_MID[1]][2] = -p.rot[C_LEGS[1]][2];
+    p
+}
+
+// Person
+
+const H_TORSO: usize = 0;
+const H_HEAD: usize = 1;
+/// Upper arm and forearm, left (+z) then right.
+const H_ARM: [usize; 2] = [2, 4];
+const H_FORE: [usize; 2] = [3, 5];
+const H_THIGH: [usize; 2] = [6, 8];
+const H_SHIN: [usize; 2] = [7, 9];
+
+pub fn person_model(look: &Look) -> Model {
+    let (top, bottom) = match look.outfit {
+        1 => (b'L', b'L'),
+        2 => (b'G', b'S'),
+        3 => (b'H', b'S'),
+        4 => (b'M', b'M'),
+        5 => (b'v', b'v'),
+        6 => (b'y', b'b'),
+        7 => (b'u', b'H'),
+        8 => (b't', b'S'),
+        _ => (b'R', b'U'),
+    };
+    let shoe = match look.outfit {
+        1 => b'H',
+        4 => b'R',
+        _ => b'K',
+    };
+    let dress = matches!(look.outfit, 4 | 5);
+    let hc = HAIR_COLORS[look.hair_color as usize % HAIR_COLORS.len()].1;
+    let mut b = Builder::new();
+    let torso = b.part(None, [0.0, 9.0, 0.0]);
+    b.fill(torso, (-2, 2), (-1, 7), (-3, 3), top);
+    b.fill(torso, (-1, 1), (8, 8), (-1, 1), b'F');
+    b.paint(torso, (-2, 2), (-1, 0), (-3, 3), bottom);
+    match look.outfit {
+        1 => b.paint(torso, (-2, 2), (4, 4), (-3, 3), b'H'),
+        2 => b.paint(torso, (2, 2), (0, 7), (0, 0), b'W'),
+        3 => b.paint(torso, (2, 2), (3, 7), (0, 0), b'r'),
+        7 => {
+            // Áo dài: long front and back panels over the white trousers, gold collar.
+            for x in [3, -3] {
+                b.fill(torso, (x, x), (-6, 0), (-2, 2), top);
+            }
+            b.paint(torso, (-2, 2), (7, 7), (-1, 1), b'Y');
+        }
+        8 => {
+            // Hoodie: hood resting on the back, front pocket.
+            b.fill(torso, (-3, -3), (5, 8), (-3, 3), top);
+            b.paint(torso, (2, 2), (1, 2), (-2, 2), b'l');
+        }
+        6 => {
+            b.paint(torso, (-2, 2), (2, 2), (-3, 3), b'w');
+            b.paint(torso, (-2, 2), (5, 5), (-3, 3), b'w');
+        }
+        _ => {}
+    }
+    if dress {
+        let low = if look.outfit == 4 { -3 } else { -6 };
+        for y in low..=0 {
+            let flare = if y <= low + 1 { 1 } else { 0 };
+            b.fill(torso, (-2 - flare, 2 + flare), (y, y), (-3 - flare, 3 + flare), top);
+        }
+        let dot = if look.outfit == 4 { b'H' } else { b'M' };
+        for z in [-2, 2] {
+            b.set(torso, 3, low + 1, z, dot);
+        }
+    }
+    let head = b.part(Some(torso), [0.0, 9.0, 0.0]);
+    b.fill(head, (-4, 3), (0, 8), (-4, 4), b'F');
+    for s in [-1, 1] {
+        for (x, z) in [(3, 2 * s), (2, 4 * s)] {
+            b.set(head, x, 4, z, EYE_TOP);
+            b.set(head, x, 3, z, EYE_LOW);
+        }
+        b.set(head, 3, 2, 3 * s, CHEEK);
+    }
+    b.set(head, 3, 1, 0, MOUTH);
+    // Hair: a cap over the top and back, fringe in front.
+    b.fill(head, (-5, 4), (9, 9), (-4, 4), hc);
+    b.fill(head, (-5, -5), (2, 9), (-4, 4), hc);
+    b.paint(head, (-4, 3), (7, 8), (-4, 4), hc);
+    b.paint(head, (-4, 0), (4, 8), (-4, 4), hc);
+    for s in [-1, 1] {
+        b.fill(head, (-4, 1), (4, 9), (5 * s, 5 * s), hc);
+    }
+    b.fill(head, (4, 4), (7, 8), (-4, 4), hc);
+    b.remove(head, 4, 7, 0);
+    b.remove(head, 4, 7, 1);
+    match look.hair {
+        1 => {
+            // Long hair down to the shoulders, behind the face.
+            b.fill(head, (-5, -5), (-3, 9), (-4, 4), hc);
+            for s in [-1, 1] {
+                b.fill(head, (-4, -1), (-3, 3), (5 * s, 5 * s), hc);
+            }
+        }
+        2 => {
+            b.fill(head, (-6, -6), (1, 7), (-1, 1), hc);
+            b.fill(head, (-7, -7), (-2, 3), (-1, 0), hc);
+        }
+        _ => {}
+    }
+    match look.hat {
+        1 => {
+            b.fill(head, (-5, 4), (10, 11), (-4, 4), b'R');
+            b.fill(head, (-5, 4), (9, 9), (-5, 5), b'R');
+            b.fill(head, (5, 7), (9, 9), (-3, 3), b'R');
+        }
+        2 => {
+            b.fill(head, (-5, 5), (10, 11), (-4, 4), b'U');
+            b.fill(head, (-5, 5), (8, 9), (-5, 5), b'U');
+            b.paint(head, (-5, 5), (8, 8), (-5, 5), b'H');
+            b.fill(head, (-1, 0), (12, 12), (-1, 0), b'H');
+        }
+        3 => {
+            for (z, y) in [(2, 10), (4, 10), (2, 11), (4, 11)] {
+                b.set(head, 0, y, z, b'M');
+            }
+            b.fill(head, (0, 0), (10, 10), (3, 3), b'm');
+        }
+        4 => b.fill(head, (1, 2), (8, 8), (5, 6), b'Y'),
+        5 => {
+            // Crown: a gold band with points and a red jewel in front.
+            for x in -4..=3 {
+                for z in -4..=4 {
+                    if x == -4 || x == 3 || z == -4 || z == 4 {
+                        b.set(head, x, 10, z, b'Y');
+                    }
+                }
+            }
+            for (x, z) in [(3, 0), (3, -3), (3, 3), (-4, 0), (0, 4), (0, -4)] {
+                b.set(head, x, 11, z, b'Y');
+            }
+            b.set(head, 3, 10, 0, b'R');
+        }
+        6 => {
+            // Party hat: striped cone with a pompom.
+            for (y, r) in [(10, 2), (11, 1), (12, 1), (13, 0)] {
+                b.fill(head, (-r - 1, r - 1), (y, y), (-r, r), if y % 2 == 0 { b'M' } else { b'Y' });
+            }
+            b.set(head, -1, 14, 0, b'H');
+        }
+        7 => {
+            // Flower crown around the hair.
+            let colors = [b'P', b'L', b'Y', b'M'];
+            let mut i = 0;
+            for x in -5..=4 {
+                for z in -5..=5 {
+                    if (x == -5 || x == 4 || z == -5 || z == 5) && (x + z) % 2 == 0 {
+                        b.set(head, x, 9, z, colors[i % 4]);
+                        i += 1;
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+    if look.accessory == 5 {
+        // Sunglasses: dark lenses over the eyes.
+        for s in [-1, 1] {
+            b.fill(head, (4, 4), (3, 4), (1 * s, 3 * s).min_max(), b'S');
+            b.set(head, 2, 4, 4 * s, b'K');
+        }
+        b.set(head, 4, 4, 0, b'K');
+    } else if look.glasses {
+        for s in [-1, 1] {
+            b.fill(head, (4, 4), (5, 5), (1 * s, 3 * s).min_max(), b'K');
+            b.set(head, 4, 4, 3 * s, b'K');
+            b.set(head, 4, 3, 3 * s, b'K');
+        }
+        b.set(head, 4, 4, 0, b'K');
+    }
+    match look.accessory {
+        1 => b.fill(torso, (2, 3), (7, 7), (-2, 2), b'Y'),
+        2 => b.fill(torso, (-1, 1), (0, 3), (-5, -4), b'b'),
+        3 => {
+            b.set(head, 0, 2, 5, b'Y');
+            b.set(head, 0, 2, -5, b'Y');
+        }
+        4 => {
+            // Striped scarf round the neck, one end hanging in front.
+            for x in -3..=3 {
+                for z in -4..=4 {
+                    if x == -3 || x == 3 || z == -4 || z == 4 {
+                        b.set(torso, x, 8, z, if (x + z).rem_euclid(3) == 0 { b'U' } else { b'B' });
+                    }
+                }
+            }
+            b.fill(torso, (3, 3), (4, 7), (1, 2), b'B');
+            b.paint(torso, (3, 3), (5, 5), (1, 2), b'U');
+        }
+        _ => {}
+    }
+    let sleeve = |b: &mut Builder, p: usize, z: (i32, i32)| {
+        b.fill(p, (-1, 0), (-3, 0), z, top);
+    };
+    for (i, s) in [1, -1].into_iter().enumerate() {
+        let z = if s > 0 { (0, 1) } else { (-1, 0) };
+        let arm = b.part(Some(torso), [0.0, 7.0, 4.0 * s as f32]);
+        debug_assert_eq!(arm, H_ARM[i]);
+        sleeve(&mut b, arm, z);
+        let fore = b.part(Some(arm), [0.0, -4.0, 0.0]);
+        b.fill(fore, (-1, 0), (-3, 0), z, top);
+        b.paint(fore, (-1, 0), (-3, -2), z, b'F');
+        if look.outfit == 1 {
+            b.paint(fore, (-1, 0), (-1, 0), z, b'F');
+        }
+        let thigh = b.part(Some(torso), [0.0, -1.0, 2.0 * s as f32]);
+        debug_assert_eq!(thigh, H_THIGH[i]);
+        b.fill(thigh, (-1, 1), (-4, 0), (-1, 1), if dress { b'F' } else { bottom });
+        let shin = b.part(Some(thigh), [0.0, -4.0, 0.0]);
+        let leg = if dress || look.outfit == 1 { b'F' } else { bottom };
+        b.fill(shin, (-1, 1), (-3, 0), (-1, 1), leg);
+        b.fill(shin, (-1, 2), (-3, -2), (-1, 1), shoe);
+    }
+    b.build(b'F')
+}
+
+/// Person pose: arm `(forward, outward, elbow bend, elbow outward)` per side, leg `(hip, knee)`.
+struct Body {
+    p: Pose,
+}
+
+impl Body {
+    fn new() -> Self {
+        let mut b = Body { p: Pose::new() };
+        b.arms((0.0, 0.08, 0.1, 0.0), (0.0, 0.08, 0.1, 0.0));
+        b
+    }
+    fn arm(&mut self, i: usize, (fwd, out, bend, bend_out): (f32, f32, f32, f32)) -> &mut Self {
+        let s = if i == 0 { 1.0 } else { -1.0 };
+        self.p.rot[H_ARM[i]] = [-s * out, 0.0, fwd];
+        self.p.rot[H_FORE[i]] = [-s * bend_out, 0.0, bend];
+        self
+    }
+    fn arms(&mut self, l: (f32, f32, f32, f32), r: (f32, f32, f32, f32)) -> &mut Self {
+        self.arm(0, l).arm(1, r)
+    }
+    fn leg(&mut self, i: usize, hip: f32, knee: f32) -> &mut Self {
+        self.p.rot[H_THIGH[i]][2] = hip;
+        self.p.rot[H_SHIN[i]][2] = knee;
+        self
+    }
+    fn legs(&mut self, l: (f32, f32), r: (f32, f32)) -> &mut Self {
+        self.leg(0, l.0, l.1).leg(1, r.0, r.1)
+    }
+    /// Seated on a chair: thighs level, shins down.
+    fn sit(&mut self) -> &mut Self {
+        self.legs((FRAC_PI_2, -FRAC_PI_2), (FRAC_PI_2, -FRAC_PI_2));
+        self.arms((0.45, 0.05, 0.9, 0.0), (0.45, 0.05, 0.9, 0.0))
+    }
+    /// Lying on the back with the head toward the facing direction (the pillow side).
+    fn lie(&mut self) -> &mut Self {
+        self.p.rot[H_TORSO] = [PI, 0.0, FRAC_PI_2];
+        self.p.shift[0] = -5.0;
+        self.arms((0.0, 0.15, 0.0, 0.0), (0.0, 0.15, 0.0, 0.0))
+    }
+    /// Torso leaning forward (negative) or back, legs kept upright.
+    fn lean(&mut self, a: f32) -> &mut Self {
+        self.p.rot[H_TORSO][2] = a;
+        for i in 0..2 {
+            self.p.rot[H_THIGH[i]][2] -= a;
+        }
+        self
+    }
+    fn head(&mut self, nod: f32, turn: f32, tilt: f32) -> &mut Self {
+        self.p.rot[H_HEAD] = [tilt, turn, nod];
+        self
+    }
+    fn face(&mut self, e: Eyes) -> &mut Self {
+        self.p.eyes = e;
+        self
+    }
+    fn done(&mut self) -> Pose {
+        self.p
+    }
+}
+
+pub fn person_pose(key: Key) -> Pose {
+    let mut b = Body::new();
+    let hand_to_face = (0.65, 0.2, 2.35, 0.0);
+    match key {
+        Key::Stand => {}
+        Key::Blink => {
+            b.face(Eyes::Closed);
+        }
+        Key::Tail => {
+            b.head(0.0, 0.0, 0.12);
+        }
+        Key::Walk0 | Key::Walk2 => {
+            let s = if key == Key::Walk0 { 1.0 } else { -1.0 };
+            b.legs((0.5 * s, if s < 0.0 { -0.5 } else { -0.1 }), (-0.5 * s, if s > 0.0 { -0.5 } else { -0.1 }));
+            b.arms((-0.45 * s, 0.08, 0.3, 0.0), (0.45 * s, 0.08, 0.3, 0.0));
+        }
+        Key::Walk1 | Key::Walk3 => {
+            b.legs((0.08, -0.15), (-0.08, -0.05));
+        }
+        Key::Loaf | Key::LoafBlink | Key::ChinRest => {
+            b.legs((1.45, -0.1), (1.45, -0.1)).arms((0.5, 0.15, 0.4, 0.0), (0.5, 0.15, 0.4, 0.0));
+            if key == Key::LoafBlink {
+                b.face(Eyes::Closed);
+            }
+            if key == Key::ChinRest {
+                b.arms((0.95, 0.15, 2.0, 0.0), (0.95, 0.15, 2.0, 0.0)).head(0.15, 0.0, 0.1).face(Eyes::Sad);
+            }
+        }
+        Key::Sleep | Key::Curl | Key::CurlBreath | Key::BellyUp => {
+            b.lie().face(Eyes::Closed);
+            if key != Key::Sleep {
+                b.legs((0.35, -0.5), (0.2, -0.3));
+            }
+            if key == Key::CurlBreath {
+                b.arm(0, (0.3, 0.2, 0.4, 0.0));
+            }
+        }
+        Key::Happy | Key::Lick => {
+            b.arms((2.5, 0.5, 0.3, 0.0), (2.5, 0.5, 0.3, 0.0)).face(Eyes::Happy).p.mouth = true;
+        }
+        Key::Alert => {
+            b.arms((0.1, 0.35, 0.3, 0.0), (0.1, 0.35, 0.3, 0.0)).face(Eyes::Wide);
+        }
+        Key::Air => {
+            b.arms((2.3, 0.8, 0.2, 0.0), (2.3, 0.8, 0.2, 0.0)).legs((0.35, -0.6), (-0.2, -0.3)).face(Eyes::Wide);
+        }
+        Key::Drag => {
+            b.arms((2.9, 0.3, 0.0, 0.0), (0.3, 0.2, 0.2, 0.0)).legs((0.25, -0.2), (-0.1, 0.0)).head(-0.2, 0.0, 0.25).face(Eyes::Wide);
+        }
+        Key::Sit | Key::SitBlink => {
+            b.sit();
+            if key == Key::SitBlink {
+                b.face(Eyes::Closed);
+            }
+        }
+        Key::Paw => {
+            b.sit().arm(1, (1.2, 0.2, 1.0, 0.0));
+        }
+        Key::Lie | Key::LieBlink => {
+            b.lie();
+            if key == Key::LieBlink {
+                b.face(Eyes::Closed);
+            }
+        }
+        Key::Eat0 | Key::Eat1 => {
+            let a = if key == Key::Eat0 { -0.45 } else { -0.3 };
+            b.lean(a).arms((0.9, 0.1, 0.4, 0.0), (0.9, 0.1, 0.4, 0.0)).face(Eyes::Closed);
+        }
+        Key::Crouch | Key::Squat => {
+            b.legs((1.6, -2.2), (1.6, -2.2)).lean(-0.35);
+            let a = if key == Key::Squat { (1.45, 0.1, 0.1, 0.0) } else { (0.7, 0.15, 0.4, 0.0) };
+            b.arms(a, a).face(if key == Key::Crouch { Eyes::Wide } else { Eyes::Open });
+        }
+        Key::Climb0 | Key::Climb1 => {
+            let s = if key == Key::Climb0 { 0 } else { 1 };
+            b.arm(s, (PI - 0.25, 0.1, 0.2, 0.0)).arm(1 - s, (2.1, 0.15, 0.9, 0.0));
+            b.leg(s, 0.9, -1.3).leg(1 - s, 0.1, -0.1).head(0.3, 0.0, 0.0);
+        }
+        Key::Yawn => {
+            b.arm(1, hand_to_face).head(0.2, 0.0, 0.0).face(Eyes::Closed).p.mouth = true;
+        }
+        Key::Stretch => {
+            b.arms((PI, 0.15, 0.0, 0.0), (PI, 0.15, 0.0, 0.0)).face(Eyes::Closed);
+        }
+        Key::RubEyes | Key::Cry0 => {
+            b.arms(hand_to_face, hand_to_face).face(if key == Key::Cry0 { Eyes::Sad } else { Eyes::Closed });
+        }
+        Key::Cry1 => {
+            b.arm(1, hand_to_face).head(-0.25, 0.0, 0.0).face(Eyes::Sad).p.mouth = true;
+        }
+        Key::Wave0 | Key::Wave1 => {
+            let e = if key == Key::Wave0 { 0.2 } else { 0.9 };
+            b.arm(1, (0.3, 2.5, e, 0.0)).face(Eyes::Happy);
+        }
+        Key::Sad => {
+            b.arms((0.15, 0.0, 0.2, 0.0), (0.15, 0.0, 0.2, 0.0)).head(-0.3, 0.0, 0.0).face(Eyes::Sad);
+        }
+        Key::Angry => {
+            b.arms((-0.15, 0.7, 0.3, -1.4), (-0.15, 0.7, 0.3, -1.4)).face(Eyes::Angry).p.mouth = true;
+        }
+        Key::Shake0 | Key::Shake1 => {
+            let s = if key == Key::Shake0 { 1.0 } else { -1.0 };
+            b.p.rot[H_TORSO][0] = 0.12 * s;
+            b.head(0.0, 0.0, -0.25 * s).arms((0.0, 0.3, 0.2, 0.0), (0.0, 0.3, 0.2, 0.0)).face(Eyes::Closed);
+        }
+        Key::Type0 | Key::Type1 => {
+            b.sit();
+            let (l, r) = if key == Key::Type0 { (0.95, 1.1) } else { (1.1, 0.95) };
+            b.arms((l, 0.1, 0.65, 0.0), (r, 0.1, 0.65, 0.0)).head(-0.1, 0.0, 0.0);
+        }
+        Key::Spoon => {
+            b.sit().arm(0, (0.95, 0.1, 0.6, 0.0)).arm(1, hand_to_face);
+        }
+        Key::Scrub0 | Key::Scrub1 => {
+            let (l, r) = if key == Key::Scrub0 { (2.2, 2.0) } else { (2.0, 2.2) };
+            b.arms((0.3, l, 0.0, 1.8), (0.3, r, 0.0, 1.8)).face(Eyes::Closed);
+        }
+        Key::ArmsUp => {
+            b.arms((PI - 0.1, 0.2, 0.0, 0.0), (PI - 0.1, 0.2, 0.0, 0.0)).face(Eyes::Happy);
+        }
+        Key::ArmsOut => {
+            b.arms((0.0, FRAC_PI_2, 0.0, 0.0), (0.0, FRAC_PI_2, 0.0, 0.0));
+        }
+        Key::Pad0 | Key::Pad1 => {
+            let d = if key == Key::Pad0 { 0.0 } else { 0.12 };
+            b.arms((0.55 + d, 0.1, 1.2, 0.0), (0.55 - d, 0.1, 1.2, 0.0));
+        }
+        Key::Lift => {
+            b.arms((0.0, 1.25, 0.0, 1.9), (0.0, 1.25, 0.0, 1.9)).legs((0.0, 0.0), (0.0, 0.0));
+        }
+        Key::Tree => {
+            b.arms((PI, -0.12, 0.0, 0.0), (PI, -0.12, 0.0, 0.0));
+            b.p.rot[H_THIGH[0]] = [-1.1, 0.0, 0.35];
+            b.p.rot[H_SHIN[0]][2] = -2.3;
+            b.face(Eyes::Closed);
+        }
+        Key::Tired => {
+            b.lean(-0.22).arms((0.3, 0.0, 0.1, 0.0), (0.3, 0.0, 0.1, 0.0)).head(-0.35, 0.0, 0.0).face(Eyes::Sad);
+        }
+        Key::Comb => {
+            b.arm(1, (0.2, 2.1, 0.0, 1.6));
+        }
+        Key::Pose => {
+            b.arm(0, (-0.15, 0.7, 0.3, -1.4)).arm(1, (PI - 0.3, 0.5, 0.2, 0.0)).face(Eyes::Happy).head(0.0, 0.0, 0.15);
+        }
+        Key::Shy => {
+            b.arms((0.5, 0.1, 2.5, 0.0), (0.5, 0.1, 2.5, 0.0)).head(-0.1, 0.0, 0.2).face(Eyes::Happy).p.blush = true;
+        }
+        Key::Selfie => {
+            b.arm(1, (2.2, 0.45, 0.3, 0.0)).head(0.1, 0.0, 0.2).face(Eyes::Happy);
+        }
+        Key::Nod => {
+            b.head(-0.35, 0.0, 0.0);
+        }
+        Key::Tilt => {
+            b.head(0.0, 0.0, 0.3);
+        }
+    }
+    b.done()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::look::Look;
+
+    /// Poses that must show shut eyes (blinking, dozing, sleeping).
+    const SHUT: [Key; 7] = [Key::Blink, Key::LoafBlink, Key::Sleep, Key::SitBlink, Key::LieBlink, Key::Curl, Key::CurlBreath];
+
+    #[test]
+    fn sleeping_and_blinking_poses_close_the_eyes() {
+        let mut poses: Vec<(&str, fn(Key) -> Pose)> = vec![("person", person_pose)];
+        for sp in Species::ALL {
+            poses.push((sp.id(), sp.pose()));
+        }
+        for (name, pose) in poses {
+            for k in SHUT {
+                assert_eq!(pose(k).eyes, Eyes::Closed, "{name} {k:?}");
+            }
+            assert_ne!(pose(Key::Stand).eyes, Eyes::Closed, "{name} stands with open eyes");
+        }
+    }
+
+    #[test]
+    fn closed_eyes_change_the_picture() {
+        let m = person_model(&Look::for_gender(true));
+        let yaw = view_yaw(3);
+        let open = m.render(&person_pose(Key::Stand), yaw);
+        let shut = m.render(&person_pose(Key::Blink), yaw);
+        assert_eq!((open.w, open.h), (shut.w, shut.h));
+        assert_ne!(open.px, shut.px);
+    }
+}

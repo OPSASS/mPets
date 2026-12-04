@@ -1,0 +1,526 @@
+use std::time::Duration;
+
+use windows_sys::Win32::Foundation::RECT;
+use windows_sys::Win32::Graphics::Gdi::HFONT;
+
+use crate::character::{blit_rows, rows_size, Character, Key};
+use crate::look::{Look, Wear};
+use crate::setup::{blend, BG, GREEN, GREEN_D, INK, PINK, PINK_D, PINK_L, RED, SKY, SKY_D, SOFT, WHITE, YELLOW, YELLOW_D};
+use crate::voxel::Species;
+use crate::win::{self, Dib, EvKind, PetWindow, WinKind};
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Slot {
+    Hat,
+    Acc,
+    Outfit,
+    Neck,
+    Head,
+    Face,
+}
+
+impl Slot {
+    fn for_people(self) -> bool {
+        matches!(self, Slot::Hat | Slot::Acc | Slot::Outfit)
+    }
+}
+
+pub struct Item {
+    pub id: &'static str,
+    pub name: &'static str,
+    pub price: u32,
+    pub slot: Slot,
+    /// Option index in its slot (see `Look` and `Wear`).
+    pub value: u8,
+    icon: &'static [&'static str],
+}
+
+/// Shop icon for menus.
+pub const ICON: &[&str] = &["Y.Y.Y.Y", "YYYYYYY", "YRYYYRY", "YYYYYYY", "KKKKKKK"];
+
+pub const ITEMS: &[Item] = &[
+    Item { id: "hat5", name: "Vương miện", price: 40, slot: Slot::Hat, value: 5, icon: &["Y.Y.Y.Y", "YYYYYYY", "YRYYYRY", "YYYYYYY"] },
+    Item { id: "hat6", name: "Mũ tiệc", price: 15, slot: Slot::Hat, value: 6, icon: &["...H...", "..KMK..", ".KYMYK.", "KMMYMMK", "KKKKKKK"] },
+    Item { id: "hat7", name: "Vòng hoa", price: 25, slot: Slot::Hat, value: 7, icon: &[".P...Y.", "PYP.YMY", ".P...Y.", "LLLLLLL"] },
+    Item { id: "acc4", name: "Khăn quàng", price: 20, slot: Slot::Acc, value: 4, icon: &["BBUBBUB", "BUBBUBB", "....BU.", "....UB."] },
+    Item { id: "acc5", name: "Kính râm", price: 18, slot: Slot::Acc, value: 5, icon: &["KKKKKKKKK", "KSSKKKSSK", ".KK...KK."] },
+    Item { id: "outfit7", name: "Áo dài", price: 45, slot: Slot::Outfit, value: 7, icon: &["..KYK..", ".KuuuK.", "KuuuuuK", ".KuuuK.", ".KuuuK.", ".KuuuK.", "..KuK.."] },
+    Item { id: "outfit8", name: "Hoodie", price: 30, slot: Slot::Outfit, value: 8, icon: &[".KtttK.", "KtKKKtK", "KtttttK", "KtKKKtK", "KtttttK"] },
+    Item { id: "neck1", name: "Vòng chuông", price: 12, slot: Slot::Neck, value: 1, icon: &[".KKKKK.", "KR...RK", "KR...RK", ".KRYRK.", "...Y..."] },
+    Item { id: "neck2", name: "Nơ cổ", price: 15, slot: Slot::Neck, value: 2, icon: &["rr.rr", "rrKrr", "rr.rr"] },
+    Item { id: "neck3", name: "Khăn yếm", price: 15, slot: Slot::Neck, value: 3, icon: &["BBBBBBB", ".BBHBB.", "..BBB..", "...B..."] },
+    Item { id: "head1", name: "Nơ hồng", price: 10, slot: Slot::Head, value: 1, icon: &["MM.MM", "MMmMM", "MM.MM"] },
+    Item { id: "head2", name: "Mũ tiệc", price: 15, slot: Slot::Head, value: 2, icon: &["...H...", "..KMK..", ".KYMYK.", "KMMYMMK", "KKKKKKK"] },
+    Item { id: "head3", name: "Vương miện", price: 40, slot: Slot::Head, value: 3, icon: &["Y.Y.Y.Y", "YYYYYYY", "YRYYYRY", "YYYYYYY"] },
+    Item { id: "head4", name: "Mũ len", price: 20, slot: Slot::Head, value: 4, icon: &["...H...", ".UUUUU.", "UUUUUUU", "HHHHHHH"] },
+    Item { id: "face1", name: "Kính râm", price: 18, slot: Slot::Face, value: 1, icon: &["KKKKKKKKK", "KSSKKKSSK", ".KK...KK."] },
+];
+
+/// The shop item that unlocks option `value` of `slot`, if that option is not free.
+pub fn item_for(slot: Slot, value: u8) -> Option<&'static Item> {
+    ITEMS.iter().find(|i| i.slot == slot && i.value == value)
+}
+
+/// Whether a look/wear option may be chosen: free ones always, shop ones once bought.
+pub fn unlocked(slot: Slot, value: u8, owned: &[String]) -> bool {
+    item_for(slot, value).is_none_or(|i| owned.iter().any(|o| o == i.id))
+}
+
+/// Everything the shop reads and changes.
+#[derive(Clone)]
+pub struct State {
+    pub coins: u32,
+    pub owned: Vec<String>,
+    pub look: Look,
+    pub wear: Wear,
+    /// The pet is the built-in person (otherwise a built-in animal).
+    pub human: bool,
+    pub species: Species,
+    pub three_d: bool,
+}
+
+impl State {
+    fn worn(&self, it: &Item) -> bool {
+        match it.slot {
+            Slot::Hat => self.look.hat == it.value,
+            Slot::Acc => self.look.accessory == it.value,
+            Slot::Outfit => self.look.outfit == it.value,
+            Slot::Neck => self.wear.neck == it.value,
+            Slot::Head => self.wear.head == it.value,
+            Slot::Face => self.wear.face == it.value,
+        }
+    }
+
+    fn put_on(&mut self, it: &Item, on: bool) {
+        let v = if on { it.value } else { 0 };
+        match it.slot {
+            Slot::Hat => self.look.hat = v,
+            Slot::Acc => self.look.accessory = v,
+            Slot::Outfit => self.look.outfit = v,
+            Slot::Neck => self.wear.neck = v,
+            Slot::Head => self.wear.head = v,
+            Slot::Face => self.wear.face = v,
+        }
+    }
+
+    fn owns(&self, it: &Item) -> bool {
+        self.owned.iter().any(|o| o == it.id)
+    }
+
+    /// Click on an item: buy it (and wear it), put it on, or take it off.
+    fn click(&mut self, it: &Item) -> bool {
+        if self.owns(it) {
+            let on = !self.worn(it);
+            self.put_on(it, on);
+            return true;
+        }
+        if self.coins < it.price {
+            return false;
+        }
+        self.coins -= it.price;
+        self.owned.push(it.id.to_string());
+        self.put_on(it, true);
+        true
+    }
+
+    fn items(&self) -> Vec<&'static Item> {
+        ITEMS.iter().filter(|i| i.slot.for_people() == self.human).collect()
+    }
+}
+
+const W: i32 = 360;
+const COLS: i32 = 3;
+const CARD: (i32, i32) = (78, 70);
+const GRID: (i32, i32) = (10, 62);
+const PANEL_W: i32 = 92;
+
+type Rect = (i32, i32, i32, i32);
+
+fn card(i: usize) -> Rect {
+    let (c, r) = (i as i32 % COLS, i as i32 / COLS);
+    (GRID.0 + c * (CARD.0 + 6), GRID.1 + r * (CARD.1 + 6), CARD.0, CARD.1)
+}
+
+fn button(i: usize) -> Rect {
+    let c = card(i);
+    (c.0 + 5, c.1 + c.3 - 20, c.2 - 10, 16)
+}
+
+fn height(n: usize) -> i32 {
+    let rows = (n as i32 + COLS - 1) / COLS;
+    (GRID.1 + rows * (CARD.1 + 6) + 30).max(GRID.1 + 220)
+}
+
+fn panel(h: i32) -> Rect {
+    (W - PANEL_W - 10, GRID.1, PANEL_W, h - GRID.1 - 30)
+}
+
+fn inside(r: Rect, x: i32, y: i32) -> bool {
+    x >= r.0 && y >= r.1 && x < r.0 + r.2 && y < r.1 + r.3
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Hit {
+    Card(usize),
+    Close,
+    Header,
+}
+
+fn hit(n: usize, x: i32, y: i32) -> Option<Hit> {
+    if inside((W - 22, 7, 15, 15), x, y) {
+        return Some(Hit::Close);
+    }
+    if (0..38).contains(&y) {
+        return Some(Hit::Header);
+    }
+    (0..n).find(|&i| inside(card(i), x, y)).map(Hit::Card)
+}
+
+/// Picture of the pet as it looks with the current clothes.
+fn preview(st: &State, box_w: usize, box_h: usize) -> (usize, usize, Vec<u32>) {
+    let keys = [Key::Stand];
+    let mut v = if st.human {
+        if st.three_d {
+            Character::preview_3d(Some(&st.look), Species::Cat, Wear::default(), &keys, box_w, box_h)
+        } else {
+            Character::person(1, &st.look).pictures(&keys, box_w, box_h)
+        }
+    } else if st.three_d {
+        Character::preview_3d(None, st.species, st.wear, &keys, box_w, box_h)
+    } else {
+        Character::animal_2d(st.species, 1, st.wear).pictures(&keys, box_w, box_h)
+    };
+    v.pop().unwrap_or((1, 1, vec![0]))
+}
+
+struct Ui {
+    win: PetWindow,
+    dib: Dib,
+    p: i32,
+    h: i32,
+    font: HFONT,
+    bold: HFONT,
+    big: HFONT,
+    logo: (usize, usize, Vec<u32>),
+}
+
+impl Ui {
+    fn rect(&mut self, x: i32, y: i32, w: i32, h: i32, c: u32) {
+        let hh = self.h;
+        let px = self.dib.buffer();
+        for yy in y.max(0)..(y + h).min(hh) {
+            for xx in x.max(0)..(x + w).min(W) {
+                px[(yy * W + xx) as usize] = 0xFF00_0000 | c;
+            }
+        }
+    }
+
+    fn panel(&mut self, (x, y, w, h): Rect, fill: u32, line: u32, shadow: Option<u32>) {
+        if let Some(s) = shadow {
+            self.rect(x + 2, y + h, w - 2, 2, s);
+            self.rect(x + w, y + 2, 2, h - 2, s);
+        }
+        self.rect(x + 1, y, w - 2, h, line);
+        self.rect(x, y + 1, w, h - 2, line);
+        self.rect(x + 1, y + 1, w - 2, h - 2, fill);
+    }
+
+    fn text(&self, s: &str, r: Rect, font: HFONT, color: u32) {
+        win::draw_text(self.dib.dc(), font, s, RECT { left: r.0, top: r.1, right: r.0 + r.2, bottom: r.1 + r.3 }, color);
+    }
+
+    fn center(&self, s: &str, (x, y, w, h): Rect, font: HFONT, color: u32) {
+        let (tw, th) = win::measure_text(self.dib.dc(), font, s, w);
+        self.text(s, (x + (w - tw) / 2, y + (h - th) / 2, tw + 2, th), font, color);
+    }
+
+    fn draw(&mut self, st: &State, items: &[&Item], hover: Option<Hit>, pic: &(usize, usize, Vec<u32>), note: &str) {
+        let h = self.h;
+        self.rect(0, 0, W, h, BG);
+        self.rect(0, 0, W, 38, PINK);
+        self.rect(0, 34, W, 4, PINK_D);
+        for x in (0..W).step_by(8) {
+            self.rect(x, 31, 4, 2, PINK_L);
+        }
+        self.panel((W - 22, 7, 15, 15), if hover == Some(Hit::Close) { RED } else { PINK_L }, INK, None);
+        // Coin purse.
+        self.panel((10, 42, 96, 16), YELLOW, INK, Some(YELLOW_D));
+        for (i, it) in items.iter().enumerate() {
+            let c = card(i);
+            let hot = hover == Some(Hit::Card(i));
+            self.panel(c, if hot { 0xFFFBEF } else { WHITE }, INK, Some(0xE8D8B8));
+            let (owned, worn) = (st.owns(it), st.worn(it));
+            let (fill, dark) = if worn {
+                (SKY_D, SKY)
+            } else if owned {
+                (GREEN, GREEN_D)
+            } else if st.coins >= it.price {
+                (YELLOW, YELLOW_D)
+            } else {
+                (0xE0D8D0, 0xC8BEB4)
+            };
+            let b = button(i);
+            self.panel(b, fill, INK, None);
+            self.rect(b.0 + 2, b.1 + b.3 - 3, b.2 - 4, 2, dark);
+            // Item picture, scaled up.
+            let (iw, ih) = rows_size(it.icon);
+            let k = (5usize).min(60 / iw.max(1)).min(26 / ih.max(1)).max(1);
+            let (pw, ph) = (iw * k, ih * k);
+            let (x0, y0) = (c.0 + (c.2 - pw as i32) / 2, c.1 + 6 + (26 - ph as i32) / 2);
+            let hh = self.h as usize;
+            let buf = self.dib.buffer();
+            let mut img = vec![0u32; pw * ph];
+            blit_rows(&mut img, pw, ph, it.icon, 0, 0, k as i32);
+            for y in 0..ph {
+                for x in 0..pw {
+                    let px = img[y * pw + x];
+                    let (bx, by) = (x0 as usize + x, y0 as usize + y);
+                    if px >> 24 != 0 && by < hh {
+                        buf[by * W as usize + bx] = px | 0xFF00_0000;
+                    }
+                }
+            }
+        }
+        let pr = panel(h);
+        self.panel(pr, SKY, INK, Some(0xE8D8B8));
+        self.rect(pr.0 + 1, pr.1 + pr.3 - 18, pr.2 - 2, 17, SKY_D);
+
+        self.text("Cửa hàng", (38, 2, 200, 18), self.big, WHITE);
+        self.text("Mua trang phục, phụ kiện cho pet bằng xu", (38, 19, 280, 14), self.font, INK);
+        self.text("×", (W - 18, 6, 12, 14), self.bold, INK);
+        self.center(&format!("Xu: {}", st.coins), (10, 42, 96, 15), self.bold, INK);
+        self.text(note, (114, 43, W - 124, 14), self.font, SOFT);
+        for (i, it) in items.iter().enumerate() {
+            let c = card(i);
+            self.center(it.name, (c.0 + 2, c.1 + 33, c.2 - 4, 14), self.font, INK);
+            let label = if st.worn(it) {
+                "ĐANG MẶC".to_string()
+            } else if st.owns(it) {
+                "MẶC".to_string()
+            } else {
+                format!("{} xu", it.price)
+            };
+            let b = button(i);
+            self.center(&label, (b.0, b.1, b.2, b.3 - 2), self.bold, INK);
+        }
+        self.center("Xem thử", (pr.0, pr.1 + pr.3 - 18, pr.2, 16), self.bold, INK);
+
+        let p = self.p as usize;
+        let (ww, wh) = (W as usize * p, h as usize * p);
+        let low: Vec<u32> = self.dib.buffer()[..(W * h) as usize].iter().map(|c| c | 0xFF00_0000).collect();
+        let logo = self.logo.clone();
+        let buf = self.win.buffer();
+        for y in 0..wh {
+            let src = &low[(y / p) * W as usize..];
+            for (x, o) in buf[y * ww..(y + 1) * ww].iter_mut().enumerate() {
+                *o = src[x / p];
+            }
+        }
+        for (cx, cy) in [(0, 0), (W - 1, 0), (0, h - 1), (W - 1, h - 1)] {
+            for yy in 0..p {
+                for xx in 0..p {
+                    buf[(cy as usize * p + yy) * ww + cx as usize * p + xx] = 0;
+                }
+            }
+        }
+        blend(buf, ww, &logo, 8 * p, 4 * p);
+        let (pw, ph, _) = pic;
+        let floor = (pr.1 + pr.3 - 18) as usize * p;
+        let x = ((pr.0 + pr.2 / 2) as usize * p).saturating_sub(pw / 2);
+        blend(buf, ww, pic, x, floor.saturating_sub(*ph));
+    }
+}
+
+/// The shop window. Buying and wearing happen live; returns the final state when closed.
+pub fn run(start: State) -> State {
+    let mut st = start;
+    let items = st.items();
+    let h = height(items.len());
+    let p = crate::import::fit_scale(W, h);
+    let area = win::work_area();
+    let (sw, sh) = (W * p, h * p);
+    let (mut wx, mut wy) = ((area.left + area.right - sw) / 2, (area.top + area.bottom - sh) / 2);
+    let mut window = PetWindow::create(WinKind::Menu);
+    window.resize(sw, sh);
+    let hwnd = window.hwnd as usize;
+    let mut ui = Ui {
+        win: window,
+        dib: Dib::new(W, h),
+        p,
+        h,
+        font: win::pixel_font(10, false),
+        bold: win::pixel_font(10, true),
+        big: win::pixel_font(15, true),
+        logo: Character::cat(0).mini(Key::Happy, 28 * p as usize),
+    };
+    let pr = panel(h);
+    let (box_w, box_h) = (((pr.2 - 8) * p) as usize, ((pr.3 - 26) * p) as usize);
+    let mut pic = preview(&st, box_w, box_h);
+    let mut note = String::from("Bấm món đồ để mua, mặc hoặc cởi ra.");
+    let mut others = Vec::new();
+    let mut drag: Option<(f32, f32)> = None;
+    let mut hover = None;
+    let mut dirty = true;
+    let mut shown = false;
+    loop {
+        if !win::pump() {
+            win::post_quit();
+            break;
+        }
+        let c = win::cursor();
+        let (ux, uy) = ((c.0 as i32 - wx).div_euclid(p), (c.1 as i32 - wy).div_euclid(p));
+        let mut done = false;
+        for ev in win::take_events() {
+            if ev.hwnd != hwnd {
+                others.push(ev);
+                continue;
+            }
+            dirty = true;
+            match ev.kind {
+                EvKind::LDown => match hit(items.len(), ux, uy) {
+                    Some(Hit::Header) => drag = Some((c.0 - wx as f32, c.1 - wy as f32)),
+                    Some(Hit::Close) => done = true,
+                    Some(Hit::Card(i)) => {
+                        let it = items[i];
+                        let was_owned = st.owns(it);
+                        if st.click(it) {
+                            note = if !was_owned { format!("Đã mua {}!", it.name) } else if st.worn(it) { format!("Đã mặc {}.", it.name) } else { format!("Đã cởi {}.", it.name) };
+                            pic = preview(&st, box_w, box_h);
+                        } else {
+                            note = format!("Chưa đủ xu: cần {} xu.", it.price);
+                        }
+                    }
+                    None => {}
+                },
+                EvKind::Move => {
+                    if let Some((ox, oy)) = drag {
+                        wx = (c.0 - ox) as i32;
+                        wy = (c.1 - oy) as i32;
+                        ui.win.move_to(wx, wy);
+                    }
+                }
+                EvKind::LUp | EvKind::CaptureLost => drag = None,
+                EvKind::Escape | EvKind::Close => done = true,
+                _ => {}
+            }
+        }
+        if done {
+            break;
+        }
+        let hv = hit(items.len(), ux, uy).filter(|h| *h != Hit::Header);
+        if hv != hover {
+            hover = hv;
+            dirty = true;
+        }
+        if dirty {
+            dirty = false;
+            ui.draw(&st, &items, hover, &pic, &note);
+            ui.win.present(wx, wy);
+            if !shown {
+                shown = true;
+                ui.win.activate();
+            }
+        }
+        std::thread::sleep(Duration::from_millis(16));
+    }
+    for f in [ui.font, ui.bold, ui.big] {
+        win::delete_font(f);
+    }
+    drop(ui);
+    win::requeue(others);
+    st
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn state(human: bool, coins: u32) -> State {
+        State { coins, owned: Vec::new(), look: Look::for_gender(false), wear: Wear::default(), human, species: Species::Cat, three_d: false }
+    }
+
+    #[test]
+    fn buying_spends_coins_and_puts_the_item_on() {
+        let mut st = state(false, 20);
+        let crown = ITEMS.iter().find(|i| i.id == "head3").unwrap();
+        assert!(!st.click(crown), "too expensive");
+        assert_eq!(st.coins, 20);
+        let bow = ITEMS.iter().find(|i| i.id == "head1").unwrap();
+        assert!(st.click(bow));
+        assert_eq!((st.coins, st.wear.head), (10, 1));
+        // Clicking again takes it off; a third click puts it back on for free.
+        assert!(st.click(bow));
+        assert_eq!((st.coins, st.wear.head), (10, 0));
+        assert!(st.click(bow));
+        assert_eq!((st.coins, st.wear.head), (10, 1));
+    }
+
+    #[test]
+    fn people_and_animals_see_their_own_items() {
+        assert!(state(true, 0).items().iter().all(|i| i.slot.for_people()));
+        assert!(state(false, 0).items().iter().all(|i| !i.slot.for_people()));
+        assert!(unlocked(Slot::Hat, 1, &[]), "free options stay free");
+        assert!(!unlocked(Slot::Hat, 5, &[]));
+        assert!(unlocked(Slot::Hat, 5, &["hat5".to_string()]));
+    }
+
+    #[test]
+    fn every_card_and_button_fits_the_window() {
+        for human in [true, false] {
+            let n = state(human, 0).items().len();
+            let h = height(n);
+            for i in 0..n {
+                let c = card(i);
+                assert!(c.0 + c.2 <= panel(h).0 - 2 && c.1 + c.3 <= h - 4, "card {i}");
+                assert_eq!(hit(n, button(i).0 + 3, button(i).1 + 3), Some(Hit::Card(i)));
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod live {
+    use super::*;
+
+    /// Screenshots of the shop for a person and a dog: `MPETS_PREVIEW=dir cargo test shop_live -- --ignored`
+    #[test]
+    #[ignore]
+    fn shop_live() {
+        let dir = std::env::var("MPETS_PREVIEW").expect("MPETS_PREVIEW");
+        unsafe {
+            windows_sys::Win32::UI::HiDpi::SetProcessDpiAwarenessContext(
+                windows_sys::Win32::UI::HiDpi::DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+            );
+        }
+        for (name, human) in [("shop_person", true), ("shop_pet", false)] {
+            let mut st = State { coins: 37, owned: vec!["hat6".into(), "neck1".into()], look: Look::for_gender(true), wear: Wear { neck: 1, head: 0, face: 0 }, human, species: Species::Dog, three_d: true };
+            st.look.hat = 6;
+            let n = st.items().len();
+            let h = height(n);
+            let dir = dir.clone();
+            let shot = std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(1200));
+                let area = win::work_area();
+                let p = crate::import::fit_scale(W, h);
+                let (sw, sh) = (W * p, h * p);
+                let (x, y) = ((area.left + area.right - sw) / 2, (area.top + area.bottom - sh) / 2);
+                let r = RECT { left: x, top: y, right: x + sw, bottom: y + sh };
+                if let Some(px) = crate::mischief::capture(r) {
+                    let (w, h) = ((r.right - r.left) as u32, (r.bottom - r.top) as u32);
+                    let img = image::RgbaImage::from_fn(w, h, |x, y| {
+                        let c = px[(y * w + x) as usize];
+                        image::Rgba([(c >> 16) as u8, (c >> 8) as u8, c as u8, 255])
+                    });
+                    img.save(format!("{dir}/{name}.png")).unwrap();
+                }
+                unsafe {
+                    use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
+                    keybd_event(VK_ESCAPE as u8, 0, 0, 0);
+                    keybd_event(VK_ESCAPE as u8, 0, KEYEVENTF_KEYUP, 0);
+                }
+            });
+            run(st);
+            shot.join().unwrap();
+        }
+    }
+}

@@ -1,0 +1,2336 @@
+#![windows_subsystem = "windows"]
+
+mod about;
+mod brain;
+mod bubble;
+mod builder;
+mod character;
+mod import;
+mod config;
+mod games;
+mod look;
+mod mischief;
+mod needs;
+mod night;
+mod pet;
+mod props;
+mod rng;
+mod scene;
+mod setup;
+mod shop;
+mod sound;
+mod speech;
+mod talk;
+mod update;
+mod win;
+mod voxel;
+mod world;
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::mpsc::{self, Receiver};
+use std::time::{Duration, Instant};
+
+use windows_sys::Win32::Foundation::RECT;
+
+use brain::{Brain, Personality};
+use bubble::{BubbleItem, BubbleMenu, Icon};
+use look::Look;
+use character::{blit_rows, Character, Glyph, Key, Style};
+use config::Config;
+use games::{GameKind, Session};
+use mischief::{Grab, Mischief};
+use needs::FOOD_PRICE;
+use night::Night;
+use pet::{Social, Activity, Input, Mode, Pet, State};
+use props::{Props, POOP_SLOT, SLOT_GIFT, STINK_TIME};
+use rng::Rng;
+use scene::{Exercise, Layer, SLOT_LAMP};
+use setup::Profile;
+use sound::{Sfx, Sound};
+use speech::{InputAction, Speech};
+use talk::{Act, Persona, Status, Talker, Topic};
+use win::{Ev, EvKind, Item, PetWindow, Tray, Waiter, WinKind};
+use look::Wear;
+use voxel::Species;
+use world::World;
+
+/// The second pet: its own character, window and toys.
+struct Friend {
+    pet: Pet,
+    ch: Character,
+    win: PetWindow,
+    props: Props,
+    species: Species,
+    last: Option<Content>,
+    pos: (i32, i32),
+    shown: bool,
+}
+
+/// Prop windows of the second pet use slots from here on.
+const FRIEND_SLOT: u32 = 1_000_000;
+
+#[derive(PartialEq)]
+struct Content {
+    key: Key,
+    view: u8,
+    dirt: u8,
+    parts: Vec<(Glyph, i32, i32)>,
+    sink: i32,
+}
+
+/// A click-through window showing one prop or UI patch; redrawn only when `key` changes.
+struct Overlay {
+    win: PetWindow,
+    key: u64,
+    pos: (i32, i32),
+    layer: Layer,
+    click: bool,
+}
+
+impl Overlay {
+    fn new(w: usize, h: usize) -> Self {
+        Overlay::with_kind(w, h, WinKind::Overlay)
+    }
+
+    fn with_kind(w: usize, h: usize, kind: WinKind) -> Self {
+        let mut win = PetWindow::create(kind);
+        win.resize(w as i32, h as i32);
+        Overlay { win, key: u64::MAX, pos: (i32::MIN, i32::MIN), layer: Layer::Back, click: kind != WinKind::Overlay }
+    }
+
+    fn fits(&self, w: usize, h: usize) -> bool {
+        self.win.w == w as i32 && self.win.h == h as i32
+    }
+
+    fn show(&mut self, key: u64, x: i32, y: i32, draw: impl FnOnce(&mut [u32], usize, usize)) {
+        if key != self.key {
+            let (w, h) = (self.win.w as usize, self.win.h as usize);
+            draw(self.win.buffer(), w, h);
+            self.win.present(x, y);
+            self.key = key;
+            self.pos = (x, y);
+        } else if (x, y) != self.pos {
+            self.win.move_to(x, y);
+            self.pos = (x, y);
+        }
+    }
+}
+
+/// Overlays for one UI element the pet plays with: a patch hiding the original and the copy on top
+/// (possibly rotated), or just claw marks over the untouched original.
+struct GrabView {
+    patch: Option<Overlay>,
+    top: Overlay,
+    px: Vec<u32>,
+    /// 1 = claw marks; otherwise 2 + tilt angle.
+    look: i32,
+}
+
+impl GrabView {
+    fn new(g: &Grab, look: i32) -> Self {
+        let e = &g.el;
+        let (w, h, px) = if look == 1 {
+            (e.w, e.h, mischief::claw_marks(e.w, e.h))
+        } else if g.shown_angle() != 0.0 {
+            mischief::rotate_px(&e.sprite, e.w, e.h, g.shown_angle())
+        } else {
+            (e.w, e.h, e.sprite.clone())
+        };
+        let patch = (look != 1).then(|| Overlay::new(e.patch_w, e.patch_h));
+        GrabView { patch, top: Overlay::new(w, h), px, look }
+    }
+
+    /// Switches to another rotation, reusing the windows (spinning changes it many times).
+    fn relook(&mut self, g: &Grab, look: i32) {
+        let e = &g.el;
+        let (w, h, px) = mischief::rotate_px(&e.sprite, e.w, e.h, g.shown_angle());
+        if !self.top.fits(w, h) {
+            self.top.win.resize(w as i32, h as i32);
+        }
+        self.px = px;
+        self.look = look;
+        self.top.key = u64::MAX;
+    }
+}
+
+/// Slot of the pet's gear overlay (rope, barbell, gamepad, dream bubble).
+const SLOT_GEAR: u32 = 32;
+
+fn state_name(s: State) -> &'static str {
+    match s {
+        State::Idle => "nghỉ",
+        State::Walking => "đi dạo",
+        State::Running => "chạy",
+        State::Playing => "chơi",
+        State::Eating => "ăn",
+        State::Bathing => "tắm",
+        State::Sleeping => "ngủ",
+        State::WakingUp => "thức dậy",
+        State::Working => "làm việc",
+        State::Gaming => "chơi game",
+        State::Exercising => "tập thể dục",
+        State::Interacting => "chơi với bạn",
+        State::Mischief => "nghịch ngợm",
+        State::Toilet => "đi vệ sinh",
+            State::Cleaning => "được tắm",
+        State::Beauty => "làm đẹp",
+        State::Talking => "nói chuyện",
+        State::Thinking => "suy nghĩ",
+        State::Sad => "buồn",
+        State::Crying => "khóc",
+    }
+}
+
+mod cmd {
+    pub const FEED: u32 = 1;
+    pub const BATH: u32 = 2;
+    pub const WORK: u32 = 4;
+    pub const TOY: u32 = 5;
+    pub const BALL: u32 = 6;
+    pub const SIT: u32 = 8;
+    pub const LIE: u32 = 9;
+    pub const SLEEP: u32 = 10;
+    pub const SETTINGS: u32 = 11;
+    pub const GAME_BADMINTON: u32 = 12;
+    pub const GAME_BLOCKS: u32 = 13;
+    pub const GAME_SHOOTER: u32 = 14;
+    pub const THROW_BALL: u32 = 16;
+    pub const GAMING: u32 = 17;
+    pub const EX0: u32 = 50;
+    pub const EX_LAST: u32 = 57;
+    pub const EX_RANDOM: u32 = 58;
+    pub const PERS0: u32 = 60;
+    pub const PERS_LAST: u32 = 65;
+    pub const SOUND_TOGGLE: u32 = 70;
+    pub const VOL0: u32 = 71;
+    pub const VOL_LAST: u32 = 74;
+    pub const NIGHT_TOGGLE: u32 = 75;
+    pub const TALK: u32 = 18;
+    pub const PRAISE: u32 = 19;
+    pub const BEAUTY: u32 = 24;
+    pub const PROFILE: u32 = 76;
+    pub const AUTO_OUTFIT: u32 = 77;
+    pub const VIEW_3D: u32 = 108;
+    pub const SPECIES0: u32 = 110;
+    pub const SPECIES_LAST: u32 = 114;
+    pub const FRIEND_NONE: u32 = 120;
+    pub const FRIEND0: u32 = 121;
+    pub const FRIEND_LAST: u32 = 125;
+    pub const SHOP: u32 = 126;
+    pub const ROAM: u32 = 127;
+    pub const AUTOSTART: u32 = 78;
+    pub const DRESS: u32 = 79;
+    pub const TALK0: u32 = 80;
+    pub const TALK_LAST: u32 = 83;
+    pub const AUTO0: u32 = 84;
+    pub const AUTO_LAST: u32 = 86;
+    pub const SAD0: u32 = 87;
+    pub const SAD_LAST: u32 = 89;
+    pub const SLEEP_OFF: u32 = 90;
+    pub const SLEEP0: u32 = 91;
+    pub const SLEEP_LAST: u32 = 94;
+    pub const WAKE0: u32 = 95;
+    pub const WAKE_LAST: u32 = 98;
+    pub const BACK: u32 = 100;
+    pub const GROUP_GAMES: u32 = 104;
+    pub const GROUP_CARE: u32 = 101;
+    pub const GROUP_POSE: u32 = 103;
+    pub const GROUP_PLAY: u32 = 105;
+    pub const GROUP_EXERCISE: u32 = 106;
+    pub const SUMMON: u32 = 20;
+    pub const CHASE: u32 = 21;
+    pub const STEAL: u32 = 22;
+    pub const MISCHIEF_TOGGLE: u32 = 23;
+    pub const SIZE0: u32 = 30;
+    pub const STYLE_PIXEL: u32 = 40;
+    pub const STYLE_DETAIL: u32 = 41;
+    pub const IMPORT: u32 = 42;
+    pub const KIND_ANIMAL: u32 = 44;
+    pub const KIND_HUMAN: u32 = 45;
+    pub const DEFAULT_PERSON: u32 = 46;
+    pub const EXIT: u32 = 99;
+    pub const ABOUT: u32 = 107;
+    pub const UPDATE_CHECK: u32 = 130;
+    pub const UPDATE_AUTO: u32 = 131;
+    pub const UPDATE_INSTALL: u32 = 132;
+}
+
+struct App {
+    win: PetWindow,
+    tray: Tray,
+    world: World,
+    pet: Pet,
+    ch: Character,
+    friend: Option<Friend>,
+    /// Seconds until the two pets may do something together again.
+    social_cd: f32,
+    /// Both pets are in a fight that still needs a winner.
+    fighting: bool,
+    cfg: Config,
+    rng: Rng,
+    props: Props,
+    mis: Mischief,
+    prop_views: HashMap<u32, Overlay>,
+    grab_views: HashMap<u32, GrabView>,
+    bubble: Option<BubbleMenu>,
+    /// Poop being dragged by the user: (index, offset from cursor).
+    drag_poop: Option<(usize, f32, f32)>,
+    /// The ball is in the user's hand: recent cursor samples (time, x, y) for the throw.
+    drag_ball: Option<Vec<(f64, f32, f32)>>,
+    flies: Option<Overlay>,
+    game: Option<Session>,
+    start: Instant,
+    last_content: Option<Content>,
+    last_pos: (i32, i32),
+    pet_shown: bool,
+    world_t: f32,
+    top_t: f32,
+    fs_t: f32,
+    save_t: f32,
+    hidden: bool,
+    importing: Option<Receiver<(Result<PathBuf, String>, bool, bool)>>,
+    updater: update::Updater,
+    /// Seconds until the next automatic update check.
+    update_t: f32,
+    /// The user started this check, so "already up to date" and errors are reported too.
+    update_manual: bool,
+    quit: bool,
+    sound: Sound,
+    night: Night,
+    /// Local late-night hours.
+    late: bool,
+    last_fg: usize,
+    fg_t: f32,
+    speech: Speech,
+    talker: Talker,
+    /// Seconds until the pet starts a conversation by itself.
+    chat_t: f32,
+    /// Seconds the user has been using the computer without a break.
+    usage_t: f32,
+    water_t: f32,
+    greeted: bool,
+    /// Show the introduction once the pet has landed (right after creating it).
+    intro: bool,
+    last_sys_idle: f32,
+    /// Seconds since the pet last spoke on its own (keeps it from chattering).
+    said_t: f32,
+}
+
+/// Bedside hours: inside [sleep, wake) wrapping around midnight.
+fn in_bedtime(cfg: &Config, hour: u32) -> bool {
+    match cfg.sleep_hour {
+        None => false,
+        Some(s) if s <= cfg.wake_hour => hour >= s && hour < cfg.wake_hour,
+        Some(s) => hour >= s || hour < cfg.wake_hour,
+    }
+}
+
+/// Whose voice the sounds use.
+fn who_of(cfg: &Config) -> sound::Who {
+    if cfg.human {
+        sound::Who::Person { female: cfg.female }
+    } else {
+        sound::Who::Animal(if cfg.character.is_none() { cfg.species } else { Species::Cat })
+    }
+}
+
+fn persona(cfg: &Config) -> Persona {
+    Persona {
+        name: cfg.name.clone(),
+        user: cfg.address.clone(),
+        me: cfg.self_word.clone(),
+        animal: !cfg.human,
+        species: if cfg.character.is_none() { cfg.species } else { Species::Cat },
+        personality: Personality::from_index(cfg.personality.unwrap_or(0)),
+    }
+}
+
+fn profile_of(cfg: &Config) -> Profile {
+    let kind = if is_builtin_person(cfg) {
+        0
+    } else if cfg.character.is_none() {
+        1
+    } else {
+        2
+    };
+    Profile {
+        name: cfg.name.clone(),
+        kind,
+        species: cfg.species,
+        three_d: cfg.three_d,
+        wear: cfg.wear,
+        owned: cfg.owned.clone(),
+        female: cfg.female,
+        look: cfg.look,
+        personality: cfg.personality.unwrap_or(0),
+        address: cfg.address.clone(),
+        self_word: cfg.self_word.clone(),
+    }
+}
+
+/// Stores a profile from the creation dialog in the config.
+fn apply_profile(cfg: &mut Config, p: &Profile) {
+    cfg.name = p.name.clone();
+    cfg.female = p.female;
+    cfg.look = Look { female: p.female, ..p.look };
+    cfg.personality = Some(p.personality);
+    cfg.address = p.address.clone();
+    cfg.self_word = p.self_word.clone();
+    match p.kind {
+        0 => {
+            cfg.character = Some(PathBuf::from(BUILTIN_PERSON));
+            cfg.human = true;
+        }
+        1 => {
+            cfg.character = None;
+            cfg.human = false;
+            cfg.species = p.species;
+        }
+        _ => {}
+    }
+    cfg.three_d = p.three_d;
+    cfg.created = true;
+}
+
+/// Stored in the config instead of an image path for the built-in person.
+const BUILTIN_PERSON: &str = "builtin:person";
+
+fn is_builtin_person(cfg: &Config) -> bool {
+    cfg.character.as_ref().is_some_and(|p| p.as_os_str() == BUILTIN_PERSON)
+}
+
+fn load_character(cfg: &Config) -> Character {
+    if is_builtin_person(cfg) {
+        return if cfg.three_d { Character::person_3d(cfg.size, &cfg.look) } else { Character::person(cfg.size, &cfg.look) };
+    }
+    if let Some(p) = &cfg.character {
+        if cfg.photo_3d {
+            let views: Vec<image::RgbaImage> =
+                (0..builder::SHEET_VIEWS).filter_map(|i| image::open(builder::view_path(p, i)).ok()).map(|i| i.to_rgba8()).collect();
+            if views.len() == builder::SHEET_VIEWS {
+                return Character::from_views(&views, cfg.style, cfg.size);
+            }
+        }
+        if let Ok(img) = image::open(p) {
+            return Character::from_cutout(&img.to_rgba8(), cfg.style, cfg.size);
+        }
+    }
+    if cfg.three_d { Character::animal_3d(cfg.species, cfg.size, cfg.wear) } else { Character::animal_2d(cfg.species, cfg.size, cfg.wear) }
+}
+
+impl App {
+    fn new() -> Self {
+        let mut cfg = Config::load();
+        // First run (or first run of this version): create the pet before it appears.
+        let first = !cfg.created;
+        if first {
+            if cfg.personality.is_none() {
+                cfg.personality = Some((Rng::new().next_u64() % Personality::ALL.len() as u64) as usize);
+            }
+            if cfg.name.is_empty() && cfg.character.is_none() {
+                // A brand new user starts with a person; old cat owners keep their cat preselected.
+                cfg.character = if config::data_dir().join("config.txt").exists() { None } else { Some(PathBuf::from(BUILTIN_PERSON)) };
+                cfg.human = cfg.character.is_some();
+            }
+            let photo = (cfg.character.is_some() && !is_builtin_person(&cfg))
+                .then(|| load_character(&cfg).mini(Key::Stand, (170.0 * win::system_scale()) as usize));
+            if let Some(p) = setup::run(&profile_of(&cfg), photo, true) {
+                apply_profile(&mut cfg, &p);
+            }
+            cfg.created = true;
+            cfg.save();
+        }
+        win::set_autostart(cfg.autostart);
+        let cfg = cfg;
+        let win = PetWindow::create(WinKind::Pet);
+        let world = World::new(win.hwnd as usize);
+        let ch = load_character(&cfg);
+        let tray = Tray::new(win.hwnd, win::make_icon(&ch.icon_pixels()), "MPets");
+        let (cx, _) = win::cursor();
+        let top = world.monitor_at(cx as i32, 0).map(|m| m.work.top).unwrap_or(0);
+
+        let mut pet = Pet::new(cx, 0.0);
+        pet.chase_enabled = cfg.chase;
+        pet.steal_enabled = cfg.steal;
+        pet.mischief_enabled = cfg.mischief;
+        pet.human = cfg.human;
+        pet.female = cfg.female;
+        pet.auto_outfit = cfg.auto_outfit;
+        pet.autonomy = cfg.autonomy;
+        pet.sadness = cfg.sadness;
+        pet.needs.hunger = cfg.hunger;
+        pet.needs.dirt = cfg.dirt;
+        pet.needs.mood = cfg.mood;
+        pet.needs.coins = cfg.coins;
+        if cfg.saved_at > 0 {
+            pet.needs.offline(config::now_secs().saturating_sub(cfg.saved_at) as f32);
+        }
+        let mut rng = Rng::new();
+        let mut cfg = cfg;
+        // A few coins for the first visit of each day.
+        let today = config::now_secs() / 86_400;
+        if cfg.bonus_day != today {
+            if cfg.bonus_day != 0 {
+                pet.needs.coins += 5;
+            }
+            cfg.bonus_day = today;
+        }
+        // Each pet gets its own character the first time it runs.
+        let pers = *cfg.personality.get_or_insert((rng.next_u64() % Personality::ALL.len() as u64) as usize);
+        pet.brain = Brain::new(Personality::from_index(pers), cfg.energy, cfg.affection);
+        let mut sound = Sound::new(cfg.sound, cfg.volume as f32 / 100.0);
+        sound.who = who_of(&cfg);
+        let speech = Speech::new(win::system_scale());
+        let talker = Talker::new(persona(&cfg));
+        let chat_t = rng.range(4.0, 8.0);
+
+        let mut app = App {
+            win,
+            tray,
+            world,
+            pet,
+            ch,
+            friend: None,
+            social_cd: 20.0,
+            fighting: false,
+            cfg,
+            rng,
+            props: Props::new(),
+            mis: Mischief::new(),
+            prop_views: HashMap::new(),
+            grab_views: HashMap::new(),
+            bubble: None,
+            drag_poop: None,
+            drag_ball: None,
+            flies: None,
+            game: None,
+            start: Instant::now(),
+            last_content: None,
+            last_pos: (i32::MIN, i32::MIN),
+            pet_shown: true,
+            world_t: 0.0,
+            top_t: 0.0,
+            fs_t: 0.0,
+            save_t: 60.0,
+            hidden: false,
+            importing: None,
+            updater: update::Updater::new(),
+            update_t: 90.0,
+            update_manual: false,
+            quit: false,
+            sound,
+            night: Night::new(),
+            late: false,
+            last_fg: 0,
+            fg_t: 0.0,
+            speech,
+            talker,
+            chat_t,
+            usage_t: 0.0,
+            water_t: 0.0,
+            greeted: false,
+            intro: first,
+            last_sys_idle: 0.0,
+            said_t: 0.0,
+        };
+        app.tray.set_tip(&format!("MPets - {}", app.cfg.name));
+        app.apply_character();
+        app.pet.summon(cx, top as f32);
+        app
+    }
+
+    fn now(&self) -> f64 {
+        self.start.elapsed().as_secs_f64()
+    }
+
+    fn apply_character(&mut self) {
+        let (w, h) = self.ch.window_size();
+        self.win.resize(w as i32, h as i32);
+        let (bw, bh) = self.ch.body_px();
+        self.pet.set_body(bw, bh);
+        self.pet.set_eyes(self.ch.eyes);
+        let climb = self.ch.frame(Key::Climb0);
+        let sc = self.ch.scale as f32;
+        self.pet.set_climb_size(climb.w as f32 * sc, climb.h as f32 * sc);
+        // Furniture is drawn for a pet about 22 dots tall.
+        self.props.s = (bh / 22.0).round().clamp(2.0, 9.0);
+        self.props.cursor_ps = self.win.dpi_scale().round().max(1.0);
+        self.prop_views.clear();
+        self.last_content = None;
+        self.pet.species = if self.cfg.character.is_none() { self.cfg.species } else { Species::Cat };
+        self.make_friend();
+    }
+
+    /// Creates, rebuilds or removes the second pet to match the settings.
+    fn make_friend(&mut self) {
+        let Some(sp) = self.cfg.friend else {
+            self.friend = None;
+            return;
+        };
+        let ch = if self.cfg.three_d { Character::animal_3d(sp, self.cfg.size, Wear::default()) } else { Character::animal_2d(sp, self.cfg.size, Wear::default()) };
+        let (w, h) = ch.window_size();
+        let mut f = match self.friend.take() {
+            Some(f) if f.species == sp => f,
+            _ => {
+                let mut pet = Pet::new(self.pet.x - 160.0, self.pet.y - 200.0);
+                pet.companion = true;
+                pet.species = sp;
+                pet.sadness = 0;
+                Friend { pet, ch: Character::animal_2d(sp, 0, Wear::default()), win: PetWindow::create(WinKind::Pet), props: Props::new(), species: sp, last: None, pos: (0, 0), shown: false }
+            }
+        };
+        f.win.resize(w as i32, h as i32);
+        let (bw, bh) = ch.body_px();
+        f.pet.set_body(bw, bh);
+        f.pet.set_eyes(ch.eyes);
+        let climb = ch.frame(Key::Climb0);
+        let sc = ch.scale as f32;
+        f.pet.set_climb_size(climb.w as f32 * sc, climb.h as f32 * sc);
+        f.props.s = self.props.s;
+        f.ch = ch;
+        f.last = None;
+        self.prop_views.retain(|slot, _| *slot < FRIEND_SLOT);
+        self.friend = Some(f);
+    }
+
+    /// Lets the two pets meet, play tag or (animals only) fight now and then.
+    fn socialize(&mut self, dt: f32) {
+        let Some(f) = &mut self.friend else { return };
+        let (a, b) = (&mut self.pet, &mut f.pet);
+        a.buddy = Some(pet::Buddy { x: b.x, y: b.y, half_w: b.half_w() });
+        b.buddy = Some(pet::Buddy { x: a.x, y: a.y, half_w: a.half_w() });
+        if self.fighting {
+            if a.social() != Some(Social::Fight) && b.social() != Some(Social::Fight) {
+                self.fighting = false;
+                // One gives up and runs off; the other is pleased with itself.
+                let (win, lose) = if self.rng.chance(0.5) { (a, b) } else { (b, a) };
+                win.set_happy(1.5);
+                lose.start_social(Social::Flee, &mut self.props, &mut self.mis);
+            }
+            return;
+        }
+        self.social_cd -= dt;
+        if self.social_cd > 0.0 {
+            return;
+        }
+        let free = |p: &Pet| p.activity == Activity::None && p.ground().is_some() && p.calm();
+        let near = (a.y - b.y).abs() < 8.0 && (a.x - b.x).abs() < 700.0;
+        if !(free(a) && free(b) && near) {
+            self.social_cd = 3.0;
+            return;
+        }
+        self.social_cd = self.rng.range(25.0, 60.0);
+        let animals = !a.human;
+        let grumpy = a.needs.angry() || b.needs.angry();
+        let r = self.rng.f32();
+        let fight = animals && r < if grumpy { 0.5 } else { 0.22 };
+        let (props, mis) = (&mut self.props, &mut self.mis);
+        if fight {
+            self.fighting = true;
+            a.start_social(Social::Fight, props, mis);
+            b.start_social(Social::Fight, &mut f.props, mis);
+        } else if r < 0.6 {
+            a.start_social(Social::Greet, props, mis);
+            b.start_social(Social::Greet, &mut f.props, mis);
+            if a.human {
+                a.say_topic(Topic::Greet);
+            }
+        } else if self.rng.chance(0.5) {
+            a.start_social(Social::Chase, props, mis);
+            b.start_social(Social::Flee, &mut f.props, mis);
+        } else {
+            b.start_social(Social::Chase, &mut f.props, mis);
+            a.start_social(Social::Flee, props, mis);
+        }
+    }
+
+    /// Moves, animates and draws the second pet and its toys.
+    fn tick_friend(&mut self, dt: f32, inp: &Input) {
+        let Some(f) = &mut self.friend else { return };
+        let mut fi = *inp;
+        fi.hover = f.win.under_cursor();
+        fi.back = false;
+        f.pet.update(dt, &fi, &self.world, &mut f.props, &mut self.mis, &mut self.rng);
+        f.props.update(dt, &self.world, inp.cursor);
+        let who = sound::Who::Animal(f.species);
+        for s in std::mem::take(&mut f.pet.sounds) {
+            self.sound.play_as(who, s);
+        }
+        f.pet.says.clear();
+    }
+
+    fn reload_character(&mut self) {
+        self.ch = load_character(&self.cfg);
+        if self.pet.human != self.cfg.human {
+            self.stop_game();
+            self.pet.end_activity(&mut self.props, &mut self.mis);
+        }
+        self.pet.human = self.cfg.human;
+        self.pet.female = self.cfg.female;
+        self.talker.persona = persona(&self.cfg);
+        self.sound.who = who_of(&self.cfg);
+        self.tray.set_icon(win::make_icon(&self.ch.icon_pixels()));
+        self.tray.set_tip(&format!("MPets - {}", self.cfg.name));
+        self.apply_character();
+    }
+
+    /// The clothes shop. Photo characters keep their own clothes.
+    fn open_shop(&mut self) {
+        let person = is_builtin_person(&self.cfg);
+        if !person && self.cfg.character.is_some() {
+            win::message(self.win.hwnd, "Nhân vật tạo từ ảnh giữ nguyên trang phục của ảnh, nên chưa thay đồ được.");
+            return;
+        }
+        let start = shop::State {
+            coins: self.pet.needs.coins,
+            owned: self.cfg.owned.clone(),
+            look: self.cfg.look,
+            wear: self.cfg.wear,
+            human: person,
+            species: self.cfg.species,
+            three_d: self.cfg.three_d,
+        };
+        let end = shop::run(start.clone());
+        let changed = end.look != start.look || end.wear != start.wear;
+        self.pet.needs.coins = end.coins;
+        self.cfg.owned = end.owned;
+        self.cfg.look = end.look;
+        self.cfg.wear = end.wear;
+        self.save();
+        if changed {
+            self.reload_character();
+            let line = self.talker.line(Topic::Dressed, &mut self.rng);
+            self.pet_says(line);
+        }
+    }
+
+    /// Profile dialog from the settings menu.
+    fn edit_profile(&mut self) {
+        let photo = (self.cfg.character.is_some() && !is_builtin_person(&self.cfg))
+            .then(|| self.ch.mini(Key::Stand, (170.0 * win::system_scale()) as usize));
+        if let Some(p) = setup::run(&profile_of(&self.cfg), photo, false) {
+            apply_profile(&mut self.cfg, &p);
+            self.pet.brain.personality = Personality::from_index(p.personality);
+            self.save();
+            self.reload_character();
+            let line = self.talker.line(Topic::Dressed, &mut self.rng);
+            self.pet_says(line);
+        }
+    }
+
+    /// Shows a line in the pet's speech bubble and makes it talk.
+    fn pet_says(&mut self, text: String) {
+        let secs = (3.0 + text.chars().count() as f32 * 0.07).clamp(4.0, 14.0);
+        self.speech.say(&text);
+        self.pet.talking(secs.min(5.0));
+        self.said_t = 0.0;
+        self.restack();
+    }
+
+    /// What the pet says about itself in a chat.
+    fn status(&self) -> Status {
+        let n = &self.pet.needs;
+        let (hour, minute, day, month, weekday) = win::local_time();
+        let doing = match self.pet.state() {
+            State::Working => "đang làm việc",
+            State::Eating => "đang ăn",
+            State::Bathing => "đang tắm",
+            State::Sleeping => "đang ngủ",
+            State::Exercising => "đang tập thể dục",
+            State::Gaming => "đang chơi game",
+            State::Beauty => "đang làm đẹp",
+            State::Playing => "đang chơi",
+            State::Walking | State::Running => "đang đi dạo",
+            _ => "",
+        };
+        Status {
+            hungry: n.hungry(),
+            dirty: n.dirt_level() >= 2,
+            tired: self.pet.brain.tired(),
+            sad: self.pet.brain.emo.sadness > 0.5 || n.mood < 30.0,
+            happy: n.mood > 70.0,
+            doing,
+            hour,
+            minute,
+            day,
+            month,
+            weekday,
+        }
+    }
+
+    /// The user sent a chat message.
+    fn chat(&mut self, text: String) {
+        self.speech.user_said(&text);
+        self.pet.chatted();
+        let st = self.status();
+        let r = self.talker.reply(&text, &st, &mut self.rng);
+        self.pet_says(r.text);
+        if r.praised {
+            self.pet.praised(&mut self.props, &mut self.mis, &mut self.rng);
+        }
+        if r.insulted {
+            self.pet.insulted();
+        }
+        if let Some(q) = r.search {
+            self.pet.thinking();
+            win::search_web(&q);
+        }
+        if let Some(a) = r.act {
+            self.chat_act(a);
+        }
+    }
+
+    /// Does what the user asked for in the chat.
+    fn chat_act(&mut self, a: Act) {
+        let (props, mis) = (&mut self.props, &mut self.mis);
+        match a {
+            Act::Sleep if self.pet.activity != Activity::Sleep => self.pet.start_activity(Activity::Sleep, props, mis),
+            Act::Wake if self.pet.activity == Activity::Sleep => self.pet.stop_sleep(props, mis),
+            Act::Bath => self.pet.bathe(props, mis),
+            Act::Eat => {
+                if !self.pet.feed(props, mis, win::cursor(), &self.world) {
+                    let l = self.talker.line(Topic::Hungry, &mut self.rng);
+                    self.pet_says(l);
+                }
+            }
+            Act::Work if self.pet.human => self.pet.start_activity(Activity::Work, props, mis),
+            Act::Exercise(ex) if self.pet.human => {
+                let ex = ex.unwrap_or(Exercise::ALL[(self.rng.next_u64() % Exercise::ALL.len() as u64) as usize]);
+                self.pet.noticed();
+                self.pet.start_exercise(ex, props, mis);
+            }
+            Act::Gaming if self.pet.human => self.pet.start_activity(Activity::Gaming, props, mis),
+            Act::Beauty => {
+                self.pet.noticed();
+                self.pet.start_beauty(props, mis);
+            }
+            Act::Ball => self.pet.throw_ball(win::cursor(), props, mis, &mut self.rng),
+            Act::Sit => self.pet.command_pose(Mode::Sit, props, mis),
+            Act::Lie => self.pet.command_pose(Mode::Lie, props, mis),
+            Act::Dress => self.change_outfit(),
+            _ => {}
+        }
+    }
+
+    /// New clothes for the built-in person.
+    fn change_outfit(&mut self) {
+        if !is_builtin_person(&self.cfg) {
+            return;
+        }
+        self.cfg.look = self.cfg.look.shuffled(&mut self.rng);
+        self.save();
+        self.reload_character();
+        self.pet.sparkle();
+    }
+
+    /// The pet starts a conversation now and then: greetings, care reminders, questions, stories.
+    fn chatter(&mut self, dt: f32) {
+        self.said_t += dt;
+        let sys_idle = win::input_idle_secs();
+        if sys_idle < 60.0 {
+            self.usage_t += dt;
+            self.water_t += dt;
+        } else if sys_idle > 300.0 {
+            self.usage_t = 0.0;
+        }
+        if self.cfg.talk == 0 || self.speech.active() || !self.pet.visible() {
+            return;
+        }
+        let asleep = matches!(self.pet.state(), State::Sleeping | State::WakingUp);
+        if asleep || self.pet.ground().is_none() {
+            return;
+        }
+        self.chat_t -= dt;
+        if self.chat_t > 0.0 {
+            return;
+        }
+        let base = [f32::MAX, 900.0, 420.0, 200.0][self.cfg.talk.min(3) as usize];
+        self.chat_t = base * self.rng.range(0.7, 1.4);
+        // The user is away: no point talking.
+        if sys_idle > 120.0 && self.greeted {
+            return;
+        }
+        let (hour, ..) = win::local_time();
+        let n = &self.pet.needs;
+        let topic = if !self.greeted {
+            self.greeted = true;
+            None
+        } else if !(5..23).contains(&hour) {
+            Some(Topic::LateNight)
+        } else if self.usage_t > 50.0 * 60.0 {
+            self.usage_t = 0.0;
+            Some(Topic::RestEyes)
+        } else if self.water_t > 80.0 * 60.0 {
+            self.water_t = 0.0;
+            Some(Topic::Water)
+        } else if n.hungry() {
+            Some(Topic::Hungry)
+        } else if n.dirt_level() >= 2 {
+            Some(Topic::Dirty)
+        } else if self.pet.brain.tired() {
+            Some(Topic::Sleepy)
+        } else if self.pet.state() == State::Working {
+            Some(Topic::WorkChat)
+        } else {
+            let r = self.rng.f32();
+            Some(if r < 0.3 {
+                Topic::CheckIn
+            } else if r < 0.5 {
+                Topic::Story
+            } else if r < 0.65 {
+                Topic::Joke
+            } else if r < 0.85 {
+                Topic::InvitePlay
+            } else {
+                Topic::Happy
+            })
+        };
+        let line = match topic {
+            None => self.talker.hello(hour, &mut self.rng),
+            Some(t) => self.talker.line(t, &mut self.rng),
+        };
+        self.pet_says(line);
+    }
+
+    fn save(&mut self) {
+        let n = &self.pet.needs;
+        self.cfg.hunger = n.hunger;
+        self.cfg.dirt = n.dirt;
+        self.cfg.mood = n.mood;
+        self.cfg.coins = n.coins;
+        self.cfg.energy = self.pet.brain.energy;
+        self.cfg.affection = self.pet.brain.affection;
+        self.cfg.save();
+    }
+
+    fn run(&mut self) {
+        let waiter = Waiter::new();
+        let mut last = Instant::now();
+        let mut next = last;
+        loop {
+            if !win::pump() {
+                break;
+            }
+            for ev in win::take_events() {
+                self.handle(ev);
+            }
+            if self.quit {
+                break;
+            }
+            let now = Instant::now();
+            if now >= next {
+                let dt = (now - last).as_secs_f32().min(0.1);
+                last = now;
+                self.tick(dt);
+                next = now + Duration::from_secs_f32(self.interval());
+            }
+            self.render();
+            waiter.wait(next.saturating_duration_since(Instant::now()));
+        }
+        self.mis.clear();
+        self.grab_views.clear();
+        self.night.clear();
+        self.sound.stop();
+        self.save();
+        self.tray.remove();
+    }
+
+    fn interval(&self) -> f32 {
+        if self.hidden {
+            return 1.0;
+        }
+        let mut iv = self.pet.interval().min(self.props.interval()).min(self.mis.interval());
+        if let Some(b) = &self.bubble {
+            iv = iv.min(b.interval());
+        }
+        if let Some(g) = &self.game {
+            iv = iv.min(g.interval());
+        }
+        if self.night.busy() {
+            iv = iv.min(0.1);
+        }
+        iv = iv.min(self.speech.interval());
+        iv
+    }
+
+    fn handle(&mut self, ev: Ev) {
+        let c = win::cursor();
+        let now = self.now();
+        let on_pet = ev.hwnd == self.win.hwnd as usize;
+        let on_bubble = self.bubble.as_ref().is_some_and(|b| b.hwnd() == ev.hwnd);
+        let slot = self.prop_views.iter().find(|(_, o)| o.win.hwnd as usize == ev.hwnd).map(|(slot, _)| *slot);
+        if slot.is_some_and(|s| s >= FRIEND_SLOT) {
+            return;
+        }
+        // The second pet can be picked up, thrown, petted and spun like the main one.
+        if let Some(f) = self.friend.as_mut().filter(|f| f.win.hwnd as usize == ev.hwnd) {
+            match ev.kind {
+                EvKind::LDown => f.pet.press(c),
+                EvKind::Move => {
+                    let area = self.world.monitor_at(c.0 as i32, c.1 as i32).map_or(self.world.virt, |m| m.work);
+                    f.pet.drag_move(c, now, area);
+                }
+                EvKind::LUp | EvKind::CaptureLost => {
+                    f.pet.release(c, now, &self.world, &mut f.props, &mut self.mis, &mut self.rng);
+                }
+                EvKind::Wheel(d) if f.ch.turns() => f.pet.spin_by(d as f32 / 120.0 * 0.4),
+                _ => {}
+            }
+            return;
+        }
+        match slot {
+            Some(s) if s >= POOP_SLOT => {
+                self.poop_event(ev.kind, (s - POOP_SLOT) as usize, c);
+                return;
+            }
+            Some(SLOT_LAMP) => {
+                if ev.kind == EvKind::LUp {
+                    self.pet.lamp_clicked(&mut self.props);
+                }
+                return;
+            }
+            Some(1) => {
+                self.ball_event(ev.kind, c, now);
+                return;
+            }
+            Some(SLOT_GIFT) => {
+                if ev.kind == EvKind::LUp {
+                    self.props.gift = None;
+                    self.pet.gift_taken(&mut self.rng);
+                }
+                return;
+            }
+            _ => {}
+        }
+        if self.speech.is_pet_bubble(ev.hwnd) {
+            // Only people talk; animals just meow.
+            if ev.kind == EvKind::LUp && self.pet.human {
+                self.speech.open_input();
+            }
+            return;
+        }
+        if self.speech.input_hwnd() == Some(ev.hwnd) {
+            if let Some(InputAction::Send(text)) = self.speech.input_event(ev.kind) {
+                self.chat(text);
+            }
+            return;
+        }
+        let grab = self.grab_views.iter().find(|(_, v)| v.top.win.hwnd as usize == ev.hwnd).map(|(id, _)| *id);
+        if let Some(id) = grab {
+            match ev.kind {
+                EvKind::LDown => self.mis.drag_start(id, c),
+                EvKind::Move => self.mis.drag_to(id, c),
+                EvKind::LUp | EvKind::CaptureLost => self.mis.drag_end(id),
+                _ => {}
+            }
+            return;
+        }
+        if let Some(g) = &mut self.game {
+            if g.key_hwnd() == Some(ev.hwnd) {
+                match ev.kind {
+                    EvKind::KeyDown(vk) => g.key(vk, true, &mut self.rng),
+                    EvKind::KeyUp(vk) => g.key(vk, false, &mut self.rng),
+                    EvKind::Escape => self.stop_game(),
+                    _ => {}
+                }
+                return;
+            }
+        }
+        match ev.kind {
+            EvKind::LDown if on_pet => {
+                if let Some(b) = &mut self.bubble {
+                    b.close();
+                }
+                self.pet.press(c);
+            }
+            EvKind::Wheel(d) if on_pet && self.ch.turns() => {
+                self.pet.spin_by(d as f32 / 120.0 * 0.4);
+            }
+            EvKind::Move if on_pet => {
+                let area = self.world.monitor_at(c.0 as i32, c.1 as i32).map_or(self.world.virt, |m| m.work);
+                self.pet.drag_move(c, now, area);
+            }
+            EvKind::LUp | EvKind::CaptureLost if on_pet => {
+                self.pet.release(c, now, &self.world, &mut self.props, &mut self.mis, &mut self.rng);
+                if self.pet.mode == Mode::Air {
+                    self.world.refresh();
+                }
+            }
+            EvKind::RUp if on_pet => self.open_bubble(),
+            EvKind::LUp if on_bubble => {
+                let chosen = self.bubble.as_mut().and_then(|b| b.click(c));
+                if let Some(id) = chosen {
+                    self.act(id);
+                }
+            }
+            EvKind::RUp | EvKind::Deactivate | EvKind::Escape if on_bubble => {
+                if let Some(b) = &mut self.bubble {
+                    b.close();
+                }
+            }
+            EvKind::TrayMenu => self.tray_menu(),
+            EvKind::TrayClick => self.summon_to_cursor(),
+            EvKind::TaskbarCreated => self.tray.add(),
+            EvKind::Wake => {
+                self.check_import();
+                self.check_update();
+            }
+            _ => {}
+        }
+    }
+
+    fn start_game(&mut self, kind: GameKind) {
+        self.stop_game();
+        self.world.refresh();
+        let (px, py) = (self.pet.x as i32, self.pet.y as i32 - 1);
+        let Some(m) = self.world.monitor_at(px, py) else { return };
+        let area = m.work;
+        let mut ground_y = self.pet.ground().map(|g| g.y as f32).unwrap_or(area.bottom as f32);
+        if kind == GameKind::Badminton || self.pet.ground().is_none() {
+            // Matches are played on the floor of this monitor; the pet takes the right half.
+            let floor = self.world.surfaces.iter().find(|s| s.hwnd == 0 && s.y == area.bottom).copied();
+            if let Some(f) = floor {
+                let x = if kind == GameKind::Badminton {
+                    area.left as f32 + (area.right - area.left) as f32 * 0.7
+                } else {
+                    self.pet.x.clamp(area.left as f32 + 200.0, area.right as f32 - 200.0)
+                };
+                self.pet.put_on(f, x);
+                ground_y = f.y as f32;
+            }
+        }
+        self.pet.start_activity(Activity::Game, &mut self.props, &mut self.mis);
+        let k = self.win.dpi_scale();
+        self.game = Some(Session::start(kind, area, &self.pet.info(), ground_y, k, &mut self.rng));
+        let line = self.talker.line(Topic::GameStart, &mut self.rng);
+        self.pet_says(line);
+    }
+
+    fn stop_game(&mut self) {
+        if self.game.take().is_some() && self.pet.activity == Activity::Game {
+            self.pet.end_activity(&mut self.props, &mut self.mis);
+        }
+    }
+
+    /// User drags poop with the mouse; dropping it on the trash bin cleans it.
+    fn poop_event(&mut self, kind: EvKind, i: usize, c: (f32, f32)) {
+        match kind {
+            EvKind::LDown => {
+                if let Some(p) = self.props.poops.get(i) {
+                    self.drag_poop = Some((i, p.x - c.0, p.y - c.1));
+                    self.props.hold_poop(i, true);
+                }
+            }
+            EvKind::Move => {
+                if let Some((i, ox, oy)) = self.drag_poop {
+                    if let Some(p) = self.props.poops.get_mut(i) {
+                        p.x = c.0 + ox;
+                        p.y = c.1 + oy;
+                    }
+                    let open = self.props.bin_hit(c.0, c.1);
+                    if let Some(b) = &mut self.props.bin {
+                        b.open = open;
+                    }
+                }
+            }
+            EvKind::LUp | EvKind::CaptureLost => {
+                let Some((i, _, _)) = self.drag_poop.take() else { return };
+                if self.props.bin_hit(c.0, c.1) && i < self.props.poops.len() {
+                    self.props.poops.remove(i);
+                    self.pet.poop_binned(&mut self.rng);
+                    // Cleaned up: the hand smells for a few seconds.
+                    self.props.stink = STINK_TIME;
+                    self.sound.play(Sfx::Drop);
+                } else {
+                    self.props.hold_poop(i, false);
+                }
+                if let Some(b) = &mut self.props.bin {
+                    b.open = false;
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Pick up the ball with the mouse, carry it and let go to throw it.
+    fn ball_event(&mut self, kind: EvKind, c: (f32, f32), now: f64) {
+        let r = self.props.ball_r();
+        let Some(b) = &mut self.props.ball else { return };
+        match kind {
+            EvKind::LDown => {
+                b.held = true;
+                b.ground = None;
+                self.drag_ball = Some(vec![(now, c.0, c.1)]);
+            }
+            EvKind::Move => {
+                if let Some(s) = &mut self.drag_ball {
+                    b.x = c.0;
+                    b.y = c.1 + r;
+                    s.push((now, c.0, c.1));
+                    if s.len() > 8 {
+                        s.remove(0);
+                    }
+                }
+            }
+            EvKind::LUp | EvKind::CaptureLost => {
+                let Some(s) = self.drag_ball.take() else { return };
+                let (mut vx, mut vy) = (0.0, 0.0);
+                if let Some(&(t0, x0, y0)) = s.iter().find(|p| now - p.0 < 0.12) {
+                    let dt = (now - t0) as f32;
+                    if dt > 0.005 {
+                        vx = (c.0 - x0) / dt;
+                        vy = (c.1 - y0) / dt;
+                    }
+                }
+                b.held = false;
+                b.vx = vx.clamp(-1800.0, 1800.0);
+                b.vy = vy.clamp(-1800.0, 1200.0);
+                self.pet.ball_thrown(&mut self.props, &mut self.mis);
+            }
+            _ => {}
+        }
+    }
+
+    fn summon_to_cursor(&mut self) {
+        let (cx, cy) = win::cursor();
+        self.world.refresh();
+        let top = self.world.monitor_at(cx as i32, cy as i32).map(|m| m.work.top).unwrap_or(0);
+        self.pet.summon(cx, top as f32);
+        if self.hidden {
+            self.hidden = false;
+            self.win.set_visible(true);
+        }
+    }
+
+    fn tick(&mut self, dt: f32) {
+        self.update_tick(dt);
+        // A fullscreen app (game, video) is in front: hide everything and idle.
+        self.fs_t -= dt;
+        if self.fs_t <= 0.0 {
+            self.fs_t = 1.0;
+            let fs = world::fullscreen_app_active(self.win.hwnd as usize);
+            let h = win::local_hour();
+            self.late = !(6..23).contains(&h);
+            if let Some(path) = std::env::var_os("MPETS_LOG") {
+                self.log(&path, fs);
+            }
+            if fs != self.hidden {
+                self.hidden = fs;
+                self.win.set_visible(!fs && self.pet.visible());
+                if let Some(f) = &mut self.friend {
+                    f.win.set_visible(!fs);
+                    f.shown = !fs;
+                    f.last = None;
+                }
+                self.pet_shown = !fs && self.pet.visible();
+                if fs {
+                    self.prop_views.clear();
+                    self.grab_views.clear();
+                    self.bubble = None;
+                    self.night.clear();
+                    self.speech = Speech::new(win::system_scale());
+                }
+            }
+        }
+        if self.hidden {
+            return;
+        }
+
+        self.world_t -= dt;
+        if self.world_t <= 0.0 || self.pet.want_refresh {
+            self.world_t = if self.pet.mode == Mode::Sleep { 2.0 } else { 0.4 };
+            self.pet.want_refresh = false;
+            self.world.refresh();
+            self.pet.revalidate(&self.world);
+            self.props.revalidate(&self.world);
+            if let Some(f) = &mut self.friend {
+                f.pet.revalidate(&self.world);
+                f.props.revalidate(&self.world);
+            }
+        }
+
+        self.top_t -= dt;
+        if self.top_t <= 0.0 {
+            self.top_t = 2.0;
+            self.restack();
+        }
+
+        // Switching to another window or page removes the UI effects made on the old one.
+        self.fg_t -= dt;
+        if self.fg_t <= 0.0 {
+            self.fg_t = 0.5;
+            if let Some(fg) = win::foreign_foreground() {
+                if fg != self.last_fg {
+                    if self.last_fg != 0 {
+                        self.mis.clear();
+                    }
+                    self.last_fg = fg;
+                }
+            }
+        }
+
+        if self.props.poops.is_empty() && self.drag_poop.is_none() {
+            self.props.bin = None;
+        } else if self.props.bin.is_none() {
+            let (px, py) = (self.pet.x as i32, self.pet.y as i32 - 1);
+            if let Some(m) = self.world.monitor_at(px, py) {
+                let x = m.work.right as f32 - 18.0 * self.props.s;
+                self.props.bin = Some(props::Bin { x, y: m.work.bottom as f32, open: false });
+            }
+        }
+
+        let cursor = win::cursor();
+        let inp = Input {
+            cursor,
+            hover: self.win.under_cursor(),
+            buttons: win::mouse_busy(),
+            stinky: self.props.stink > 0.0,
+            night: self.late,
+            bedtime: in_bedtime(&self.cfg, win::local_time().0),
+            back: {
+                let idle = win::input_idle_secs();
+                let back = self.last_sys_idle > 180.0 && idle < 2.0;
+                self.last_sys_idle = idle;
+                back
+            },
+        };
+        // Free-roam: the work area to wander in, and a floor line at each pet's height for its toys.
+        let area = self.world.monitor_at(self.pet.x as i32, self.pet.y as i32 - 1).map_or(self.world.virt, |m| m.work);
+        let area = [area.left as f32, area.top as f32, area.right as f32, area.bottom as f32];
+        self.pet.roam = self.cfg.roam;
+        self.pet.roam_area = area;
+        self.props.floor = self.cfg.roam.then_some((self.pet.y, area[0], area[2]));
+        if let Some(f) = &mut self.friend {
+            f.pet.roam = self.cfg.roam;
+            f.pet.roam_area = area;
+            f.props.floor = self.cfg.roam.then_some((f.pet.y, area[0], area[2]));
+        }
+        if let Some(g) = &mut self.game {
+            let cancelled = self.pet.activity != Activity::Game && !g.finished();
+            if cancelled || g.over() {
+                self.game = None;
+            } else {
+                let cmd = g.update(dt, cursor, &self.pet.info(), &mut self.rng);
+                self.pet.game_cmd(cmd, &mut self.rng);
+            }
+        }
+        self.pet.update(dt, &inp, &self.world, &mut self.props, &mut self.mis, &mut self.rng);
+        self.props.update(dt, &self.world, cursor);
+        self.mis.update(dt, &self.world);
+        for s in std::mem::take(&mut self.pet.sounds) {
+            self.sound.play(s);
+        }
+        self.sound.set_loop(self.pet.loop_sfx());
+        self.tick_friend(dt, &inp);
+        self.socialize(dt);
+        // Lines the pet wants to say; skipped while another bubble is up (except important ones).
+        for t in std::mem::take(&mut self.pet.says) {
+            let important = matches!(t, Topic::Reunion | Topic::GameWin | Topic::GameLose | Topic::GoodNight);
+            if self.cfg.talk == 0 && !important {
+                continue;
+            }
+            if (self.speech.pet_talking() || self.said_t < 8.0) && !important {
+                continue;
+            }
+            let line = self.talker.line(t, &mut self.rng);
+            self.pet_says(line);
+        }
+        if self.intro && self.pet.ground().is_some() {
+            self.intro = false;
+            self.greeted = true;
+            self.pet.greet();
+            let line = self.talker.line(Topic::Intro, &mut self.rng);
+            self.pet_says(line);
+        }
+        if self.pet.want_dress {
+            self.pet.want_dress = false;
+            if self.cfg.auto_outfit {
+                self.change_outfit();
+            }
+        }
+        self.chatter(dt);
+        if self.speech.update(dt) {
+            self.talker.end();
+        }
+
+        if self.pet.want_scan {
+            self.pet.want_scan = false;
+            self.scan();
+        }
+        if let Some(b) = &mut self.bubble {
+            b.update(dt, cursor);
+            if b.done() {
+                self.bubble = None;
+            }
+        }
+        self.update_night(dt);
+
+        self.save_t -= dt;
+        if self.save_t <= 0.0 {
+            self.save_t = 60.0;
+            self.save();
+        }
+    }
+
+    /// Dims the screen while the pet sleeps in bed with the lamp off: darker once the user stops
+    /// using the computer, lighter again on any input, gone when the pet wakes up.
+    fn update_night(&mut self, dt: f32) {
+        let s = self.props.s;
+        let spot = self.props.scene.as_ref().map(|sc| (sc.x + 8.0 * s, sc.y - 10.0 * s, 30.0 * s));
+        let target = match spot {
+            Some(_) if self.cfg.night && self.pet.night(&self.props) => {
+                if win::input_idle_secs() > 15.0 { 1.0 } else { 0.55 }
+            }
+            _ => 0.0,
+        };
+        if target <= 0.0 && !self.night.active() {
+            return;
+        }
+        let spot = spot.unwrap_or((self.pet.x, self.pet.y - self.pet.body_h() / 2.0, 30.0 * s));
+        if self.night.update(dt, target, spot, self.world.virt) {
+            self.restack();
+        }
+    }
+
+    fn log(&self, path: &std::ffi::OsStr, fs: bool) {
+        use std::io::Write;
+        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+            let n = &self.pet.needs;
+            let b = &self.pet.brain;
+            let _ = writeln!(
+                f,
+                "t={:.1} hidden={} state={:?} mode={:?} act={:?} pos=({:.0},{:.0}) hunger={:.0} dirt={:.0} mood={:.0} \
+                 energy={:.0} affection={:.0} coins={} poops={} grabs={} night={}",
+                self.now(),
+                fs,
+                self.pet.state(),
+                self.pet.mode,
+                self.pet.activity,
+                self.pet.x,
+                self.pet.y,
+                n.hunger,
+                n.dirt,
+                n.mood,
+                b.energy,
+                b.affection,
+                n.coins,
+                self.props.poops.len(),
+                self.mis.grabs.len(),
+                self.night.active(),
+            );
+        }
+    }
+
+    /// Captures a strip of screen around the pet and picks a text/icon to play with.
+    fn scan(&mut self) {
+        let Some(g) = self.pet.ground() else { return };
+        let v = self.world.virt;
+        let bh = self.pet.body_h();
+        let x = self.pet.x;
+        let region = RECT {
+            left: ((x - 360.0) as i32).max(v.left),
+            right: ((x + 360.0) as i32).min(v.right),
+            top: ((g.y as f32 - bh * 1.4 - 10.0) as i32).max(v.top),
+            bottom: (g.y + 50).min(v.bottom),
+        };
+        let mut avoid = vec![self.win.rect()];
+        avoid.extend(self.prop_views.values().map(|o| o.win.rect()));
+        avoid.extend(self.mis.rects());
+        avoid.extend(self.speech.rects());
+        if let Some(sc) = &self.props.scene {
+            let s = self.props.s;
+            let (l, r) = scene::Scene::extent(sc.kind);
+            avoid.push(RECT {
+                left: (sc.x - l * s) as i32,
+                right: (sc.x + r * s) as i32,
+                top: (sc.y - 30.0 * s) as i32,
+                bottom: sc.y as i32 + 2,
+            });
+        }
+        let mut els = mischief::scan(region, &avoid);
+        els.retain(|e| {
+            let cx = e.x0 as f32 + e.w as f32 / 2.0;
+            let bottom = (e.y0 + e.h as i32) as f32;
+            cx > g.left as f32 + 10.0
+                && cx < g.right as f32 - 10.0
+                && bottom > g.y as f32 - bh * 1.3
+                && bottom < g.y as f32 + 45.0
+        });
+        if els.is_empty() {
+            return;
+        }
+        els.sort_by_key(|e| ((e.x0 as f32 + e.w as f32 / 2.0 - x).abs()) as i32);
+        let pick = (self.rng.next_u64() % els.len().min(3) as u64) as usize;
+        let el = els.swap_remove(pick);
+        let id = self.mis.add(el);
+        self.pet.start_mischief(id, &mut self.props, &mut self.mis, &mut self.rng);
+    }
+
+    fn render(&mut self) {
+        if self.hidden {
+            return;
+        }
+        let mut raised = false;
+
+        // Props, scenes and gear: one overlay per slot, behind or in front of the pet.
+        let s = self.props.s;
+        let mut views = self.props.views();
+        if let Some(v) = self.pet.gear(s) {
+            views.push((SLOT_GEAR, v));
+        }
+        if let Some(f) = &self.friend {
+            views.extend(f.props.views().into_iter().filter(|(slot, _)| *slot < POOP_SLOT).map(|(slot, v)| (FRIEND_SLOT + slot, v)));
+        }
+        self.prop_views.retain(|slot, _| views.iter().any(|(sl, _)| sl == slot));
+        for (slot, v) in &views {
+            let ps = if v.ps > 0.0 { v.ps } else { s }.max(1.0) as usize;
+            let (w, h) = (v.w * ps, v.h * ps);
+            let kind = if v.click { WinKind::Pet } else { WinKind::Overlay };
+            let o = self.prop_views.entry(*slot).or_insert_with(|| {
+                raised = true;
+                Overlay::with_kind(w, h, kind)
+            });
+            if !o.fits(w, h) || o.click != v.click {
+                *o = Overlay::with_kind(w, h, kind);
+                raised = true;
+            }
+            o.layer = v.layer;
+            let (x, y) = ((v.x - w as f32 / 2.0).round() as i32, (v.y - h as f32).round() as i32);
+            o.show(v.key, x, y, |buf, bw, bh| {
+                buf.fill(0);
+                for p in &v.parts {
+                    blit_rows(buf, bw, bh, p.rows, p.x * ps as i32, p.y * ps as i32, ps as i32);
+                }
+            });
+        }
+
+        // UI mischief: a patch over the original spot plus the movable copy (or claw marks).
+        let ids: Vec<u32> = self.mis.grabs.iter().map(|g| g.id).collect();
+        self.grab_views.retain(|id, _| ids.contains(id));
+        for g in &self.mis.grabs {
+            let e = &g.el;
+            let look = if g.scratched > 0.0 { 1 } else { 2 + g.shown_angle().round() as i32 };
+            let gv = self.grab_views.entry(g.id).or_insert_with(|| {
+                raised = true;
+                GrabView::new(g, look)
+            });
+            if gv.look != look {
+                if look != 1 && gv.look != 1 {
+                    gv.relook(g, look);
+                } else {
+                    *gv = GrabView::new(g, look);
+                    raised = true;
+                }
+            }
+            if let Some(p) = &mut gv.patch {
+                p.show(1, e.patch_x, e.patch_y, |buf, _, _| buf.copy_from_slice(&e.patch));
+            }
+            let (tw, th) = (gv.top.win.w as usize, gv.top.win.h as usize);
+            let (sx, sy) = if look == 1 { (e.x0, e.y0) } else { g.sprite_pos(tw, th) };
+            let px = &gv.px;
+            gv.top.show(1, sx, sy, |buf, _, _| buf.copy_from_slice(px));
+            let drag = g.draggable();
+            if drag != gv.top.click {
+                gv.top.click = drag;
+                gv.top.win.set_click_through(!drag);
+            }
+        }
+        self.render_flies();
+        if let Some(g) = &mut self.game {
+            g.render(win::cursor(), &self.pet.info());
+        }
+        if raised {
+            self.restack();
+        }
+
+        // The pet itself; when it sits in furniture it is drawn lower and cut off at the floor.
+        let visible = self.pet.visible();
+        if visible != self.pet_shown {
+            self.pet_shown = visible;
+            self.win.set_visible(visible);
+            self.last_content = None;
+        }
+        if visible {
+            let sink = self.pet.sink_px(s).round() as i32;
+            let content = Content {
+                key: self.pet.key(),
+                view: self.ch.view_of(self.pet.yaw),
+                dirt: self.pet.needs.dirt_level(),
+                parts: self
+                    .pet
+                    .particles
+                    .iter()
+                    .map(|p| (p.glyph, p.x.round() as i32, p.y.round() as i32))
+                    .collect(),
+                sink,
+            };
+            let pos = (self.pet.x.round() as i32 - self.win.w / 2, self.pet.y.round() as i32 - self.win.h + sink);
+            if self.last_content.as_ref() != Some(&content) {
+                let (w, h) = (self.win.w as usize, self.win.h as usize);
+                let buf = self.win.buffer();
+                self.ch.compose(buf, w, h, content.key, content.view, &content.parts, content.dirt);
+                if sink > 0 {
+                    let cut = (sink as usize).min(h);
+                    buf[(h - cut) * w..].fill(0);
+                }
+                self.win.present(pos.0, pos.1);
+                self.last_content = Some(content);
+                self.last_pos = pos;
+            } else if pos != self.last_pos {
+                self.win.move_to(pos.0, pos.1);
+                self.last_pos = pos;
+            }
+        }
+
+        if let Some(f) = &mut self.friend {
+            let visible = f.pet.visible();
+            if visible != f.shown {
+                f.shown = visible;
+                f.win.set_visible(visible);
+                f.last = None;
+            }
+            if visible {
+                let content = Content {
+                    key: f.pet.key(),
+                    view: f.ch.view_of(f.pet.yaw),
+                    dirt: 0,
+                    parts: f.pet.particles.iter().map(|p| (p.glyph, p.x.round() as i32, p.y.round() as i32)).collect(),
+                    sink: 0,
+                };
+                let pos = (f.pet.x.round() as i32 - f.win.w / 2, f.pet.y.round() as i32 - f.win.h);
+                if f.last.as_ref() != Some(&content) {
+                    let (w, h) = (f.win.w as usize, f.win.h as usize);
+                    let buf = f.win.buffer();
+                    f.ch.compose(buf, w, h, content.key, content.view, &content.parts, 0);
+                    f.win.present(pos.0, pos.1);
+                    f.last = Some(content);
+                    f.pos = pos;
+                } else if pos != f.pos {
+                    f.win.move_to(pos.0, pos.1);
+                    f.pos = pos;
+                }
+            }
+        }
+
+        if self.speech.active() {
+            let s = self.props.s;
+            let head = (self.pet.x, self.pet.y + self.pet.sink_px(s) - self.pet.body_h() - 4.0);
+            let area = self
+                .world
+                .monitor_at(self.pet.x as i32, self.pet.y as i32 - 1)
+                .map(|m| m.work)
+                .unwrap_or(self.world.virt);
+            self.speech.layout(head, self.ch.body_px().0 / 2.0, area);
+        }
+
+        if let Some(b) = &mut self.bubble {
+            b.present();
+        }
+    }
+
+    /// Z-order, bottom to top: night layer, props behind the pet, moved UI copies, the pet,
+    /// props in front of it (desk, tub, blanket...), stinky-cursor flies, the bubble menu.
+    fn restack(&mut self) {
+        self.night.lower();
+        for o in self.prop_views.values().filter(|o| o.layer == Layer::Back) {
+            o.win.keep_on_top();
+        }
+        for v in self.grab_views.values() {
+            if let Some(p) = &v.patch {
+                p.win.keep_on_top();
+            }
+            v.top.win.keep_on_top();
+        }
+        if let Some(f) = &self.friend {
+            f.win.keep_on_top();
+        }
+        self.win.keep_on_top();
+        if let Some(g) = &self.game {
+            g.raise();
+        }
+        for o in self.prop_views.values().filter(|o| o.layer == Layer::Front) {
+            o.win.keep_on_top();
+        }
+        if let Some(f) = &self.flies {
+            f.win.keep_on_top();
+        }
+        self.speech.raise();
+        if let Some(b) = &self.bubble {
+            b.raise();
+        }
+    }
+
+    /// Flies buzzing around a cursor that touched poop, plus green stink lines.
+    fn render_flies(&mut self) {
+        if self.props.stink <= 0.0 {
+            self.flies = None;
+            return;
+        }
+        let size = 110usize;
+        let t = self.now() as f32;
+        let o = self.flies.get_or_insert_with(|| Overlay::new(size, size));
+        let (cx, cy) = win::cursor();
+        let frame = (t * 30.0) as u64;
+        let count = ((self.props.stink / 2.0).ceil() as usize).clamp(1, 4);
+        o.show(frame, cx as i32 - size as i32 / 2, cy as i32 - size as i32 / 2, |buf, w, h| {
+            buf.fill(0);
+            let mid = size as f32 / 2.0;
+            let mut dot = |x: f32, y: f32, color: u32, d: i32| {
+                for yy in 0..d {
+                    for xx in 0..d {
+                        let (px, py) = (x as i32 + xx, y as i32 + yy);
+                        if px >= 0 && py >= 0 && (px as usize) < w && (py as usize) < h {
+                            buf[py as usize * w + px as usize] = color;
+                        }
+                    }
+                }
+            };
+            for j in 0..2 {
+                let x0 = mid - 8.0 + j as f32 * 14.0;
+                for k in 0..6 {
+                    let y = mid + 14.0 - k as f32 * 5.0 - (t * 18.0 + j as f32 * 4.0) % 5.0;
+                    let x = x0 + (k as f32 * 1.3 + t * 5.0 + j as f32).sin() * 3.0;
+                    // Premultiplied translucent green.
+                    dot(x, y, 0xB055_9C60, 2);
+                }
+            }
+            for i in 0..count {
+                let fi = i as f32;
+                let a = t * (3.0 + fi * 0.8) + fi * 2.1;
+                let r = 24.0 + (t * 2.7 + fi * 1.7).sin() * 12.0;
+                let x = mid + a.cos() * r + (t * 23.0 + fi).sin() * 2.0;
+                let y = mid + (a * 1.3).sin() * r * 0.7;
+                let flap = (frame + i as u64) % 2 == 0;
+                dot(x, y, 0xFF1A_1A1A, 3);
+                dot(x + 3.0, y + 1.0, 0xFF1A_1A1A, 2);
+                let wy = if flap { y - 3.0 } else { y - 2.0 };
+                dot(x - 1.0, wy, 0xC0A6_ACB4, 2);
+                dot(x + 3.0, wy, 0xC0A6_ACB4, 2);
+            }
+        });
+    }
+
+    fn status_text(&self) -> String {
+        let n = &self.pet.needs;
+        let b = &self.pet.brain;
+        let mut s = format!(
+            "Đói {:.0}% · Bẩn {:.0}% · Vui {:.0}% · Năng lượng {:.0}% · Thân thiết {:.0}%",
+            n.hunger, n.dirt, n.mood, b.energy, b.affection
+        );
+        if self.pet.human {
+            s += &format!(" · {} xu", n.coins);
+        }
+        if n.angry() {
+            s += " · đang giận";
+        } else if n.beggar() {
+            s += " · đói lả";
+        }
+        s
+    }
+
+    /// Bubbles for one menu level: `None` = the group bubbles, `Some(group)` = that group's actions.
+    fn bubble_items(&self, group: Option<u32>) -> Vec<BubbleItem> {
+        let p = &self.pet;
+        let item = |id: u32, icon: Icon, enabled: bool, color: u32| BubbleItem { id, icon, enabled, color };
+        let mini = |k: Key| {
+            let (w, h, px) = self.ch.mini(k, 30);
+            Icon::Pixels(w, h, px)
+        };
+        let busy = |a: Activity, color: u32| if p.activity == a { 0xFFFF_B703 } else { color };
+        let back = || item(cmd::BACK, Icon::Rows(bubble::ICON_BACK), true, 0xFF9A_A0A6);
+        match group {
+            None => vec![
+                item(cmd::GROUP_CARE, Icon::Rows(bubble::ICON_CARE), true, 0xFFFF_4D6D),
+                if self.game.is_some() {
+                    // A running minigame is stopped from the same bubble.
+                    item(cmd::TOY, Icon::Rows(games::ICON_BLOCKS), true, 0xFFFF_B703)
+                } else {
+                    item(cmd::GROUP_PLAY, Icon::Rows(props::BALL), true, 0xFFFF_7EB6)
+                },
+                item(cmd::TALK, Icon::Rows(bubble::ICON_TALK), true, 0xFF5A_A9E6),
+                item(cmd::GROUP_POSE, mini(Key::Sit), true, 0xFF7C_E38B),
+                item(cmd::SHOP, Icon::Rows(shop::ICON), true, 0xFFFF_D25A),
+                item(cmd::SETTINGS, Icon::Rows(bubble::ICON_GEAR), true, 0xFF9A_A0A6),
+            ]
+            .into_iter()
+            .filter(|i| i.id != cmd::TALK || p.human)
+            .collect(),
+            Some(cmd::GROUP_CARE) => {
+                let can_pay = !p.human || p.needs.coins >= FOOD_PRICE;
+                let mut v = vec![
+                    item(cmd::FEED, Icon::Rows(props::BOWL_FULL), can_pay, busy(Activity::Feed, 0xFFF4_A259)),
+                    item(cmd::BATH, Icon::Rows(bubble::ICON_BATH), true, busy(Activity::Bath, 0xFF5A_A9E6)),
+                    item(cmd::SLEEP, Icon::Rows(bubble::ICON_BED), true, busy(Activity::Sleep, 0xFF9A_7BD0)),
+                    item(cmd::PRAISE, Icon::Rows(bubble::ICON_STAR), true, 0xFFFF_B703),
+                ];
+                if p.human {
+                    // Highlighted while at work; clicking again stops working.
+                    v.push(item(cmd::WORK, Icon::Rows(props::LAPTOP), true, busy(Activity::Work, 0xFF4A_7BD0)));
+                }
+                v.push(back());
+                v
+            }
+            Some(cmd::GROUP_PLAY) if p.human => vec![
+                item(cmd::GROUP_EXERCISE, Icon::Rows(bubble::ICON_DUMBBELL), true, busy(Activity::Exercise, 0xFF7C_E38B)),
+                item(cmd::GAMING, Icon::Rows(bubble::ICON_PAD), true, busy(Activity::Gaming, 0xFFB7_7BE8)),
+                item(cmd::GROUP_GAMES, Icon::Rows(games::ICON_BLOCKS), true, 0xFFFF_7EB6),
+                item(cmd::THROW_BALL, Icon::Rows(props::BALL), true, 0xFFF4_A259),
+                item(cmd::BEAUTY, Icon::Rows(bubble::ICON_MIRROR), true, busy(Activity::Beauty, 0xFFFF_7EB6)),
+                back(),
+            ],
+            Some(cmd::GROUP_PLAY) => vec![
+                item(cmd::TOY, Icon::Rows(&props::TOY[8..]), true, busy(Activity::Toy, 0xFFFF_7EB6)),
+                item(cmd::THROW_BALL, Icon::Rows(props::BALL), true, 0xFFF4_A259),
+                back(),
+            ],
+            Some(cmd::GROUP_EXERCISE) => {
+                let mut v: Vec<BubbleItem> = Exercise::ALL
+                    .iter()
+                    .enumerate()
+                    .map(|(i, _)| item(cmd::EX0 + i as u32, Icon::Rows(bubble::ICON_EXERCISE[i]), true, 0xFF7C_E38B))
+                    .collect();
+                v.push(back());
+                v
+            }
+            Some(cmd::GROUP_GAMES) => vec![
+                item(cmd::GAME_BADMINTON, Icon::Rows(games::ICON_RACKET), true, 0xFF7C_E38B),
+                item(cmd::GAME_BLOCKS, Icon::Rows(games::ICON_BLOCKS), true, 0xFFB7_7BE8),
+                item(cmd::GAME_SHOOTER, Icon::Rows(games::SHIP), true, 0xFF5A_A9E6),
+                back(),
+            ],
+            Some(_) => vec![
+                item(cmd::SIT, mini(Key::Sit), true, 0xFF7C_E38B),
+                item(cmd::LIE, mini(Key::Lie), true, 0xFF7C_E38B),
+                item(cmd::SLEEP, mini(Key::Sleep), true, 0xFF9A_7BD0),
+                back(),
+            ],
+        }
+    }
+
+    fn open_bubble(&mut self) {
+        if let Some(b) = &mut self.bubble {
+            b.close();
+            return;
+        }
+        self.pet.attend();
+        self.show_bubble_level(None);
+    }
+
+    /// Replaces the open bubble menu (if any) with the given level, popping it out fresh.
+    fn show_bubble_level(&mut self, group: Option<u32>) {
+        self.bubble = None;
+        let center = (self.pet.x, self.pet.y - self.pet.body_h() / 2.0);
+        let area = self
+            .world
+            .monitor_at(center.0 as i32, center.1 as i32)
+            .map(|m| m.work)
+            .unwrap_or(self.world.virt);
+        let k = self.win.dpi_scale();
+        let items = self.bubble_items(group);
+        let n = &self.pet.needs;
+        let stat = |value: f32, color: u32| bubble::Stat { value: value / 100.0, color };
+        let stats = vec![
+            stat(100.0 - n.hunger, 0xFFF4_A259),
+            stat(100.0 - n.dirt, 0xFF5A_A9E6),
+            stat(n.mood, 0xFFFF_7EB6),
+        ];
+        let (bw, bh) = self.ch.body_px();
+        self.bubble = Some(BubbleMenu::open(items, stats, center, (bw, bh), area, k));
+    }
+
+    /// Runs a pet action chosen from the bubble menu or the tray menu.
+    fn act(&mut self, id: u32) {
+        let (props, mis) = (&mut self.props, &mut self.mis);
+        let toggle = |pet: &mut Pet, a: Activity, props: &mut Props, mis: &mut Mischief| {
+            if pet.activity == a {
+                pet.end_activity(props, mis);
+            } else {
+                pet.start_activity(a, props, mis);
+            }
+        };
+        match id {
+            cmd::FEED => {
+                self.pet.feed(props, mis, win::cursor(), &self.world);
+            }
+            cmd::BATH => self.pet.bathe(props, mis),
+            cmd::WORK => toggle(&mut self.pet, Activity::Work, props, mis),
+            cmd::GAMING => toggle(&mut self.pet, Activity::Gaming, props, mis),
+            cmd::SLEEP => {
+                if self.pet.activity == Activity::Sleep {
+                    self.pet.stop_sleep(props, mis);
+                } else {
+                    self.pet.start_activity(Activity::Sleep, props, mis);
+                }
+            }
+            c @ cmd::EX0..=cmd::EX_LAST => {
+                let i = (c - cmd::EX0) as usize % Exercise::ALL.len();
+                self.pet.noticed();
+                self.pet.start_exercise(Exercise::ALL[i], props, mis);
+            }
+            cmd::EX_RANDOM => {
+                let i = (self.rng.next_u64() % Exercise::ALL.len() as u64) as usize;
+                self.pet.noticed();
+                self.pet.start_exercise(Exercise::ALL[i], props, mis);
+            }
+            cmd::THROW_BALL => self.pet.throw_ball(win::cursor(), props, mis, &mut self.rng),
+            cmd::BEAUTY => {
+                if self.pet.activity == Activity::Beauty {
+                    self.pet.end_activity(props, mis);
+                } else {
+                    self.pet.start_beauty(props, mis);
+                }
+            }
+            cmd::TALK if self.pet.human => {
+                if !self.speech.pet_talking() {
+                    let line = self.talker.line(Topic::Greet, &mut self.rng);
+                    self.pet_says(line);
+                }
+                self.speech.open_input();
+            }
+            cmd::PRAISE => {
+                self.pet.praised(props, mis, &mut self.rng);
+                let line = self.talker.line(Topic::Shy, &mut self.rng);
+                self.pet_says(line);
+            }
+            cmd::DRESS => self.change_outfit(),
+            cmd::PROFILE => self.edit_profile(),
+            cmd::GAME_BADMINTON => self.start_game(GameKind::Badminton),
+            cmd::GAME_BLOCKS => self.start_game(GameKind::Blocks),
+            cmd::GAME_SHOOTER => self.start_game(GameKind::Shooter),
+            cmd::TOY if self.game.is_some() => self.stop_game(),
+            cmd::TOY => {
+                if self.pet.activity == Activity::Toy {
+                    self.pet.end_activity(props, mis);
+                } else {
+                    self.pet.start_activity(Activity::Toy, props, mis);
+                    props.spawn_toy(win::cursor());
+                }
+            }
+            cmd::BALL => {
+                if self.pet.activity == Activity::Ball {
+                    self.pet.end_activity(props, mis);
+                }
+            }
+            cmd::GROUP_CARE | cmd::GROUP_POSE | cmd::GROUP_GAMES | cmd::GROUP_PLAY | cmd::GROUP_EXERCISE => {
+                self.show_bubble_level(Some(id))
+            }
+            cmd::BACK => self.show_bubble_level(None),
+            cmd::SIT => self.pet.command_pose(Mode::Sit, props, mis),
+            cmd::LIE => self.pet.command_pose(Mode::Lie, props, mis),
+            cmd::SETTINGS => self.settings_menu(),
+            cmd::SHOP => self.open_shop(),
+            _ => self.setting(id),
+        }
+    }
+
+    fn settings_items(&self) -> Vec<Item<'static>> {
+        let s = self.cfg.size;
+        let custom = self.cfg.character.is_some();
+        let busy = self.importing.is_some();
+        let person = is_builtin_person(&self.cfg);
+        let photo = custom && !person;
+        let current = self.pet.brain.personality;
+        let personalities = Personality::ALL
+            .iter()
+            .enumerate()
+            .map(|(i, p)| Item::Cmd(cmd::PERS0 + i as u32, p.name(), *p == current))
+            .collect();
+        let vol = self.cfg.volume;
+        let sound = vec![
+            Item::Cmd(cmd::SOUND_TOGGLE, "Bật âm thanh", self.cfg.sound),
+            Item::Sep,
+            Item::Cmd(cmd::VOL0, "Âm lượng nhỏ", vol <= 25),
+            Item::Cmd(cmd::VOL0 + 1, "Âm lượng vừa", vol > 25 && vol <= 50),
+            Item::Cmd(cmd::VOL0 + 2, "Âm lượng to", vol > 50 && vol <= 75),
+            Item::Cmd(cmd::VOL0 + 3, "Âm lượng rất to", vol > 75),
+        ];
+        let c = &self.cfg;
+        let talk = ["Tắt", "Ít", "Vừa", "Nhiều"]
+            .iter()
+            .enumerate()
+            .map(|(i, t)| Item::Cmd(cmd::TALK0 + i as u32, t, c.talk == i as u32))
+            .collect();
+        let auto = ["Ít (điềm tĩnh)", "Vừa", "Nhiều (hiếu động)"]
+            .iter()
+            .enumerate()
+            .map(|(i, t)| Item::Cmd(cmd::AUTO0 + i as u32, t, c.autonomy == i as u32))
+            .collect();
+        let sad = ["Tắt", "Chỉ buồn", "Buồn và có thể khóc"]
+            .iter()
+            .enumerate()
+            .map(|(i, t)| Item::Cmd(cmd::SAD0 + i as u32, t, c.sadness == i as u32))
+            .collect();
+        let mut sleep = vec![Item::Cmd(cmd::SLEEP_OFF, "Ngủ khi mệt (không theo giờ)", c.sleep_hour.is_none())];
+        for (i, (h, t)) in [(21, "Ngủ lúc 21 giờ"), (22, "Ngủ lúc 22 giờ"), (23, "Ngủ lúc 23 giờ"), (0, "Ngủ lúc 0 giờ")].iter().enumerate() {
+            sleep.push(Item::Cmd(cmd::SLEEP0 + i as u32, t, c.sleep_hour == Some(*h)));
+        }
+        sleep.push(Item::Sep);
+        for (i, (h, t)) in [(6, "Thức lúc 6 giờ"), (7, "Thức lúc 7 giờ"), (8, "Thức lúc 8 giờ"), (9, "Thức lúc 9 giờ")].iter().enumerate() {
+            sleep.push(Item::Cmd(cmd::WAKE0 + i as u32, t, c.wake_hour == *h));
+        }
+        let mut v = vec![
+            Item::Cmd(cmd::SUMMON, "Gọi pet tới đây", false),
+            Item::Cmd(cmd::PROFILE, "Hồ sơ pet (tên, ngoại hình, xưng hô)...", false),
+            Item::Cmd(cmd::SHOP, "Cửa hàng trang phục, phụ kiện...", false),
+            Item::Sep,
+            Item::Sub("Trò chuyện", talk),
+            Item::Sub("Mức tự sinh hoạt", auto),
+            Item::Sub("Buồn khi bị bỏ mặc", sad),
+            Item::Sub("Giờ ngủ", sleep),
+            Item::Cmd(cmd::AUTO_OUTFIT, "Tự thay trang phục", c.auto_outfit),
+            Item::Cmd(cmd::DRESS, "Thay trang phục ngẫu nhiên", false),
+            Item::Sep,
+            Item::Cmd(cmd::ROAM, "Đi lại tự do khắp màn hình", self.cfg.roam),
+            Item::Cmd(cmd::CHASE, "Đuổi theo chuột", self.cfg.chase),
+            Item::Cmd(cmd::STEAL, "Nghịch con trỏ chuột", self.cfg.steal),
+            Item::Cmd(cmd::MISCHIEF_TOGGLE, "Nghịch app", self.cfg.mischief),
+            Item::Cmd(cmd::NIGHT_TOGGLE, "Làm tối màn hình khi ngủ", self.cfg.night),
+            Item::Sub("Tính cách", personalities),
+            Item::Sub("Âm thanh", sound),
+            Item::Sep,
+            Item::Cmd(cmd::SIZE0, "Cỡ nhỏ", s == 0),
+            Item::Cmd(cmd::SIZE0 + 1, "Cỡ vừa", s == 1),
+            Item::Cmd(cmd::SIZE0 + 2, "Cỡ lớn", s == 2),
+            Item::Cmd(cmd::VIEW_3D, "Hiển thị 3D (lăn chuột trên pet để xoay)", self.cfg.three_d),
+            Item::Sep,
+            Item::Sub("Thú cưng", Species::ALL.iter().enumerate().map(|(i, sp)| Item::Cmd(cmd::SPECIES0 + i as u32, sp.name(), !custom && self.cfg.species == *sp)).collect()),
+            Item::Sub("Thêm bạn cho pet", {
+                let mut v = vec![Item::Cmd(cmd::FRIEND_NONE, "Không có", self.cfg.friend.is_none())];
+                v.extend(Species::ALL.iter().enumerate().map(|(i, sp)| Item::Cmd(cmd::FRIEND0 + i as u32, sp.name(), self.cfg.friend == Some(*sp))));
+                v
+            }),
+            Item::Cmd(cmd::DEFAULT_PERSON, "Người", person),
+            Item::Cmd(cmd::IMPORT, if busy { "Đang dựng nhân vật..." } else { "Tạo nhân vật bằng AI / từ ảnh..." }, photo),
+        ];
+        if photo {
+            v.extend([
+                Item::Sep,
+                Item::Cmd(cmd::STYLE_PIXEL, "Kiểu pixel", self.cfg.style == Style::Pixel),
+                Item::Cmd(cmd::STYLE_DETAIL, "Kiểu chi tiết", self.cfg.style == Style::Detail),
+                Item::Cmd(cmd::KIND_ANIMAL, "Ảnh là thú cưng", !self.cfg.human),
+                Item::Cmd(cmd::KIND_HUMAN, "Ảnh là người", self.cfg.human),
+            ]);
+        }
+        v.extend([
+            Item::Sep,
+            Item::Sub("Cập nhật", self.update_items()),
+            Item::Cmd(cmd::AUTOSTART, "Khởi động cùng Windows", self.cfg.autostart),
+            Item::Cmd(cmd::ABOUT, "Giới thiệu · Buy me a coffee...", false),
+            Item::Cmd(cmd::EXIT, "Thoát", false),
+        ]);
+        v
+    }
+
+    fn settings_menu(&mut self) {
+        let items = self.settings_items();
+        let id = win::popup_menu(self.win.hwnd, &items);
+        self.setting(id);
+    }
+
+    fn tray_menu(&mut self) {
+        if let Some(b) = &mut self.bubble {
+            b.close();
+        }
+        let human = self.pet.human;
+        let a = self.pet.activity;
+        let mut items = vec![
+            Item::Info(format!("{} ({})", self.cfg.name, if self.pet.human { if self.cfg.female { "nữ" } else { "nam" } } else { "thú cưng" })),
+            Item::Info(self.status_text()),
+            Item::Info(format!("Tính cách: {} · Trạng thái: {}", self.pet.brain.personality.name(), state_name(self.pet.state()))),
+            Item::Sep,
+            Item::Cmd(cmd::FEED, "Cho ăn", a == Activity::Feed),
+            Item::Cmd(cmd::BATH, "Tắm", a == Activity::Bath),
+            Item::Cmd(cmd::SLEEP, "Đi ngủ", a == Activity::Sleep),
+        ];
+        if human {
+            items.extend([
+                Item::Cmd(cmd::TALK, "Trò chuyện", false),
+                Item::Cmd(cmd::BEAUTY, if self.cfg.female { "Làm đẹp" } else { "Chỉnh trang" }, a == Activity::Beauty),
+                Item::Cmd(cmd::WORK, "Đi làm", a == Activity::Work),
+                Item::Cmd(cmd::EX_RANDOM, "Tập thể dục", a == Activity::Exercise),
+                Item::Cmd(cmd::GAMING, "Chơi game", a == Activity::Gaming),
+            ]);
+        } else {
+            items.push(Item::Cmd(cmd::TOY, "Chơi cuộn len", a == Activity::Toy));
+        }
+        items.extend([
+            Item::Cmd(cmd::THROW_BALL, "Ném bóng", false),
+            Item::Sep,
+            Item::Sub("Cài đặt", self.settings_items()),
+            Item::Cmd(cmd::ABOUT, "Giới thiệu · Buy me a coffee...", false),
+        ]);
+        let id = win::popup_menu(self.win.hwnd, &items);
+        if id != 0 {
+            self.act(id);
+        }
+    }
+
+    fn setting(&mut self, id: u32) {
+        match id {
+            cmd::SUMMON => self.summon_to_cursor(),
+            cmd::CHASE => {
+                self.cfg.chase = !self.cfg.chase;
+                self.pet.chase_enabled = self.cfg.chase;
+                self.save();
+            }
+            cmd::STEAL => {
+                self.cfg.steal = !self.cfg.steal;
+                self.pet.steal_enabled = self.cfg.steal;
+                self.save();
+            }
+            cmd::MISCHIEF_TOGGLE => {
+                self.cfg.mischief = !self.cfg.mischief;
+                self.pet.mischief_enabled = self.cfg.mischief;
+                if !self.cfg.mischief {
+                    self.mis.clear();
+                }
+                self.save();
+            }
+            cmd::NIGHT_TOGGLE => {
+                self.cfg.night = !self.cfg.night;
+                self.save();
+            }
+            cmd::PROFILE => self.edit_profile(),
+            cmd::SHOP => self.open_shop(),
+            cmd::ROAM => {
+                self.cfg.roam = !self.cfg.roam;
+                self.save();
+            }
+            cmd::ABOUT => about::run(),
+            cmd::DRESS => self.change_outfit(),
+            cmd::VIEW_3D => {
+                self.cfg.three_d = !self.cfg.three_d;
+                self.reload_character();
+                self.save();
+            }
+            cmd::AUTO_OUTFIT => {
+                self.cfg.auto_outfit = !self.cfg.auto_outfit;
+                self.pet.auto_outfit = self.cfg.auto_outfit;
+                self.save();
+            }
+            cmd::AUTOSTART => {
+                self.cfg.autostart = !self.cfg.autostart;
+                win::set_autostart(self.cfg.autostart);
+                self.save();
+            }
+            c @ cmd::TALK0..=cmd::TALK_LAST => {
+                self.cfg.talk = c - cmd::TALK0;
+                self.save();
+            }
+            c @ cmd::AUTO0..=cmd::AUTO_LAST => {
+                self.cfg.autonomy = c - cmd::AUTO0;
+                self.pet.autonomy = self.cfg.autonomy;
+                self.save();
+            }
+            c @ cmd::SAD0..=cmd::SAD_LAST => {
+                self.cfg.sadness = c - cmd::SAD0;
+                self.pet.sadness = self.cfg.sadness;
+                self.save();
+            }
+            cmd::SLEEP_OFF => {
+                self.cfg.sleep_hour = None;
+                self.save();
+            }
+            c @ cmd::SLEEP0..=cmd::SLEEP_LAST => {
+                self.cfg.sleep_hour = Some([21, 22, 23, 0][(c - cmd::SLEEP0) as usize]);
+                self.save();
+            }
+            c @ cmd::WAKE0..=cmd::WAKE_LAST => {
+                self.cfg.wake_hour = [6, 7, 8, 9][(c - cmd::WAKE0) as usize];
+                self.save();
+            }
+            c @ cmd::PERS0..=cmd::PERS_LAST => {
+                let i = (c - cmd::PERS0) as usize;
+                self.pet.brain.personality = Personality::from_index(i);
+                self.cfg.personality = Some(i);
+                self.talker.persona = persona(&self.cfg);
+                self.save();
+            }
+            cmd::SOUND_TOGGLE => {
+                self.cfg.sound = !self.cfg.sound;
+                self.sound.enabled = self.cfg.sound;
+                self.sound.play(if self.pet.human { Sfx::Hum } else { Sfx::Meow });
+                self.save();
+            }
+            c @ cmd::VOL0..=cmd::VOL_LAST => {
+                self.cfg.volume = (c - cmd::VOL0 + 1) * 25;
+                self.sound.set_volume(self.cfg.volume as f32 / 100.0);
+                self.sound.play(if self.pet.human { Sfx::Hum } else { Sfx::Meow });
+                self.save();
+            }
+            c @ cmd::SIZE0..=32 => {
+                self.cfg.size = (c - cmd::SIZE0) as usize;
+                self.save();
+                self.reload_character();
+            }
+            c @ (cmd::STYLE_PIXEL | cmd::STYLE_DETAIL) => {
+                self.cfg.style = if c == cmd::STYLE_PIXEL { Style::Pixel } else { Style::Detail };
+                self.save();
+                if self.cfg.character.is_some() && !is_builtin_person(&self.cfg) {
+                    self.reload_character();
+                }
+            }
+            c @ (cmd::KIND_ANIMAL | cmd::KIND_HUMAN) => {
+                self.cfg.human = c == cmd::KIND_HUMAN;
+                self.save();
+                self.reload_character();
+            }
+            cmd::IMPORT if self.importing.is_none() => self.start_import(),
+            cmd::FRIEND_NONE => {
+                self.cfg.friend = None;
+                self.friend = None;
+                self.prop_views.retain(|slot, _| *slot < FRIEND_SLOT);
+                self.save();
+            }
+            c @ cmd::FRIEND0..=cmd::FRIEND_LAST => {
+                self.cfg.friend = Some(Species::ALL[(c - cmd::FRIEND0) as usize]);
+                self.make_friend();
+                self.save();
+            }
+            c @ cmd::SPECIES0..=cmd::SPECIES_LAST => {
+                self.cfg.character = None;
+                self.cfg.human = false;
+                self.cfg.species = Species::ALL[(c - cmd::SPECIES0) as usize];
+                self.save();
+                self.reload_character();
+            }
+            cmd::DEFAULT_PERSON => {
+                self.cfg.character = Some(PathBuf::from(BUILTIN_PERSON));
+                self.cfg.human = true;
+                self.save();
+                self.reload_character();
+            }
+            cmd::UPDATE_CHECK => {
+                self.update_manual = true;
+                self.updater.check(self.win.hwnd as usize);
+                self.tray.notify("MPets", "Đang kiểm tra phiên bản mới...");
+            }
+            cmd::UPDATE_AUTO => {
+                self.cfg.update_check = !self.cfg.update_check;
+                self.save();
+            }
+            cmd::UPDATE_INSTALL => {
+                self.updater.install(self.win.hwnd as usize);
+                self.tray.notify("MPets", "Đang tải bản mới, app sẽ tự khởi động lại khi xong.");
+            }
+            cmd::EXIT => self.quit = true,
+            _ => {}
+        }
+    }
+
+    fn start_import(&mut self) {
+        let Some(req) = import::run(self.cfg.human) else { return };
+        let (tx, rx) = mpsc::channel();
+        let hwnd = self.win.hwnd as usize;
+        std::thread::spawn(move || {
+            let dir = config::characters_dir();
+            let r = if req.three_d { builder::import_sheet(&req.path, &dir) } else { builder::import(&req.path, &dir) };
+            let _ = tx.send((r, req.three_d, req.human));
+            win::post_wake(hwnd);
+        });
+        self.importing = Some(rx);
+        self.tray.set_tip("MPets - đang dựng nhân vật...");
+    }
+
+    fn update_items(&self) -> Vec<Item<'static>> {
+        let mut v = Vec::new();
+        match &self.updater.found {
+            Some(r) => {
+                v.push(Item::Info(format!("Có bản mới: {} (đang dùng v{})", r.version, env!("CARGO_PKG_VERSION"))));
+                let label = if self.updater.installing { "Đang tải bản mới..." } else { "Cập nhật ngay" };
+                v.push(Item::Cmd(cmd::UPDATE_INSTALL, label, false));
+            }
+            None => v.push(Item::Info(format!("Phiên bản hiện tại: v{}", env!("CARGO_PKG_VERSION")))),
+        }
+        let checking = self.updater.busy() && !self.updater.installing;
+        v.push(Item::Cmd(cmd::UPDATE_CHECK, if checking { "Đang kiểm tra..." } else { "Kiểm tra cập nhật" }, false));
+        v.push(Item::Cmd(cmd::UPDATE_AUTO, "Tự kiểm tra mỗi ngày", self.cfg.update_check));
+        v
+    }
+
+    /// Daily background check for a new version (the first one shortly after start).
+    fn update_tick(&mut self, dt: f32) {
+        self.update_t -= dt;
+        if self.update_t > 0.0 {
+            return;
+        }
+        self.update_t = 24.0 * 3600.0;
+        if self.cfg.update_check && self.updater.found.is_none() {
+            self.update_manual = false;
+            self.updater.check(self.win.hwnd as usize);
+        }
+    }
+
+    /// Handles the updater's answer: tells the user about a new version, or restarts into it.
+    fn check_update(&mut self) {
+        let installing = self.updater.installing;
+        let Some(msg) = self.updater.poll() else { return };
+        let manual = std::mem::take(&mut self.update_manual);
+        match msg {
+            update::Msg::Found(r) => {
+                let text = format!("Phiên bản {} đã sẵn sàng. Chuột phải pet → Cài đặt → Cập nhật để cài.", r.version);
+                self.tray.notify("MPets có bản mới", &text);
+                if self.pet.human {
+                    self.pet_says(format!("Có phiên bản mới {} rồi nè! Vào Cài đặt → Cập nhật nha.", r.version));
+                }
+            }
+            update::Msg::Latest if manual => {
+                self.tray.notify("MPets", &format!("Bạn đang dùng bản mới nhất (v{}).", env!("CARGO_PKG_VERSION")));
+            }
+            update::Msg::Latest => {}
+            update::Msg::Installed => {
+                update::restart();
+                self.quit = true;
+            }
+            update::Msg::Failed(e) if installing => {
+                let page = self.updater.found.as_ref().map(|r| r.page.clone()).unwrap_or_default();
+                win::message(self.win.hwnd, &format!("Cập nhật không thành công: {e}\n\nBạn có thể tải bản mới tại:\n{page}"));
+            }
+            update::Msg::Failed(e) if manual => self.tray.notify("MPets", &e),
+            update::Msg::Failed(_) => {}
+        }
+    }
+
+    fn check_import(&mut self) {
+        let Some(rx) = &self.importing else { return };
+        let Ok((result, three_d, human)) = rx.try_recv() else { return };
+        self.importing = None;
+        self.tray.set_tip("MPets");
+        match result {
+            Ok(path) => {
+                // Remove the previous cut-out(s) made by the app.
+                if let Some(old) = self.cfg.character.take() {
+                    if old.starts_with(config::characters_dir()) {
+                        let n = if self.cfg.photo_3d { builder::SHEET_VIEWS } else { 1 };
+                        for i in 0..n {
+                            let _ = std::fs::remove_file(if self.cfg.photo_3d { builder::view_path(&old, i) } else { old.clone() });
+                        }
+                    }
+                }
+                self.cfg.human = human;
+                self.cfg.photo_3d = three_d;
+                self.cfg.character = Some(path);
+                self.save();
+                self.reload_character();
+                self.summon_to_cursor();
+            }
+            Err(e) => win::message(self.win.hwnd, &e),
+        }
+    }
+}
+
+fn main() {
+    unsafe {
+        windows_sys::Win32::UI::HiDpi::SetProcessDpiAwarenessContext(
+            windows_sys::Win32::UI::HiDpi::DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+        );
+    }
+    // Right after an update the old version may still be closing.
+    let updated = std::env::args().any(|a| a == update::UPDATED_FLAG);
+    if !win::single_instance(if updated { 15 } else { 0 }) {
+        return;
+    }
+    update::cleanup();
+    App::new().run();
+}

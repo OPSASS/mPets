@@ -1,0 +1,365 @@
+use crate::rng::Rng;
+
+/// Clothes and hair of the built-in pixel person. Photo characters keep their own look.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Look {
+    pub female: bool,
+    /// Index into `HAIRS`.
+    pub hair: u8,
+    pub hair_color: u8,
+    pub outfit: u8,
+    pub hat: u8,
+    pub glasses: bool,
+    pub accessory: u8,
+}
+
+pub const HAIRS: [&str; 3] = ["Tóc ngắn", "Tóc dài", "Tóc buộc"];
+pub const HAIR_COLORS: [(&str, u8); 5] = [("Nâu", b'h'), ("Đen", b'j'), ("Vàng", b'y'), ("Hồng", b'M'), ("Đỏ", b'e')];
+pub const OUTFITS: [&str; 9] = ["Thường ngày", "Thể thao", "Áo khoác", "Công sở", "Váy hồng", "Đầm tím", "Áo len", "Áo dài", "Hoodie"];
+pub const HATS: [&str; 8] = ["Không đội", "Mũ lưỡi trai", "Mũ len", "Nơ", "Kẹp tóc", "Vương miện", "Mũ tiệc", "Vòng hoa"];
+pub const ACCESSORIES: [&str; 6] = ["Không", "Vòng cổ", "Túi xách", "Hoa tai", "Khăn quàng", "Kính râm"];
+
+/// What a built-in animal wears (bought in the shop). 0 = nothing in that slot.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct Wear {
+    /// 1 collar with bell, 2 bow tie, 3 bandana.
+    pub neck: u8,
+    /// 1 bow, 2 party hat, 3 crown, 4 beanie.
+    pub head: u8,
+    /// 1 sunglasses.
+    pub face: u8,
+}
+
+impl Wear {
+    pub fn parse(s: &str) -> Self {
+        let v: Vec<u8> = s.split(',').map(|x| x.trim().parse().unwrap_or(0)).collect();
+        let g = |i: usize| v.get(i).copied().unwrap_or(0);
+        Wear { neck: g(0).min(3), head: g(1).min(4), face: g(2).min(1) }
+    }
+
+    pub fn to_text(&self) -> String {
+        format!("{},{},{}", self.neck, self.head, self.face)
+    }
+
+    pub fn is_empty(&self) -> bool {
+        *self == Wear::default()
+    }
+}
+
+impl Default for Look {
+    fn default() -> Self {
+        Look::for_gender(false)
+    }
+}
+
+impl Look {
+    /// Default style for a gender.
+    pub fn for_gender(female: bool) -> Self {
+        if female {
+            Look { female, hair: 1, hair_color: 0, outfit: 4, hat: 3, glasses: false, accessory: 0 }
+        } else {
+            Look { female, hair: 0, hair_color: 0, outfit: 0, hat: 0, glasses: false, accessory: 0 }
+        }
+    }
+
+    pub fn parse(s: &str) -> Self {
+        let v: Vec<u8> = s.split(',').map(|x| x.trim().parse().unwrap_or(0)).collect();
+        let g = |i: usize| v.get(i).copied().unwrap_or(0);
+        Look {
+            female: g(0) == 1,
+            hair: g(1) % HAIRS.len() as u8,
+            hair_color: g(2) % HAIR_COLORS.len() as u8,
+            outfit: g(3) % OUTFITS.len() as u8,
+            hat: g(4) % HATS.len() as u8,
+            glasses: g(5) == 1,
+            accessory: g(6) % ACCESSORIES.len() as u8,
+        }
+    }
+
+    pub fn to_text(&self) -> String {
+        format!(
+            "{},{},{},{},{},{},{}",
+            self.female as u8, self.hair, self.hair_color, self.outfit, self.hat, self.glasses as u8, self.accessory
+        )
+    }
+
+    /// A new outfit (and sometimes hair or hat) for changing clothes by itself.
+    pub fn shuffled(&self, rng: &mut Rng) -> Self {
+        let mut l = *self;
+        let pool: &[u8] = if self.female { &[0, 1, 2, 4, 5, 6] } else { &[0, 1, 2, 3, 6] };
+        let mut pick = |n: usize| (rng.next_u64() % n as u64) as usize;
+        let mut o = pool[pick(pool.len())];
+        if o == self.outfit {
+            o = pool[(pool.iter().position(|&x| x == o).unwrap_or(0) + 1) % pool.len()];
+        }
+        l.outfit = o;
+        if pick(3) == 0 {
+            l.hat = if self.female { [0, 3, 4, 2][pick(4)] } else { [0, 1, 2][pick(3)] };
+        }
+        if self.female && pick(3) == 0 {
+            l.hair = [1, 2][pick(2)];
+        }
+        l
+    }
+
+    /// Pixel rows (14 x 28) of the standing person; `blush` adds rosy cheeks (shy face).
+    pub fn rows(&self, blush: bool) -> Vec<Vec<u8>> {
+        self.rows_with(blush, false)
+    }
+
+    /// Like `rows`, with the eyes shut (blinking, sleeping): short dark lid lines.
+    pub fn rows_with(&self, blush: bool, closed: bool) -> Vec<Vec<u8>> {
+        let mut g = self.open_rows(blush);
+        if closed && !self.glasses && self.accessory != 5 {
+            g[5][4] = b'F';
+            g[5][9] = b'F';
+            for c in [4, 5, 8, 9] {
+                g[6][c] = b'K';
+            }
+        }
+        g
+    }
+
+    fn open_rows(&self, blush: bool) -> Vec<Vec<u8>> {
+        let mut g: Vec<Vec<u8>> = BASE.iter().map(|r| r.as_bytes().to_vec()).collect();
+        let put = |g: &mut Vec<Vec<u8>>, row: usize, col: usize, s: &str| {
+            for (i, b) in s.bytes().enumerate() {
+                if col + i < 14 && b != b' ' {
+                    g[row][col + i] = b;
+                }
+            }
+        };
+        match self.hair {
+            1 => {
+                // Long hair framing the face, down to the shoulders.
+                for (r, s) in [
+                    (3, "..KhFFFFFFhK.."),
+                    (4, "..KhFFFFFFhK.."),
+                    (5, "..KhKFFFFKhK.."),
+                    (6, "..KhFFFFFFhK.."),
+                    (7, "..KhFFPPFFhK.."),
+                    (8, "..KhKFFFFKhK.."),
+                    (9, "..KhhKFFKhhK.."),
+                ] {
+                    put(&mut g, r, 0, s);
+                }
+            }
+            2 => {
+                for r in 2..7 {
+                    g[r][12] = b'h';
+                }
+            }
+            _ => {}
+        }
+        let skin = |g: &mut Vec<Vec<u8>>, cols: &[usize], rows: std::ops::Range<usize>| {
+            for r in rows {
+                for &c in cols {
+                    g[r][c] = b'F';
+                }
+            }
+        };
+        let (top, bottom) = match self.outfit {
+            1 => (b'L', b'L'),
+            2 => (b'G', b'S'),
+            3 => (b'H', b'S'),
+            4 => (b'M', b'M'),
+            5 => (b'v', b'v'),
+            6 => (b'y', b'b'),
+            7 => (b'u', b'H'),
+            8 => (b't', b'S'),
+            _ => (b'R', b'U'),
+        };
+        for row in g.iter_mut().take(17).skip(10) {
+            for c in row.iter_mut() {
+                if *c == b'R' {
+                    *c = top;
+                }
+            }
+        }
+        for row in g.iter_mut().take(26).skip(17) {
+            for c in row.iter_mut() {
+                if *c == b'U' {
+                    *c = bottom;
+                }
+            }
+        }
+        match self.outfit {
+            1 => {
+                // Sports: stripe, shorts, sneakers.
+                put(&mut g, 13, 4, "HHHHHH");
+                skin(&mut g, &[4, 5, 8, 9], 21..26);
+                put(&mut g, 26, 2, "KHHK  KHHK");
+            }
+            2 => {
+                for r in 11..17 {
+                    put(&mut g, r, 6, "WW");
+                }
+            }
+            3 => {
+                for r in 11..15 {
+                    put(&mut g, r, 6, "rr");
+                }
+            }
+            4 => {
+                put(&mut g, 17, 0, ".KKMMMMMMMMKK.");
+                put(&mut g, 18, 0, "..KMMMMMMMMK..");
+                put(&mut g, 19, 0, ".KMMMMMMMMMMK.");
+                put(&mut g, 20, 0, ".KMMHMMMMHMMK.");
+                put(&mut g, 21, 0, ".KKKKKKKKKKKK.");
+                skin(&mut g, &[4, 5, 8, 9], 22..26);
+                put(&mut g, 26, 2, "KRRK  KRRK");
+            }
+            5 => {
+                put(&mut g, 17, 0, ".KKvvvvvvvvKK.");
+                for r in 18..24 {
+                    put(&mut g, r, 0, if r % 2 == 0 { "..KvvvvvvvvK.." } else { "..KvvvMvvvvK.." });
+                }
+                put(&mut g, 24, 0, "..KKKKKKKKKK..");
+                skin(&mut g, &[4, 5, 8, 9], 25..26);
+            }
+            6 => {
+                put(&mut g, 12, 4, "wwwwww");
+                put(&mut g, 14, 4, "wwwwww");
+            }
+            7 => {
+                // Áo dài: the long front panel falls over the white trousers.
+                for r in 17..24 {
+                    put(&mut g, r, 5, "uuuu");
+                }
+                put(&mut g, 10, 6, "YY");
+            }
+            8 => {
+                put(&mut g, 10, 2, "tt");
+                put(&mut g, 10, 10, "tt");
+                put(&mut g, 14, 5, "KKKK");
+            }
+            _ => {}
+        }
+        match self.hat {
+            1 => {
+                put(&mut g, 0, 0, "....KKKKKK....");
+                put(&mut g, 1, 0, "...KRRRRRRK...");
+                put(&mut g, 2, 0, "..KRRRRRRRRKK.");
+            }
+            2 => {
+                put(&mut g, 0, 0, "......KK......");
+                put(&mut g, 1, 0, "...KUUUUUUK...");
+                put(&mut g, 2, 0, "..KUUUUUUUUK..");
+                put(&mut g, 3, 2, "KHHHHHHHHK");
+            }
+            3 => {
+                put(&mut g, 0, 9, "MKM");
+                put(&mut g, 1, 9, "MKM");
+            }
+            4 => put(&mut g, 2, 9, "YY"),
+            _ => {}
+        }
+        match self.hat {
+            5 => {
+                // Crown on top of the hair.
+                put(&mut g, 0, 0, "....Y.YY.Y....");
+                put(&mut g, 1, 0, "....YYRYYY....");
+            }
+            6 => {
+                // Party hat, tilted on one side.
+                put(&mut g, 0, 0, ".......KH.....");
+                put(&mut g, 1, 0, "......KMYK....");
+                put(&mut g, 2, 0, ".....KYMMYK...");
+            }
+            7 => put(&mut g, 2, 3, "PLYMPLYM"),
+            _ => {}
+        }
+        if self.glasses {
+            put(&mut g, 5, 3, "KggKKggK");
+        }
+        match self.accessory {
+            1 => put(&mut g, 11, 5, "YyyY"),
+            2 => {
+                put(&mut g, 15, 12, "bb");
+                put(&mut g, 16, 12, "bb");
+            }
+            3 => {
+                g[7][2] = b'Y';
+                g[7][11] = b'Y';
+            }
+            4 => {
+                put(&mut g, 10, 3, "BBUBBUBB");
+                put(&mut g, 11, 8, "BU");
+                put(&mut g, 12, 8, "UB");
+            }
+            5 => put(&mut g, 5, 3, "KSSKKSSK"),
+            _ => {}
+        }
+        if blush {
+            let (l, r) = if self.hair == 1 { (4, 9) } else { (3, 10) };
+            g[6][l] = b'P';
+            g[6][r] = b'P';
+        }
+        let hc = HAIR_COLORS[self.hair_color as usize % HAIR_COLORS.len()].1;
+        for row in g.iter_mut().take(10) {
+            for c in row.iter_mut() {
+                if *c == b'h' {
+                    *c = hc;
+                }
+            }
+        }
+        g
+    }
+}
+
+const BASE: [&str; 28] = [
+    "....KKKKKK....",
+    "...KhhhhhhK...",
+    "..KhhhhhhhhK..",
+    "..KhFFFFFFhK..",
+    "..KFFFFFFFFK..",
+    "..KFKFFFFKFK..",
+    "..KFFFFFFFFK..",
+    "..KFFFPPFFFK..",
+    "...KFFFFFFK...",
+    "....KKFFKK....",
+    "..KKRRRRRRKK..",
+    ".KRRRRRRRRRRK.",
+    "KRRKRRRRRRKRRK",
+    "KRRKRRRRRRKRRK",
+    "KRRKRRRRRRKRRK",
+    "KFFKRRRRRRKFFK",
+    "KFFKRRRRRRKFFK",
+    ".KKKUUUUUUKKK.",
+    "...KUUUUUUK...",
+    "...KUUKKUUK...",
+    "...KUUKKUUK...",
+    "...KUUKKUUK...",
+    "...KUUKKUUK...",
+    "...KUUKKUUK...",
+    "...KUUKKUUK...",
+    "...KUUKKUUK...",
+    "..KKKK..KKKK..",
+    "..KKKK..KKKK..",
+];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_look_keeps_the_body_shape() {
+        for female in [false, true] {
+            for hair in 0..HAIRS.len() as u8 {
+                for outfit in 0..OUTFITS.len() as u8 {
+                    for hat in 0..HATS.len() as u8 {
+                        let l = Look { female, hair, hair_color: 1, outfit, hat, glasses: true, accessory: 2 };
+                        let g = l.rows(true);
+                        assert_eq!(g.len(), 28);
+                        assert!(g.iter().all(|r| r.len() == 14));
+                        // The head must stay narrower than the shoulders so the arms are found.
+                        for r in g.iter().take(10).skip(2) {
+                            assert!(r.iter().filter(|&&c| c != b'.').count() <= 11, "{l:?}");
+                        }
+                        assert_eq!(Look::parse(&l.to_text()), l);
+                    }
+                }
+            }
+        }
+    }
+}

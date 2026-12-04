@@ -1,0 +1,47 @@
+Sound effects from BigSoundBank.com by Joseph Sardin, licensed CC0 1.0 (public domain).
+Converted to mono 16-bit 22050 Hz for MPets. Every voice is cut from ONE recording, so a pet
+always sounds like the same animal or person; numbered files are separate sounds from that
+recording and *_loop files are seamless loops of it.
+
+dog_bark_1..6.wav        #0612 Small dog barking
+dog_growl_1..4.wav       #1061 Small dogs bark growl 2
+dog_whine_1..2.wav       #1546 Dogs barking and crying 3
+dog_whine_loop.wav       #1546 Dogs barking and crying 3
+cat_meow_1..6.wav        #0903 Meow
+cat_purr_1..3.wav        #0981 Cat purring 2
+cat_purr_loop.wav        #0981 Cat purring 2
+cat_hiss.wav             #1888 Growling cat 4
+man_hum_1..4.wav         #1162 Man whistling a melody
+man_hum_loop.wav         #1162 Man whistling a melody
+man_laugh.wav            #0490 Laughter
+woman_laugh.wav          #0489 Strident laughter
+woman_laugh_loop.wav     #0489 Strident laughter
+man_sneeze.wav           #0609 A man sneezing
+woman_sneeze.wav         #3439 Woman sneezing
+man_cough_1..2.wav       #0488 Man cough
+woman_cough_1..3.wav     #0654 Woman cough
+man_snore_1..3.wav       #0170 Man snoring
+man_snore_loop.wav       #0170 Man snoring
+woman_snore_1..3.wav     #0653 Snoring of a woman
+woman_snore_loop.wav     #0653 Snoring of a woman
+yawn_1.wav               #1406 Yawn 1
+yawn_2.wav               #1407 Yawn 2
+sigh_1.wav               #1405 Sigh by the mouth
+sigh_2.wav               #1404 Sigh by the nose
+munch_1..2.wav           #1597 Raw carrot crunched 4
+munch_loop.wav           #1597 Raw carrot crunched 4
+chirp_1..2.wav           #0672 Chick that chirp
+chirp_loop.wav           #0672 Chick that chirp
+rustle_1..4.wav          #0785 Paper
+rustle_loop.wav          #0785 Paper
+step_1..6.wav            #1515 Steps on a wooden floor 1
+drop_1..4.wav            #1022 Fall of stone
+play_1..4.wav            #1045 Ball rebounds
+splash.wav               #1529 Splash, small 1
+splash2..4.wav           #1530-1532 Splash, small 2-4
+coin.wav, coin2..3.wav   #0339-0341 Coin in cup 1-3
+coin4.wav                #0193 Coins 1
+kiss1..3.wav             #2196, #2198, #2201 Kiss 1-3
+kiss4.wav                #2197 Kisses 2
+happy.wav                #0292 Small bell
+startle.wav              #3534 Surprise exclamation

@@ -1,0 +1,379 @@
+MPets No-Resale License
+Version 1.0
+
+Copyright (c) 2026 MinhPN. All rights reserved except as
+expressly granted below.
+
+This is a source-available license. It is NOT an open source license
+approved by the Open Source Initiative, and it is NOT the MIT License, the
+Apache License, the GNU General Public License or any other standard license.
+The fact that the source code is publicly visible does not grant any right
+beyond those expressly stated in this License.
+
+By downloading, installing, using, copying, modifying or distributing the
+Software, You agree to the terms of this License. If You do not agree, do not
+use the Software.
+
+
+1. DEFINITIONS
+
+1.1 "Licensor" means MinhPN, the owner of the copyright in the
+    Software.
+
+1.2 "Software" means the MPets software and every part of it made available
+    by the Licensor, including:
+    (a) the source code, assets and other files in the Official Repository;
+    (b) every Release;
+    (c) every executable or packaged form of the Software, including EXE,
+        MSI, APK and ZIP files, whether built by the Licensor or by anyone
+        else from the source code;
+    (d) the Documentation; and
+    (e) any Modified Version, to the extent it contains or is derived from
+        any of the above.
+    The Software does not include Third-Party Components.
+
+1.3 "Official Repository" means https://github.com/OPSASS/mPets and any
+    repository that the Licensor later designates as official.
+
+1.4 "Release" means any version of the Software published by the Licensor,
+    including through GitHub Releases, together with its attached files.
+
+1.5 "Documentation" means the README, user guides, help text, release notes
+    and similar materials provided by the Licensor with the Software.
+
+1.6 "Modified Version" means any work that changes, adapts, translates,
+    extends, or is otherwise based on the Software or any part of it,
+    including a fork with changes, and any binary built from changed source
+    code.
+
+1.7 "Third-Party Components" means libraries, assets and other materials
+    owned by third parties and included in or used by the Software, as listed
+    in THIRD-PARTY-NOTICES.md. Each of them is governed by its own license.
+
+1.8 "You" means the individual or legal entity exercising rights under this
+    License. For a legal entity, "You" includes its employees and
+    contractors acting on its behalf.
+
+1.9 "Personal Use" means use by an individual for his or her own private,
+    non-commercial purposes.
+
+1.10 "Internal Business Use" means use of the Software by a company,
+    organization, government body, school or other legal entity (whether
+    for-profit or not), and by its employees and contractors, on devices
+    used for that entity's own internal operations. Internal Business Use
+    remains permitted even when the entity itself carries on a commercial
+    business, provided that the Software itself is not provided, sold,
+    rented or made available to third parties as described in Section 5.
+
+1.11 "Commercial Exploitation" has the meaning given in Section 5.2.
+
+1.12 "Distribute" means to make a copy of the Software (in source or binary
+    form, modified or not) available to any person other than You,
+    including by upload, mirror, file sharing, pre-installation or bundling.
+    Sharing a copy only among Your own employees or contractors for Internal
+    Business Use is not Distribution.
+
+
+2. GRANT OF RIGHTS
+
+2.1 Subject to Your continued compliance with this License, the Licensor
+    grants You a worldwide, non-exclusive, non-transferable,
+    non-sublicensable, royalty-free license to:
+    (a) download, install and use the Software as set out in Section 3;
+    (b) view, study and modify the source code as set out in Sections 3
+        and 7; and
+    (c) Distribute the Software free of charge as set out in Sections 6
+        and 7.
+
+2.2 The license in Section 2.1 is free of charge. No payment to the Licensor
+    is required for any use permitted by this License.
+
+2.3 All rights not expressly granted in this License are reserved by the
+    Licensor. No right is granted by implication, estoppel or otherwise.
+
+
+3. PERMITTED USES
+
+You may, free of charge:
+
+3.1 Download the Software from the Official Repository, including from
+    GitHub Releases.
+
+3.2 Install and use the Software on any number of devices that You own or
+    control, for Personal Use.
+
+3.3 Install and use the Software on any number of devices for Internal
+    Business Use, including deployment by Your IT staff or IT contractors
+    through software management tools.
+
+3.4 Read and study the source code for learning, teaching, research,
+    security review or evaluation.
+
+3.5 Modify the source code and build Modified Versions for Your own Personal
+    Use or Internal Business Use, without any obligation to publish Your
+    changes.
+
+3.6 Distribute unmodified copies of the Software free of charge under
+    Section 6.
+
+3.7 Distribute Modified Versions free of charge under Section 7.
+
+3.8 Fork the Official Repository on GitHub, as permitted by the GitHub Terms
+    of Service, subject to all other terms of this License.
+
+
+4. RESTRICTIONS
+
+Except with a separate written license from the Licensor (Section 12), You
+must not:
+
+4.1 Engage in any Commercial Exploitation of the Software or of any Modified
+    Version.
+
+4.2 Remove, alter or obscure any copyright notice, this License, the
+    THIRD-PARTY-NOTICES.md file, author attribution or any "About" or credits
+    information in the Software or Documentation.
+
+4.3 Claim that You are the author or owner of the Software, or present the
+    Software or a Modified Version as Your own original work.
+
+4.4 Distribute the Software or a Modified Version under any license other
+    than this License, or impose any additional restriction or fee on a
+    recipient.
+
+4.5 Distribute the Software together with malware, adware, tracking code or
+    any other software that is installed without the recipient's informed
+    consent.
+
+4.6 Use the names "MPets", the Licensor's name or the Licensor's logos in a
+    way that suggests that a Modified Version or any distribution by You is
+    official, endorsed or supported by the Licensor.
+
+4.7 Sublicense, sell, rent, lease, lend for a fee or otherwise transfer the
+    rights granted to You under this License.
+
+
+5. COMMERCIAL USE AND RESALE
+
+5.1 Internal Business Use is permitted. Nothing in this License prohibits a
+    business from installing and using the Software for its own internal
+    operations, including on computers used to carry on its commercial
+    business.
+
+5.2 "Commercial Exploitation" means any of the following, whether done
+    directly or indirectly, and whether the Software is modified or not:
+    (a) selling, reselling, licensing or sublicensing the Software for any
+        fee or other consideration;
+    (b) charging any fee to download, install, activate, unlock, access or
+        update the Software, or to obtain a copy of it;
+    (c) making any download of the Software conditional on payment, a paid
+        subscription or membership, a mandatory advertisement view, a
+        monetized link shortener, or any other mechanism that produces
+        revenue for You because of the download;
+    (d) including the Software in a product, bundle, device, hardware,
+        software package, app store listing or service that is sold or
+        offered for a fee, where the Software is part of what the customer
+        receives;
+    (e) offering the Software, or access to it, as a paid service, including
+        hosted, remote, virtual desktop or cloud access offered mainly to
+        provide the Software;
+    (f) selling or licensing a Modified Version, or any product whose value
+        is mainly derived from the Software; and
+    (g) any other use whose main purpose is to obtain commercial advantage
+        or monetary compensation from the Software itself.
+
+5.3 The following are NOT Commercial Exploitation, provided that no fee or
+    other consideration is charged for, or attributed to, the Software
+    itself and the recipient receives this License:
+    (a) Internal Business Use under Section 3.3;
+    (b) hosting a free download of an unmodified Release on a website that
+        displays advertising unrelated to the Software, if the download is
+        not conditional on viewing advertising or any payment;
+    (c) installing the Software for a customer as part of general IT
+        services that are not specific to the Software; and
+    (d) using the Software in a classroom, workshop or tutorial, including
+        one for which tuition is charged, if the Software is provided to
+        participants free of charge.
+
+5.4 Any Commercial Exploitation requires a separate written commercial
+    license from the Licensor under Section 12.
+
+
+6. REDISTRIBUTION REQUIREMENTS
+
+You may Distribute unmodified copies of the Software only if all of the
+following conditions are met:
+
+6.1 The copy is provided free of charge and without any condition listed in
+    Section 5.2.
+
+6.2 The copy includes, without changes, this LICENSE file, the
+    THIRD-PARTY-NOTICES.md file and all copyright and attribution notices
+    contained in the Software.
+
+6.3 For a binary or installer, the LICENSE and THIRD-PARTY-NOTICES.md files
+    are included in the same download (for example inside the ZIP file or
+    installed next to the executable), or are shown to the recipient before
+    installation.
+
+6.4 You state clearly where the Software can be obtained from the Licensor,
+    by including a link to the Official Repository.
+
+6.5 You do not state or imply that You are the author or owner of the
+    Software, or that Your distribution is official, unless the Licensor
+    has authorized it in writing.
+
+6.6 Each recipient receives the Software under this License directly from
+    the Licensor. You may not grant the recipient any other license.
+
+
+7. MODIFICATION AND DERIVATIVE WORKS
+
+7.1 You may modify the Software and create Modified Versions for Your own
+    Personal Use or Internal Business Use.
+
+7.2 You may Distribute a Modified Version only if all of the following
+    conditions are met:
+    (a) it is distributed free of charge and is not subject to any
+        Commercial Exploitation;
+    (b) it is distributed under this License only, with this LICENSE file
+        and the THIRD-PARTY-NOTICES.md file included;
+    (c) all copyright and attribution notices of the Licensor are kept;
+    (d) it carries a prominent notice stating that it has been modified, by
+        whom, and that it is not an official version of the Software; and
+    (e) it complies with Sections 4 and 6.
+
+7.3 A Modified Version remains subject to the Licensor's copyright in the
+    parts of the Software it contains. Your changes do not remove or reduce
+    the Licensor's rights in the Software.
+
+7.4 Commercial Exploitation of a Modified Version, including selling it or
+    distributing it as part of a commercial product, is prohibited unless
+    the Licensor grants a written commercial license.
+
+
+8. INTELLECTUAL PROPERTY OWNERSHIP
+
+8.1 The Software is licensed, not sold. The Licensor retains all right,
+    title and interest, including all copyright and other intellectual
+    property rights, in and to the Software, the Documentation and every
+    copy of them, however made.
+
+8.2 This License does not grant any right to use the Licensor's names,
+    trademarks, service marks or logos, including the name "MPets", except
+    as needed to keep the notices required by Sections 6 and 7 and to
+    describe the origin of the Software truthfully.
+
+8.3 Third-Party Components are not owned by the Licensor and are not
+    licensed under this License. They are governed by their own licenses as
+    listed in THIRD-PARTY-NOTICES.md. Nothing in this License restricts any
+    right You have under those licenses in a Third-Party Component itself.
+    Logos and marks of third parties that appear in the Software remain the
+    property of their owners.
+
+8.4 Contributions. If You submit code, assets, documentation or other
+    material to the Licensor for inclusion in the Software (for example
+    through a pull request, issue or e-mail), You:
+    (a) keep the copyright in Your contribution;
+    (b) grant the Licensor a perpetual, worldwide, irrevocable,
+        non-exclusive, royalty-free license to use, copy, modify,
+        distribute, sublicense and commercially license Your contribution as
+        part of the Software or otherwise; and
+    (c) confirm that You have the right to grant this license and that Your
+        contribution does not knowingly infringe the rights of others.
+    The Licensor is not obliged to accept or use any contribution.
+
+
+9. TERMINATION
+
+9.1 This License and all rights granted to You under it terminate
+    automatically if You breach any of its terms.
+
+9.2 If You cease the breach, and it was Your first breach of this License,
+    Your rights are reinstated: (a) automatically, if You cease the breach
+    within thirty (30) days after You become aware of it; or (b) by written
+    notice from the Licensor.
+
+9.3 On termination You must stop all Distribution and all Commercial
+    Exploitation of the Software and of any Modified Version, and, if Your
+    rights are not reinstated within sixty (60) days, You must stop using
+    the Software and delete all copies under Your control.
+
+9.4 Termination does not affect the rights of persons who received copies
+    from You in compliance with this License, as long as they comply with
+    it.
+
+9.5 Sections 1, 4, 5, 8, 9, 10, 11 and 13 survive termination.
+
+
+10. DISCLAIMER OF WARRANTY
+
+TO THE MAXIMUM EXTENT PERMITTED BY APPLICABLE LAW, THE SOFTWARE IS PROVIDED
+"AS IS" AND "AS AVAILABLE", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED,
+INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+PARTICULAR PURPOSE, TITLE, NON-INFRINGEMENT, ACCURACY, AND UNINTERRUPTED OR
+ERROR-FREE OPERATION. YOU USE THE SOFTWARE AT YOUR OWN RISK. NO ADVICE OR
+INFORMATION, WHETHER ORAL OR WRITTEN, OBTAINED FROM THE LICENSOR CREATES ANY
+WARRANTY NOT EXPRESSLY STATED IN THIS LICENSE.
+
+
+11. LIMITATION OF LIABILITY
+
+11.1 TO THE MAXIMUM EXTENT PERMITTED BY APPLICABLE LAW, IN NO EVENT WILL THE
+     LICENSOR OR ANY CONTRIBUTOR BE LIABLE FOR ANY INDIRECT, INCIDENTAL,
+     SPECIAL, CONSEQUENTIAL, EXEMPLARY OR PUNITIVE DAMAGES, OR FOR ANY LOSS
+     OF DATA, PROFITS, REVENUE, BUSINESS OR GOODWILL, ARISING OUT OF OR IN
+     CONNECTION WITH THE SOFTWARE OR THIS LICENSE, WHETHER IN CONTRACT, TORT
+     (INCLUDING NEGLIGENCE) OR OTHERWISE, EVEN IF ADVISED OF THE POSSIBILITY
+     OF SUCH DAMAGES.
+
+11.2 BECAUSE THE SOFTWARE IS PROVIDED FREE OF CHARGE, TO THE MAXIMUM EXTENT
+     PERMITTED BY APPLICABLE LAW, THE LICENSOR'S TOTAL LIABILITY ARISING OUT
+     OF OR IN CONNECTION WITH THE SOFTWARE OR THIS LICENSE WILL NOT EXCEED
+     ZERO (0) UNITS OF ANY CURRENCY, OR, WHERE SUCH A LIMIT IS NOT ALLOWED,
+     THE LOWEST AMOUNT ALLOWED BY APPLICABLE LAW.
+
+11.3 Nothing in this License excludes or limits liability that cannot be
+     excluded or limited under applicable law.
+
+
+12. ADDITIONAL COMMERCIAL LICENSING
+
+12.1 Any use not permitted by this License, including any Commercial
+     Exploitation, resale, paid distribution, inclusion in a commercial
+     product, or commercial distribution of a Modified Version, requires a
+     separate written commercial license signed by the Licensor.
+
+12.2 To request a commercial license or any other permission, contact:
+     [CONTACT EMAIL]
+
+12.3 A commercial license is effective only if it is in writing and
+     identifies the licensee, the permitted scope and the applicable
+     version of the Software. Silence, delay or failure to enforce does not
+     grant any permission.
+
+
+13. GENERAL
+
+13.1 Versions. The Licensor may publish new versions of this License. Each
+     Release is governed by the version of this License included with it.
+     A new version does not take away rights already granted for a Release
+     You received under an earlier version, but it applies to later
+     Releases.
+
+13.2 Governing law. This License is governed by the laws of [GOVERNING LAW],
+     without regard to its conflict of laws rules. The courts of
+     [JURISDICTION] have jurisdiction over any dispute arising out of or in
+     connection with this License, unless mandatory law provides otherwise.
+
+13.3 Severability. If any provision of this License is held invalid or
+     unenforceable, it will be enforced to the maximum extent permitted and
+     the remaining provisions will stay in full force.
+
+13.4 No waiver. Failure or delay by the Licensor in enforcing any provision
+     is not a waiver of that provision or of any other right.
+
+13.5 Entire agreement. This License is the entire agreement between You and
+     the Licensor about the Software, unless a separate written license
+     signed by the Licensor states otherwise. If a translation of this
+     License is provided, the English version prevails.

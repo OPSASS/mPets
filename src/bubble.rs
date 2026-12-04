@@ -1,0 +1,518 @@
+use std::f32::consts::PI;
+
+use windows_sys::Win32::Foundation::RECT;
+
+use crate::character::{blit_rows, rows_size};
+use crate::win::{PetWindow, WinKind};
+
+pub const ICON_BATH: &[&str] = &[".B..B..B...", "..B..B..B..", "KKKKKKKKKKK", "KWWWWWWWWWK", ".KWWWWWWWK.", "..KK...KK.."];
+pub const ICON_GEAR: &[&str] = &[
+    "...KKK...", ".KKGGGKK.", ".KGGGGGK.", "KGGGKGGGK", "KGGK.KGGK", "KGGGKGGGK", ".KGGGGGK.", ".KKGGGKK.", "...KKK...",
+];
+
+pub const ICON_BACK: &[&str] = &["...K.....", "..KK.....", ".KHKKKKK.", "KHHHHHHHK", ".KHKKKKK.", "..KK.....", "...K....."];
+pub const ICON_CARE: &[&str] = &[".KK.KK.", "KRRKRRK", "KRHRRRK", "KRRRRRK", ".KRRRK.", "..KRK..", "...K..."];
+pub const ICON_TALK: &[&str] = &[".KKKKKKKK.", "KHHHHHHHHK", "KHKHKHKHHK", "KHHHHHHHHK", ".KKHKKKKK.", "..KK......", "..K......."];
+pub const ICON_STAR: &[&str] = &["....K....", "...KYK...", "KKKKYKKKK", "KYYYYYYYK", ".KYYYYYK.", "..KYYYK..", ".KYYKYYK.", ".KKK.KKK."];
+pub const ICON_MIRROR: &[&str] = &["..KKKKK..", ".KuuuuuK.", "KuHuuuuuK", "KuuHuuuuK", "KuuuuuuuK", ".KuuuuuK.", "..KKKKK..", "....K....", "..KKKKK.."];
+pub const ICON_BED: &[&str] = &["K..........", "K.....HHHK.", "KvvvvvvvvvK", "KvMvvMvvvvK", "KKKKKKKKKKK", "K.........K"];
+pub const ICON_DUMBBELL: &[&str] = &["KK.......KK", "KKK.....KKK", "KKKGGGGGKKK", "KKK.....KKK", "KK.......KK"];
+pub const ICON_PAD: &[&str] = &[".KKKKKKKK.", "KgkggggRgK", "KkkkggRgBK", "KgkggggBgK", ".KK....KK."];
+/// One icon per `Exercise::ALL` entry: yoga, run, rope, weights, squat, stretch, aerobic, bike.
+pub const ICON_EXERCISE: [&[&str]; 8] = [
+    &["...K...", "K.KKK.K", ".KKKKK.", "...K...", "..K.K..", "ttttttt"],
+    &["...KK...", "..KRRK..", "..KRRRKK", ".KRRRRRK", ".KKKKKKK"],
+    &[".K.....K.", "K.......K", "K.......K", ".K.....K.", "..KKKKK.."],
+    &["KK.......KK", "KKK.....KKK", "KKKGGGGGKKK", "KKK.....KKK", "KK.......KK"],
+    &["..KKK..", "..KKK..", "K..K..K", ".KKKKK.", ".K...K.", "KK...KK"],
+    &["K..K..K", ".K.K.K.", "..KKK..", "...K...", "..K.K..", ".K...K."],
+    &["...UU", "...U.U", "...U..", ".UUU..", "UUUU..", ".UU..."],
+    &[".KKK...KKK.", "K...K.K...K", "K...KKK...K", ".KKK...KKK."],
+];
+
+pub enum Icon {
+    Rows(&'static [&'static str]),
+    Pixels(usize, usize, Vec<u32>),
+}
+
+/// One pet stat shown as a rounded progress arc around the pet.
+pub struct Stat {
+    /// 0..1
+    pub value: f32,
+    pub color: u32,
+}
+
+pub struct BubbleItem {
+    pub id: u32,
+    pub icon: Icon,
+    pub enabled: bool,
+    pub color: u32,
+}
+
+struct Laid {
+    item: BubbleItem,
+    /// Final center, relative to the menu center.
+    dx: f32,
+    dy: f32,
+    icon: (usize, usize, Vec<u32>),
+    hover: f32,
+}
+
+/// Radial menu of bubbles that pop out around the pet.
+pub struct BubbleMenu {
+    win: PetWindow,
+    items: Vec<Laid>,
+    stats: Vec<Stat>,
+    /// Radius of the innermost stat arc, arc thickness, gap between arcs.
+    bars: (f32, f32, f32),
+    /// Menu center in window coordinates.
+    cx: f32,
+    cy: f32,
+    r: f32,
+    k: f32,
+    t: f32,
+    closing: Option<f32>,
+    hovered: Option<usize>,
+    dirty: bool,
+}
+
+const OPEN_TIME: f32 = 0.28;
+/// Stat arcs form a half ring over the pet's head (left to right).
+const ARC_FROM: f32 = 180.0;
+const ARC_TO: f32 = 360.0;
+const STAGGER: f32 = 0.03;
+const CLOSE_TIME: f32 = 0.14;
+
+impl BubbleMenu {
+    /// `center`: pet center on screen; `pet`: pet size; `area`: work area to stay inside.
+    pub fn open(items: Vec<BubbleItem>, stats: Vec<Stat>, center: (f32, f32), pet: (f32, f32), area: RECT, k: f32) -> Self {
+        let n = items.len().max(1);
+        let rb = 26.0 * k;
+        // Center-to-center distance between neighbouring bubbles.
+        let spacing = 2.0 * rb + 14.0 * k;
+        let margin = rb + 12.0 * k;
+        let (thick, gap) = (5.0 * k, 3.0 * k);
+        let r0 = 0.5 * (pet.0 * 0.9).max(pet.1) + 7.0 * k;
+        let r_last = r0 + (stats.len().max(1) - 1) as f32 * (thick + gap);
+        let inner = r_last + thick / 2.0 + rb + 10.0 * k;
+        // Full ring when there is room below the pet, otherwise two arcs over its head.
+        let ring_r = (spacing / (2.0 * (PI / n as f32).sin())).max(inner);
+        let room = [
+            area.bottom as f32 - center.1,
+            center.1 - area.top as f32,
+            center.0 - area.left as f32,
+            area.right as f32 - center.0,
+        ];
+        let mut pos: Vec<(f32, f32)> = Vec::with_capacity(n);
+        if room.iter().all(|&r| r > ring_r + margin + 10.0) {
+            for i in 0..n {
+                let a = -PI / 2.0 + 2.0 * PI * i as f32 / n as f32;
+                pos.push((a.cos() * ring_r, a.sin() * ring_r));
+            }
+        } else {
+            // Arcs fanned out toward open space: over the head unless an edge is closer there.
+            let fan = 120.0 * k + 3.0 * spacing;
+            let dir = if room[1] > fan {
+                let tilt = if room[2] < fan { PI / 4.0 } else if room[3] < fan { -PI / 4.0 } else { 0.0 };
+                -PI / 2.0 + tilt
+            } else if room[2].max(room[3]) > fan {
+                if room[3] >= room[2] { 0.0 } else { PI }
+            } else {
+                PI / 2.0
+            };
+            let rows = if n > 6 { 2 } else { 1 };
+            let first = n.div_ceil(rows);
+            let mut r = inner;
+            let mut done = 0;
+            for row in 0..rows {
+                let m = if row == 0 { first } else { n - first };
+                // Outer row is narrower so its bubbles sit between the inner ones.
+                let span = if row == 0 { 140f32 } else { 110f32 }.to_radians();
+                let step = span / (m as f32 - 1.0).max(1.0);
+                r = r.max(spacing / (2.0 * (step / 2.0).sin()));
+                for j in 0..m {
+                    let a = dir - span / 2.0 + step * j as f32;
+                    pos.push((a.cos() * r, a.sin() * r));
+                }
+                done += m;
+                r += spacing;
+            }
+            debug_assert_eq!(done, n);
+        }
+        // Slide the bubbles back inside the work area where an edge would cut them.
+        let reach = rb + 8.0 * k;
+        let (mut lo_x, mut hi_x, mut lo_y, mut hi_y) = (f32::MAX, f32::MIN, f32::MAX, f32::MIN);
+        for p in &pos {
+            lo_x = lo_x.min(p.0 - reach);
+            hi_x = hi_x.max(p.0 + reach);
+            lo_y = lo_y.min(p.1 - reach);
+            hi_y = hi_y.max(p.1 + reach);
+        }
+        let shift = |lo: f32, hi: f32, c: f32, min: i32, max: i32| {
+            let (a, b) = (min as f32 - (c + lo), max as f32 - (c + hi));
+            if a > 0.0 { a } else if b < 0.0 { b.max(a) } else { 0.0 }
+        };
+        let (sx, sy) = (shift(lo_x, hi_x, center.0, area.left, area.right), shift(lo_y, hi_y, center.1, area.top, area.bottom));
+        for p in &mut pos {
+            p.0 += sx;
+            p.1 += sy;
+        }
+
+        let laid: Vec<Laid> = items
+            .into_iter()
+            .zip(pos)
+            .map(|(item, (dx, dy))| {
+                let icon = icon_pixels(&item.icon, (rb * 1.15) as usize);
+                Laid { dx, dy, icon, item, hover: 0.0 }
+            })
+            .collect();
+
+        // Window bounds = all bubbles (room for hover growth and shadow) + stat arcs, kept on screen.
+        let pad = rb * 1.3;
+        let (mut x0, mut y0, mut x1, mut y1) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
+        for l in &laid {
+            x0 = x0.min(l.dx - pad);
+            x1 = x1.max(l.dx + pad);
+            y0 = y0.min(l.dy - pad);
+            y1 = y1.max(l.dy + pad);
+        }
+        let arc_out = r_last + thick;
+        x0 = x0.min(-arc_out - 2.0);
+        x1 = x1.max(arc_out + 2.0);
+        y0 = y0.min(-arc_out - 2.0);
+        y1 = y1.max(thick * 2.0);
+        let (w, h) = ((x1 - x0).ceil() as i32, (y1 - y0).ceil() as i32);
+        let mut left = (center.0 + x0).round() as i32;
+        let mut top = (center.1 + y0).round() as i32;
+        left = left.clamp(area.left, (area.right - w).max(area.left));
+        top = top.clamp(area.top, (area.bottom - h).max(area.top));
+        let cx = center.0 - left as f32;
+        let cy = center.1 - top as f32;
+
+        let mut win = PetWindow::create(WinKind::Menu);
+        win.resize(w, h);
+        let mut m = BubbleMenu {
+            win,
+            items: laid,
+            stats,
+            bars: (r0, thick, gap),
+            cx,
+            cy,
+            r: rb,
+            k,
+            t: 0.0,
+            closing: None,
+            hovered: None,
+            dirty: true,
+        };
+        m.render();
+        m.win.present(left, top);
+        m.win.activate();
+        m
+    }
+
+    pub fn hwnd(&self) -> usize {
+        self.win.hwnd as usize
+    }
+
+    pub fn raise(&self) {
+        self.win.keep_on_top();
+    }
+
+    pub fn close(&mut self) {
+        if self.closing.is_none() {
+            self.closing = Some(0.0);
+        }
+    }
+
+    pub fn done(&self) -> bool {
+        self.closing.is_some_and(|c| c >= CLOSE_TIME)
+    }
+
+    pub fn interval(&self) -> f32 {
+        let animating = self.t < OPEN_TIME + STAGGER * self.items.len() as f32
+            || self.closing.is_some()
+            || self.items.iter().any(|l| l.hover > 0.0 && l.hover < 1.0);
+        if animating { 1.0 / 60.0 } else { 1.0 / 20.0 }
+    }
+
+    fn origin(&self) -> (f32, f32) {
+        let r = self.win.rect();
+        (r.left as f32, r.top as f32)
+    }
+
+    fn appear(&self, i: usize) -> f32 {
+        let p = ((self.t - STAGGER * i as f32) / OPEN_TIME).clamp(0.0, 1.0);
+        let c = self.closing.map(|c| 1.0 - (c / CLOSE_TIME).min(1.0)).unwrap_or(1.0);
+        p * c
+    }
+
+    fn hit(&self, cursor: (f32, f32)) -> Option<usize> {
+        let (ox, oy) = self.origin();
+        let (x, y) = (cursor.0 - ox, cursor.1 - oy);
+        self.items.iter().position(|l| {
+            let (dx, dy) = (x - (self.cx + l.dx), y - (self.cy + l.dy));
+            dx * dx + dy * dy < (self.r * 1.15).powi(2)
+        })
+    }
+
+    pub fn update(&mut self, dt: f32, cursor: (f32, f32)) {
+        self.t += dt;
+        if let Some(c) = &mut self.closing {
+            *c += dt;
+        }
+        self.hovered = if self.closing.is_none() { self.hit(cursor) } else { None };
+        for (i, l) in self.items.iter_mut().enumerate() {
+            let target = if Some(i) == self.hovered && l.item.enabled { 1.0 } else { 0.0 };
+            let step = dt * 8.0;
+            l.hover += (target - l.hover).clamp(-step, step);
+        }
+        self.dirty = true;
+    }
+
+    /// Click inside the menu: returns the chosen item id, or None (closes on empty area).
+    pub fn click(&mut self, cursor: (f32, f32)) -> Option<u32> {
+        let hit = self.hit(cursor);
+        self.close();
+        let i = hit?;
+        let l = &self.items[i];
+        l.item.enabled.then_some(l.item.id)
+    }
+
+    pub fn present(&mut self) {
+        if !self.dirty {
+            return;
+        }
+        self.dirty = false;
+        self.render();
+        let r = self.win.rect();
+        self.win.present(r.left, r.top);
+    }
+
+    fn render(&mut self) {
+        let (w, h) = (self.win.w as usize, self.win.h as usize);
+        let k = self.k;
+        let rb = self.r;
+        let items: Vec<(f32, f32, f32, f32, usize)> = self
+            .items
+            .iter()
+            .enumerate()
+            .map(|(i, l)| {
+                let p = self.appear(i);
+                let ease = 1.0 - (1.0 - p).powi(3);
+                let back = if p <= 0.0 { 0.0 } else { 1.0 + 2.7 * (p - 1.0).powi(3) + 1.7 * (p - 1.0).powi(2) };
+                let scale = back * (1.0 + 0.15 * l.hover);
+                (self.cx + l.dx * ease, self.cy + l.dy * ease, scale, p, i)
+            })
+            .collect();
+        let status_alpha = (self.t / OPEN_TIME).min(1.0) * self.closing.map(|c| 1.0 - c / CLOSE_TIME).unwrap_or(1.0);
+        let fill = 1.0 - (1.0 - (self.t / (OPEN_TIME * 2.0)).min(1.0)).powi(3);
+        let (cx, cy) = (self.cx, self.cy);
+        let (r0, thick, gap) = self.bars;
+        let buf = self.win.buffer();
+        buf.fill(0);
+        if status_alpha > 0.0 {
+            // Stat arcs: dark track, then the filled part growing in.
+            let (a0, a1) = (ARC_FROM.to_radians(), ARC_TO.to_radians());
+            for (i, st) in self.stats.iter().enumerate() {
+                let r = r0 + i as f32 * (thick + gap);
+                arc(buf, w, h, cx, cy, r, thick + 2.0 * k, a0, a1, 0xFF2B_2233, 0.55 * status_alpha);
+                let v = (st.value * fill).clamp(0.0, 1.0);
+                if v > 0.0 {
+                    arc(buf, w, h, cx, cy, r, thick, a0, a0 + (a1 - a0) * v, st.color, status_alpha);
+                }
+            }
+        }
+        for (x, y, scale, p, i) in items {
+            if scale <= 0.01 {
+                continue;
+            }
+            let l = &self.items[i];
+            let r = rb * scale;
+            let alpha = p.min(1.0);
+            disc(buf, w, h, x + 2.0 * k, y + 3.0 * k, r, 0xFF00_0000, 0.25 * alpha);
+            disc(buf, w, h, x, y, r, l.item.color, alpha);
+            let fill = if l.item.enabled { 0xFFFF_FFFF } else { 0xFFC8_C8CC };
+            disc(buf, w, h, x, y, r - 3.0 * k, fill, alpha);
+            let (iw, ih, ipx) = (&l.icon.0, &l.icon.1, &l.icon.2);
+            blit_scaled(buf, w, h, ipx, *iw, *ih, x, y, scale, if l.item.enabled { 1.0 } else { 0.45 });
+        }
+    }
+}
+
+/// Antialiased arc stroke with round caps, angles in radians (screen coords, clockwise).
+#[allow(clippy::too_many_arguments)]
+fn arc(buf: &mut [u32], w: usize, h: usize, cx: f32, cy: f32, r: f32, thick: f32, a0: f32, a1: f32, color: u32, alpha: f32) {
+    let half = thick / 2.0;
+    let ro = r + half + 1.0;
+    let (x0, x1) = (((cx - ro).floor() as i32).max(0), ((cx + ro).ceil() as i32).min(w as i32 - 1));
+    let (y0, y1) = (((cy - ro).floor() as i32).max(0), ((cy + ro).ceil() as i32).min(h as i32 - 1));
+    let caps = [(cx + a0.cos() * r, cy + a0.sin() * r), (cx + a1.cos() * r, cy + a1.sin() * r)];
+    let tau = 2.0 * PI;
+    for y in y0..=y1 {
+        for x in x0..=x1 {
+            let (px, py) = (x as f32 + 0.5, y as f32 + 0.5);
+            let (dx, dy) = (px - cx, py - cy);
+            let d = (dx * dx + dy * dy).sqrt();
+            // Angle mapped into [a0, a0 + 2pi) so spans past 360 degrees work.
+            let mut a = dy.atan2(dx);
+            while a < a0 {
+                a += tau;
+            }
+            while a >= a0 + tau {
+                a -= tau;
+            }
+            let cov = if a <= a1 {
+                half - (d - r).abs() + 0.5
+            } else {
+                caps.iter().map(|(ex, ey)| half - ((px - ex).powi(2) + (py - ey).powi(2)).sqrt() + 0.5).fold(f32::MIN, f32::max)
+            };
+            let cov = cov.clamp(0.0, 1.0);
+            if cov > 0.0 {
+                blend(&mut buf[y as usize * w + x as usize], color, cov * alpha);
+            }
+        }
+    }
+}
+
+fn icon_pixels(icon: &Icon, boxpx: usize) -> (usize, usize, Vec<u32>) {
+    match icon {
+        Icon::Pixels(w, h, px) => (*w, *h, px.clone()),
+        Icon::Rows(rows) => {
+            let (rw, rh) = rows_size(rows);
+            let ps = (boxpx / rw.max(rh).max(1)).max(1);
+            let (w, h) = (rw * ps, rh * ps);
+            let mut px = vec![0u32; w * h];
+            blit_rows(&mut px, w, h, rows, 0, 0, ps as i32);
+            (w, h, px)
+        }
+    }
+}
+
+/// Premultiplied "source over" blend of a straight color with coverage `a`.
+#[inline]
+fn blend(dst: &mut u32, color: u32, a: f32) {
+    if a <= 0.0 {
+        return;
+    }
+    let a = a.min(1.0);
+    let inv = 1.0 - a;
+    let ch = |s: u32| -> u32 {
+        let src = ((color >> s) & 0xFF) as f32 * a;
+        let d = ((*dst >> s) & 0xFF) as f32 * inv;
+        ((src + d).min(255.0)) as u32
+    };
+    let da = ((*dst >> 24) & 0xFF) as f32 * inv + 255.0 * a;
+    *dst = ((da.min(255.0)) as u32) << 24 | ch(16) << 16 | ch(8) << 8 | ch(0);
+}
+
+/// Antialiased filled circle.
+#[allow(clippy::too_many_arguments)]
+fn disc(buf: &mut [u32], w: usize, h: usize, cx: f32, cy: f32, r: f32, color: u32, alpha: f32) {
+    let (x0, x1) = (((cx - r - 1.0).floor() as i32).max(0), ((cx + r + 1.0).ceil() as i32).min(w as i32 - 1));
+    let (y0, y1) = (((cy - r - 1.0).floor() as i32).max(0), ((cy + r + 1.0).ceil() as i32).min(h as i32 - 1));
+    for y in y0..=y1 {
+        for x in x0..=x1 {
+            let (dx, dy) = (x as f32 + 0.5 - cx, y as f32 + 0.5 - cy);
+            let cov = (r - (dx * dx + dy * dy).sqrt() + 0.5).clamp(0.0, 1.0);
+            if cov > 0.0 {
+                blend(&mut buf[y as usize * w + x as usize], color, cov * alpha);
+            }
+        }
+    }
+}
+
+/// Nearest-neighbour blit of premultiplied pixels centered at (cx, cy).
+#[allow(clippy::too_many_arguments)]
+fn blit_scaled(buf: &mut [u32], w: usize, h: usize, px: &[u32], iw: usize, ih: usize, cx: f32, cy: f32, scale: f32, alpha: f32) {
+    let (dw, dh) = ((iw as f32 * scale) as i32, (ih as f32 * scale) as i32);
+    let (x0, y0) = ((cx - dw as f32 / 2.0) as i32, (cy - dh as f32 / 2.0) as i32);
+    for y in 0..dh {
+        let py = y0 + y;
+        if py < 0 || py >= h as i32 {
+            continue;
+        }
+        let sy = ((y as f32 / scale) as usize).min(ih - 1);
+        for x in 0..dw {
+            let pxx = x0 + x;
+            if pxx < 0 || pxx >= w as i32 {
+                continue;
+            }
+            let sx = ((x as f32 / scale) as usize).min(iw - 1);
+            let c = px[sy * iw + sx];
+            let a = ((c >> 24) & 0xFF) as f32 / 255.0;
+            if a <= 0.0 {
+                continue;
+            }
+            // Un-premultiply then blend with the extra alpha.
+            let un = |s: u32| ((((c >> s) & 0xFF) as f32 / a).min(255.0)) as u32;
+            let straight = 0xFF00_0000 | un(16) << 16 | un(8) << 8 | un(0);
+            blend(&mut buf[py as usize * w + pxx as usize], straight, a * alpha);
+        }
+    }
+}
+
+#[cfg(test)]
+mod preview {
+    use super::*;
+    use crate::character::{Character, Key};
+
+    /// Renders the opened menu to a PNG: `MPETS_PREVIEW=dir cargo test bubble_preview -- --ignored`
+    #[test]
+    #[ignore]
+    fn bubble_preview() {
+        let dir = std::env::var("MPETS_PREVIEW").expect("MPETS_PREVIEW");
+        let ch = Character::cat(1);
+        let mini = |k: Key| {
+            let (w, h, px) = ch.mini(k, 30);
+            Icon::Pixels(w, h, px)
+        };
+        let it = |id, _name: &str, icon, enabled, color| BubbleItem { id, icon, enabled, color };
+        let items = vec![
+            it(101, "Chăm sóc !", Icon::Rows(ICON_CARE), true, 0xFFFF_4D6D),
+            it(5, "Chơi cùng", Icon::Rows(&crate::props::TOY[8..]), true, 0xFFFF_7EB6),
+            it(103, "Tư thế", mini(Key::Sit), true, 0xFF7C_E38B),
+            it(11, "Cài đặt", Icon::Rows(ICON_GEAR), true, 0xFF9A_A0A6),
+            it(1, "Cho ăn", Icon::Rows(crate::props::BOWL_FULL), true, 0xFFF4_A259),
+            it(2, "Tắm", Icon::Rows(ICON_BATH), true, 0xFF5A_A9E6),
+            it(100, "Quay lại", Icon::Rows(ICON_BACK), true, 0xFF9A_A0A6),
+        ];
+        let area = RECT { left: 0, top: 0, right: 1920, bottom: 1040 };
+        for (name, center, range) in [
+            ("bubble_top", (900.0, 1010.0), 0..4),
+            ("bubble_care", (900.0, 1010.0), 4..7),
+            ("bubble_left", (40.0, 1000.0), 0..7),
+            ("bubble_right", (1890.0, 600.0), 0..7),
+            ("bubble_topleft", (50.0, 40.0), 0..7),
+            ("bubble_middle", (900.0, 500.0), 0..7),
+        ] {
+            let mut its = Vec::new();
+            for i in &items[range] {
+                let icon = match &i.icon {
+                    Icon::Rows(r) => Icon::Rows(r),
+                    Icon::Pixels(w, h, p) => Icon::Pixels(*w, *h, p.clone()),
+                };
+                its.push(BubbleItem { id: i.id, icon, enabled: i.enabled, color: i.color });
+            }
+            let stats = vec![
+                Stat { value: 0.55, color: 0xFFF4_A259 },
+                Stat { value: 0.9, color: 0xFF5A_A9E6 },
+                Stat { value: 0.3, color: 0xFFFF_7EB6 },
+            ];
+            let mut m = BubbleMenu::open(its, stats, center, (96.0, 68.0), area, 1.25);
+            m.t = 5.0;
+            m.items[1].hover = 1.0;
+            m.render();
+            let (w, h) = (m.win.w as u32, m.win.h as u32);
+            let buf = m.win.buffer().to_vec();
+            let mut img = image::RgbaImage::from_pixel(w, h, image::Rgba([60, 70, 90, 255]));
+            for (i, c) in buf.iter().enumerate() {
+                let a = (c >> 24) as f32 / 255.0;
+                let bg = img.get_pixel(i as u32 % w, i as u32 / w).0;
+                let mix = |s: u32, b: u8| (((c >> s) & 0xFF) as f32 + b as f32 * (1.0 - a)) as u8;
+                img.put_pixel(i as u32 % w, i as u32 / w, image::Rgba([mix(16, bg[0]), mix(8, bg[1]), mix(0, bg[2]), 255]));
+            }
+            img.save(format!("{dir}/{name}.png")).unwrap();
+        }
+    }
+}

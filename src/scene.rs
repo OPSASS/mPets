@@ -1,0 +1,1014 @@
+use std::sync::OnceLock;
+
+use crate::character::rows_size;
+use crate::world::{self, Surface};
+
+/// Which side of the pet a prop is drawn on.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Layer {
+    Back,
+    Front,
+}
+
+pub struct Part {
+    pub rows: &'static [&'static str],
+    /// Top-left in dots, relative to the view's top-left.
+    pub x: i32,
+    pub y: i32,
+}
+
+/// Drawing info for one overlay window: sprites, content key (redraw only when it changes),
+/// bottom-center screen coordinates.
+pub struct View {
+    pub parts: Vec<Part>,
+    /// Size in dots.
+    pub w: usize,
+    pub h: usize,
+    pub key: u64,
+    pub x: f32,
+    pub y: f32,
+    pub layer: Layer,
+    /// Receives clicks (poop, lamp, gift); otherwise the window is click-through.
+    pub click: bool,
+    /// Screen px per dot; 0 = the props' default size.
+    pub ps: f32,
+}
+
+/// Builds a view from several sprites placed around an anchor point.
+pub struct Comp {
+    parts: Vec<(&'static [&'static str], i32, i32)>,
+    key: u64,
+}
+
+impl Comp {
+    pub fn new(key: u64) -> Self {
+        Comp { parts: Vec::new(), key }
+    }
+
+    /// Adds a sprite whose bottom-center sits `dx` dots right of and `dy` dots below the anchor.
+    pub fn add(&mut self, rows: &'static [&'static str], dx: i32, dy: i32) -> &mut Self {
+        let (w, h) = rows_size(rows);
+        self.parts.push((rows, dx - w as i32 / 2, dy - h as i32));
+        self.key = self.key.rotate_left(7) ^ (rows.as_ptr() as u64) ^ ((dx as u64) << 32 | (dy as u32) as u64);
+        self
+    }
+
+    /// Anchor (ax, ay) on screen; `s` = screen px per dot.
+    pub fn view(self, ax: f32, ay: f32, s: f32, layer: Layer) -> Option<View> {
+        if self.parts.is_empty() {
+            return None;
+        }
+        let (mut x0, mut y0, mut x1, mut y1) = (i32::MAX, i32::MAX, i32::MIN, i32::MIN);
+        for &(rows, l, t) in &self.parts {
+            let (w, h) = rows_size(rows);
+            x0 = x0.min(l);
+            y0 = y0.min(t);
+            x1 = x1.max(l + w as i32);
+            y1 = y1.max(t + h as i32);
+        }
+        let parts = self.parts.iter().map(|&(rows, l, t)| Part { rows, x: l - x0, y: t - y0 }).collect();
+        Some(View {
+            parts,
+            w: (x1 - x0) as usize,
+            h: (y1 - y0) as usize,
+            key: self.key,
+            x: ax + (x0 + x1) as f32 / 2.0 * s,
+            y: ay + y1 as f32 * s,
+            layer,
+            click: false,
+            ps: 0.0,
+        })
+    }
+}
+
+impl View {
+    pub fn single(rows: &'static [&'static str], key: u32, x: f32, y: f32) -> View {
+        let (w, h) = rows_size(rows);
+        View {
+            parts: vec![Part { rows, x: 0, y: 0 }],
+            w,
+            h,
+            key: key as u64 | (rows.as_ptr() as u64) << 8,
+            x,
+            y,
+            layer: Layer::Back,
+            click: false,
+            ps: 0.0,
+        }
+    }
+
+    pub fn clickable(mut self) -> Self {
+        self.click = true;
+        self
+    }
+}
+
+/// Pixel-art canvas used once at startup to build the larger props.
+struct Canvas {
+    w: usize,
+    g: Vec<u8>,
+}
+
+impl Canvas {
+    fn new(w: usize, h: usize) -> Self {
+        Canvas { w, g: vec![b'.'; w * h] }
+    }
+    fn h(&self) -> usize {
+        self.g.len() / self.w
+    }
+    fn put(&mut self, x: i32, y: i32, c: u8) -> &mut Self {
+        if x >= 0 && y >= 0 && (x as usize) < self.w && (y as usize) < self.h() {
+            self.g[y as usize * self.w + x as usize] = c;
+        }
+        self
+    }
+    /// Fills [x0, x1) x [y0, y1).
+    fn rect(&mut self, x0: i32, y0: i32, x1: i32, y1: i32, c: u8) -> &mut Self {
+        for y in y0..y1 {
+            for x in x0..x1 {
+                self.put(x, y, c);
+            }
+        }
+        self
+    }
+    fn blit(&mut self, x: i32, y: i32, rows: &[&str]) {
+        for (j, r) in rows.iter().enumerate() {
+            for (i, c) in r.bytes().enumerate() {
+                if c != b'.' {
+                    self.put(x + i as i32, y + j as i32, c);
+                }
+            }
+        }
+    }
+    fn done(self) -> &'static [&'static str] {
+        let rows: Vec<&'static str> = self
+            .g
+            .chunks(self.w)
+            .map(|r| &*Box::leak(String::from_utf8_lossy(r).into_owned().into_boxed_str()))
+            .collect();
+        Box::leak(rows.into_boxed_slice())
+    }
+}
+
+type Art = &'static [&'static str];
+
+macro_rules! art {
+    ($name:ident, $body:expr) => {
+        fn $name() -> Art {
+            static A: OnceLock<Art> = OnceLock::new();
+            A.get_or_init($body)
+        }
+    };
+}
+
+macro_rules! arts {
+    ($name:ident, $n:expr, $body:expr) => {
+        fn $name(i: usize) -> Art {
+            static A: OnceLock<Vec<Art>> = OnceLock::new();
+            let v = A.get_or_init(|| (0..$n).map($body).collect());
+            v[i.min(v.len() - 1)]
+        }
+    };
+}
+
+art!(chair, || {
+    let mut c = Canvas::new(13, 14);
+    c.rect(1, 0, 12, 9, b'd').rect(2, 1, 11, 8, b'w').rect(3, 2, 10, 7, b'.');
+    c.rect(2, 9, 4, 14, b'd').rect(9, 9, 11, 14, b'd');
+    c.done()
+});
+
+art!(desk, || {
+    let mut c = Canvas::new(40, 7);
+    c.rect(0, 0, 40, 1, b'w').rect(0, 1, 40, 2, b'd');
+    c.rect(1, 2, 39, 7, b'b').rect(1, 2, 2, 7, b'd').rect(38, 2, 39, 7, b'd').rect(1, 6, 39, 7, b'd');
+    c.rect(11, 3, 18, 4, b'd').put(14, 4, b'y');
+    c.done()
+});
+
+arts!(laptop_back, 2, |i| {
+    let mut c = Canvas::new(10, 8);
+    c.rect(0, 0, 10, 7, b'g').rect(1, 1, 9, 6, b'k');
+    c.rect(4, 2, 6, 4, if i == 0 { b'u' } else { b'H' });
+    c.rect(0, 7, 10, 8, b'G');
+    c.done()
+});
+
+art!(desk_lamp, || {
+    let mut c = Canvas::new(7, 10);
+    c.rect(2, 0, 5, 1, b'g').rect(1, 1, 6, 2, b'y').rect(0, 2, 7, 3, b'y');
+    c.rect(1, 3, 6, 4, b'n');
+    c.rect(3, 4, 4, 8, b'g').rect(1, 8, 6, 10, b'g');
+    c.done()
+});
+
+art!(books, || {
+    let mut c = Canvas::new(7, 4);
+    c.rect(0, 0, 6, 1, b'r').rect(0, 1, 7, 2, b'U').rect(1, 2, 7, 3, b'L').rect(0, 3, 6, 4, b'v');
+    c.done()
+});
+
+arts!(cup, 3, |i| {
+    if i == 2 {
+        // Knocked over: lying on its side in a puddle.
+        let mut c = Canvas::new(9, 4);
+        c.rect(0, 1, 4, 4, b'K').rect(1, 2, 3, 3, b'H').rect(3, 3, 9, 4, b'a');
+        return c.done();
+    }
+    let mut c = Canvas::new(5, 7);
+    let s = if i == 0 { 1 } else { 2 };
+    c.put(s, 0, b'k');
+    c.put(s + 1, 1, b'k');
+    c.put(s, 2, b'k');
+    c.rect(0, 3, 4, 7, b'K').rect(1, 4, 3, 6, b'H').put(4, 4, b'K');
+    c.put(4, 5, b'K');
+    c.done()
+});
+
+art!(tub, || {
+    let mut c = Canvas::new(30, 9);
+    c.rect(0, 0, 30, 6, b'H').rect(0, 0, 30, 1, b'K').rect(0, 0, 1, 6, b'K').rect(29, 0, 30, 6, b'K');
+    c.rect(1, 4, 29, 6, b'k').rect(1, 6, 29, 7, b'K');
+    c.put(0, 5, b'.');
+    c.put(29, 5, b'.');
+    // Panel down to the floor so nothing shows under the tub.
+    c.rect(2, 7, 28, 9, b'k').rect(2, 8, 28, 9, b'g');
+    c.rect(3, 7, 6, 9, b'y').rect(24, 7, 27, 9, b'y');
+    c.done()
+});
+
+arts!(foam, 4, |i| {
+    let mut c = Canvas::new(26, 3);
+    for x in 0..26 {
+        let h = ((x * 7 + i * 3) % 5) as i32;
+        let top = if h >= 3 { 0 } else if h >= 1 { 1 } else { 2 };
+        c.rect(x as i32, top, x as i32 + 1, 3, if (x + i) % 4 == 0 { b'p' } else { b'i' });
+    }
+    c.done()
+});
+
+arts!(curtain, 7, |i| {
+    let mut c = Canvas::new(33, 20);
+    c.rect(0, 0, 32, 1, b'g');
+    c.rect(32, 0, 33, 5, b'g').rect(30, 5, 33, 6, b'k');
+    let cw = 3 + i * 27 / 6;
+    for x in 0..cw as i32 {
+        if x % 3 == 0 {
+            c.put(x + 1, 1, b'K');
+        }
+        let col = if (x / 2) % 2 == 0 { b'c' } else { b'x' };
+        c.rect(x + 1, 2, x + 2, 19, col);
+        c.put(x + 1, 19, b'x');
+    }
+    c.done()
+});
+
+art!(table, || {
+    let mut c = Canvas::new(34, 8);
+    for y in 0..8 {
+        for x in 0..34 {
+            c.put(x, y, if (x + y) % 2 == 0 { b'H' } else { b'R' });
+        }
+    }
+    c.rect(0, 0, 34, 1, b'r');
+    c.done()
+});
+
+art!(plate, || {
+    let mut c = Canvas::new(12, 2);
+    c.rect(0, 0, 12, 1, b'k').rect(1, 1, 11, 2, b'k');
+    c.done()
+});
+
+// Food on the plate: kind 0 rice, 1 noodles, 2 salad, 3 fish; amount 2 = full, 1 = half.
+arts!(food, 8, |i| {
+    let (kind, half) = (i / 2, i % 2 == 1);
+    let (a, b) = match kind {
+        0 => (b'H', b'p'),
+        1 => (b'y', b'r'),
+        2 => (b'L', b'l'),
+        _ => (b'U', b'B'),
+    };
+    let mut c = Canvas::new(10, 2);
+    if half {
+        c.rect(1, 1, 6, 2, a).put(3, 1, b);
+    } else {
+        c.rect(2, 0, 8, 1, a).rect(1, 1, 9, 2, a).put(4, 0, b).put(6, 1, b);
+    }
+    c.done()
+});
+
+art!(soup, || {
+    let mut c = Canvas::new(6, 3);
+    c.rect(0, 0, 6, 1, b'r').rect(0, 1, 6, 2, b'K').rect(1, 1, 5, 2, b'H').rect(1, 2, 5, 3, b'K');
+    c.done()
+});
+
+art!(glass, || {
+    let mut c = Canvas::new(3, 4);
+    c.rect(0, 0, 3, 4, b'K').rect(1, 1, 2, 3, b'a').put(1, 0, b'.');
+    c.done()
+});
+
+art!(chopsticks, || {
+    let mut c = Canvas::new(8, 1);
+    c.rect(0, 0, 8, 1, b'y');
+    c.done()
+});
+
+art!(bed, || {
+    let mut c = Canvas::new(40, 13);
+    c.rect(2, 11, 4, 13, b'd').rect(35, 11, 37, 13, b'd');
+    c.rect(1, 9, 39, 11, b'd');
+    c.rect(2, 6, 37, 9, b'p').rect(2, 8, 37, 9, b'k');
+    c.rect(36, 0, 40, 11, b'd').rect(37, 1, 39, 9, b'w');
+    c.rect(0, 4, 3, 11, b'd').rect(1, 5, 2, 9, b'w');
+    c.rect(29, 4, 36, 6, b'H').rect(29, 4, 36, 5, b'p').put(29, 5, b'k');
+    c.done()
+});
+
+// Blanket pulled from the foot end; step 0 = folded at the foot, 8 = up to the chin.
+arts!(blanket, 9, |i| {
+    let w = 5 + i * 2;
+    let mut c = Canvas::new(w, 12);
+    c.rect(0, 0, w as i32, 12, b'v').rect(0, 0, w as i32, 1, b'm');
+    for y in (2..12).step_by(3) {
+        for x in ((y / 3 % 2) as i32 * 2..w as i32).step_by(4) {
+            c.put(x, y, b'M');
+        }
+    }
+    c.rect(w as i32 - 1, 0, w as i32, 12, b'm');
+    c.done()
+});
+
+art!(nightstand, || {
+    let mut c = Canvas::new(10, 9);
+    c.rect(0, 0, 10, 9, b'w').rect(0, 0, 10, 1, b'd').rect(1, 4, 9, 5, b'd').put(5, 6, b'y');
+    c.rect(0, 8, 10, 9, b'd');
+    c.done()
+});
+
+art!(clock, || {
+    let mut c = Canvas::new(5, 5);
+    c.rect(0, 0, 5, 5, b'K').rect(1, 1, 4, 4, b'H').put(2, 1, b'K');
+    c.put(2, 2, b'K');
+    c.put(3, 2, b'r');
+    c.done()
+});
+
+arts!(lamp, 2, |on| {
+    let mut c = Canvas::new(9, 11);
+    let shade = if on == 1 { b'n' } else { b'q' };
+    c.rect(2, 0, 7, 1, shade).rect(1, 1, 8, 3, shade).rect(0, 3, 9, 4, shade);
+    if on == 1 {
+        c.rect(1, 1, 2, 3, b'y').rect(7, 1, 8, 3, b'y');
+    }
+    c.rect(4, 4, 5, 9, b'g').rect(2, 9, 7, 11, b'g');
+    c.done()
+});
+
+art!(basket_back, || {
+    let mut c = Canvas::new(40, 9);
+    for x in 0..40 {
+        let t = (x as f32 - 19.5) / 20.0;
+        let top = (3.0 - 3.0 * (1.0 - t * t).max(0.0).sqrt()).round() as i32;
+        c.rect(x, top, x + 1, 9, if x % 3 == 0 { b'w' } else { b'y' });
+        c.put(x, top, b'b');
+    }
+    c.rect(3, 4, 37, 9, b'M').rect(3, 4, 37, 5, b'm');
+    c.done()
+});
+
+art!(basket_front, || {
+    let mut c = Canvas::new(40, 5);
+    for x in 0..40 {
+        let col = if (x / 2) % 2 == 0 { b'y' } else { b'w' };
+        c.rect(x, 0, x + 1, 5, col);
+    }
+    c.rect(0, 0, 40, 1, b'b').rect(0, 4, 40, 5, b'b').put(0, 4, b'.');
+    c.put(39, 4, b'.');
+    c.done()
+});
+
+art!(basin_back, || {
+    let mut c = Canvas::new(34, 4);
+    c.rect(1, 0, 33, 1, b'U').rect(2, 1, 32, 4, b'a');
+    c.done()
+});
+
+art!(basin_front, || {
+    let mut c = Canvas::new(34, 7);
+    c.rect(0, 0, 34, 2, b'U').rect(1, 2, 33, 6, b'B').rect(3, 6, 31, 7, b'U');
+    c.rect(0, 0, 34, 1, b'K');
+    c.done()
+});
+
+arts!(basin_foam, 4, |i| {
+    let mut c = Canvas::new(30, 3);
+    for x in 0..30 {
+        let h = ((x * 5 + i * 2) % 4) as i32;
+        c.rect(x, 2 - h.min(2), x + 1, 3, if (x + i as i32) % 5 == 0 { b'p' } else { b'i' });
+    }
+    c.done()
+});
+
+art!(mat, || {
+    let mut c = Canvas::new(28, 2);
+    c.rect(0, 0, 28, 2, b't');
+    for x in (2..28).step_by(6) {
+        c.put(x, 0, b'H');
+    }
+    c.done()
+});
+
+arts!(boombox, 2, |i| {
+    let mut c = Canvas::new(12, 7);
+    c.rect(3, 0, 9, 1, b'K').rect(0, 1, 12, 7, b'K').rect(1, 2, 11, 6, b'g');
+    let (a, b) = if i == 0 { (b'k', b'G') } else { (b'G', b'k') };
+    c.rect(2, 3, 4, 5, a).rect(8, 3, 10, 5, b).rect(5, 2, 7, 3, b'L');
+    c.done()
+});
+
+art!(bike_front, || {
+    let mut c = Canvas::new(18, 14);
+    c.rect(0, 2, 18, 3, b'g').rect(0, 1, 2, 4, b'K').rect(16, 1, 18, 4, b'K');
+    c.rect(8, 3, 10, 6, b'g');
+    c.rect(7, 6, 11, 13, b'K').rect(8, 7, 10, 12, b'k');
+    c.rect(1, 13, 17, 14, b'g');
+    c.done()
+});
+
+art!(beanbag, || {
+    let mut c = Canvas::new(20, 8);
+    for x in 0..20 {
+        let t = (x as f32 - 9.5) / 10.0;
+        let top = (8.0 - 8.0 * (1.0 - t * t).max(0.0).sqrt()).round() as i32;
+        c.rect(x, top, x + 1, 8, b'v');
+        c.put(x, top, b'm');
+    }
+    c.rect(5, 3, 8, 4, b'M');
+    c.done()
+});
+
+// Game screen frames: 0..3 playing, 4 win, 5 lose.
+arts!(tv, 6, |i| {
+    let mut c = Canvas::new(18, 17);
+    c.rect(0, 0, 18, 12, b'K').rect(1, 1, 17, 11, b'S');
+    match i {
+        4 => c.blit(5, 2, &["...Y...", "..YYY..", "YYYYYYY", ".YYYYY.", ".YY.YY.", "Y.....Y"]),
+        5 => c.blit(6, 3, &["R...R", ".R.R.", "..R..", ".R.R.", "R...R"]),
+        _ => {
+            c.rect(1, 9, 17, 10, b'l');
+            for k in 0..3 {
+                let bx = (14 - ((i as i32 * 3 + k * 5) % 14)) + 1;
+                c.rect(bx, 7, bx + 2, 9, b'r');
+            }
+            let jump = [0, 2, 3, 1][i % 4];
+            c.rect(5, 7 - jump, 7, 9 - jump, b'L');
+            c.put(13, 2, b'Y');
+        }
+    }
+    c.rect(8, 12, 10, 13, b'g').rect(1, 13, 17, 14, b'w').rect(1, 14, 3, 17, b'd').rect(15, 14, 17, 17, b'd');
+    c.done()
+});
+
+/// Jump rope around a person `h` dots tall, 6 phases of one turn.
+pub fn rope(h: i32, phase: usize) -> Art {
+    static A: OnceLock<std::sync::Mutex<Vec<(i32, Vec<Art>)>>> = OnceLock::new();
+    let cache = A.get_or_init(|| std::sync::Mutex::new(Vec::new()));
+    let mut cache = cache.lock().unwrap();
+    if let Some((_, v)) = cache.iter().find(|(k, _)| *k == h) {
+        return v[phase % v.len()];
+    }
+    let frames: Vec<Art> = (0..6)
+        .map(|p| {
+            let w = 22;
+            let hand = h * 45 / 100;
+            // The arc clears the head even while hopping.
+            let peak = h + h * 15 / 100 + 4;
+            let mut c = Canvas::new(w as usize, (peak + 1) as usize);
+            let ang = p as f32 / 6.0 * std::f32::consts::TAU;
+            let amp = ang.cos();
+            for x in 0..w {
+                let t = (x as f32 - (w - 1) as f32 / 2.0) / ((w - 1) as f32 / 2.0);
+                let bulge = (1.0 - t * t).max(0.0).sqrt();
+                let top = (h - hand) as f32;
+                let up = top + amp * (if amp > 0.0 { (peak - (h - hand)) as f32 } else { top }) * bulge;
+                let y = peak as f32 - up;
+                c.put(x, y.round() as i32, b'K');
+            }
+            c.done()
+        })
+        .collect();
+    let out = frames[phase % 6];
+    cache.push((h, frames));
+    out
+}
+
+art!(barbell, || {
+    let mut c = Canvas::new(26, 5);
+    c.rect(0, 2, 26, 3, b'g').rect(1, 0, 3, 5, b'K').rect(23, 0, 25, 5, b'K').rect(3, 1, 4, 4, b'g').rect(22, 1, 23, 4, b'g');
+    c.done()
+});
+
+art!(gamepad, || {
+    let mut c = Canvas::new(8, 4);
+    c.rect(1, 0, 7, 1, b'K').rect(0, 1, 8, 3, b'K').rect(1, 1, 7, 3, b'g').put(2, 2, b'k');
+    c.put(5, 1, b'R');
+    c.put(6, 2, b'B');
+    c.rect(0, 3, 2, 4, b'K').rect(6, 3, 8, 4, b'K');
+    c.done()
+});
+
+// Dream bubble; content 0 fish, 1 ball, 2 mouse, 3 heart; 4 frames each.
+arts!(dream, 16, |i| {
+    let (content, f) = (i / 4, (i % 4) as i32);
+    let mut c = Canvas::new(22, 16);
+    for y in 0..11 {
+        for x in 0..22 {
+            let (dx, dy) = ((x as f32 - 10.5) / 11.0, (y as f32 - 5.0) / 5.5);
+            let d = dx * dx + dy * dy;
+            if d <= 1.0 {
+                c.put(x, y, if d > 0.78 { b'k' } else { b'H' });
+            }
+        }
+    }
+    c.rect(2, 12, 5, 14, b'k').put(3, 12, b'H');
+    c.rect(0, 15, 2, 16, b'k');
+    let bob = [0, 1, 0, -1][f as usize];
+    match content {
+        0 => c.blit(3 + f * 3, 3 + bob, &["..KKK.K", ".KUUUKK", "KUHUUUK", ".KUUUKK", "..KKK.K"]),
+        1 => c.blit(8 + f, 2 + [0, 3, 4, 1][f as usize], &[".KK.", "KRRK", "KRHK", ".KK."]),
+        2 => c.blit(14 - f * 3, 4, &["K.K....", "KGGK...", "KGGGGKK", ".K.K..."]),
+        _ => c.blit(8, 3 + bob, &[".RR.RR.", "RRRRRRR", ".RRRRR.", "..RRR..", "...R..."]),
+    }
+    c.done()
+});
+
+art!(vanity, || {
+    let mut c = Canvas::new(30, 7);
+    c.rect(0, 0, 30, 1, b'M').rect(0, 1, 30, 2, b'm');
+    c.rect(1, 2, 29, 7, b'p').rect(1, 2, 2, 7, b'm').rect(28, 2, 29, 7, b'm').rect(1, 6, 29, 7, b'm');
+    c.rect(4, 3, 12, 4, b'm').rect(18, 3, 26, 4, b'm').put(8, 4, b'y');
+    c.put(22, 4, b'y');
+    c.done()
+});
+
+arts!(mirror, 2, |lit| {
+    let mut c = Canvas::new(11, 15);
+    for y in 0..12 {
+        for x in 0..11 {
+            let (dx, dy) = ((x as f32 - 5.0) / 5.5, (y as f32 - 5.5) / 6.0);
+            let d = dx * dx + dy * dy;
+            if d <= 1.0 {
+                c.put(x, y, if d > 0.7 { b'y' } else if (x + y) % 7 == 0 { b'H' } else { b'u' });
+            }
+        }
+    }
+    if lit == 1 {
+        for (x, y) in [(0, 5), (10, 5), (1, 1), (9, 1), (5, 0)] {
+            c.put(x, y, b'n');
+        }
+    }
+    c.rect(5, 12, 6, 14, b'y').rect(3, 14, 8, 15, b'y');
+    c.done()
+});
+
+art!(makeup, || {
+    let mut c = Canvas::new(14, 4);
+    // Lipstick, perfume bottle, powder compact, comb.
+    c.rect(0, 0, 1, 1, b'R').rect(0, 1, 1, 4, b'K');
+    c.rect(3, 0, 4, 1, b'k').rect(2, 1, 5, 4, b'M').put(3, 2, b'H');
+    c.rect(6, 2, 10, 4, b'y').rect(7, 2, 9, 3, b'p');
+    c.rect(11, 3, 14, 4, b'k').put(11, 2, b'k');
+    c.put(13, 2, b'k');
+    c.done()
+});
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Exercise {
+    Yoga,
+    Run,
+    Rope,
+    Weights,
+    Squat,
+    Stretch,
+    Aerobic,
+    Bike,
+}
+
+impl Exercise {
+    pub const ALL: [Exercise; 8] = [
+        Exercise::Yoga,
+        Exercise::Run,
+        Exercise::Rope,
+        Exercise::Weights,
+        Exercise::Squat,
+        Exercise::Stretch,
+        Exercise::Aerobic,
+        Exercise::Bike,
+    ];
+
+    /// How long one session lasts (s).
+    pub fn duration(self) -> f32 {
+        match self {
+            Exercise::Yoga => 32.0,
+            Exercise::Run | Exercise::Rope => 20.0,
+            Exercise::Weights | Exercise::Squat => 18.0,
+            Exercise::Stretch => 16.0,
+            Exercise::Aerobic | Exercise::Bike => 26.0,
+        }
+    }
+
+    /// Energy spent per second.
+    pub fn effort(self) -> f32 {
+        match self {
+            Exercise::Yoga | Exercise::Stretch => 0.25,
+            Exercise::Squat | Exercise::Weights => 0.6,
+            _ => 0.8,
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum SceneKind {
+    /// Human: desk, chair, laptop, lamp, books, cup.
+    Desk,
+    /// Human: bathtub with a shower curtain.
+    Tub,
+    /// Human: dining table, chair, food.
+    Dining,
+    /// Human: bed, nightstand, lamp, clock.
+    Bed,
+    /// Animal: sleeping basket.
+    PetBed,
+    /// Animal: wash basin the user drags the pet into.
+    Basin,
+    Gym(Exercise),
+    /// Human: TV with a game and a bean bag.
+    Console,
+    /// Human: dressing table with a mirror and make-up.
+    Vanity,
+}
+
+/// A group of furniture placed on the ground for one activity. The pet's spot is (x, y);
+/// everything else is drawn relative to it on back (behind the pet) and front layers.
+pub struct Scene {
+    pub kind: SceneKind,
+    pub x: f32,
+    pub y: f32,
+    hwnd: usize,
+    win: (i32, i32),
+    /// 0 = open, 1 = closed (shower curtain).
+    pub curtain: f32,
+    /// 0 = folded, 1 = up to the chin.
+    pub blanket: f32,
+    pub lamp: bool,
+    /// Food left on the plate, 1..0.
+    pub food: f32,
+    pub dish: u8,
+    /// The cup stands on the desk (false while the pet holds it).
+    pub cup: bool,
+    pub spilled: bool,
+    /// Game screen: None = playing, Some(true) = won, Some(false) = lost.
+    pub result: Option<bool>,
+    /// Basin foam from scrubbing, 0..1.
+    pub foam: f32,
+    clock: f32,
+}
+
+/// Overlay slots used by scenes (see `Props::views` for the others).
+pub const SLOT_BACK: u32 = 40;
+pub const SLOT_FRONT: u32 = 41;
+pub const SLOT_LAMP: u32 = 42;
+
+impl Scene {
+    pub fn new(kind: SceneKind, x: f32, y: f32, hwnd: usize) -> Self {
+        let win = world::window_edge(hwnd).map(|(l, _, t)| (l, t)).unwrap_or((0, 0));
+        Scene {
+            kind,
+            x,
+            y,
+            hwnd,
+            win,
+            curtain: 0.0,
+            blanket: 0.0,
+            lamp: true,
+            food: 1.0,
+            dish: 0,
+            cup: true,
+            spilled: false,
+            result: None,
+            foam: 0.0,
+            clock: 0.0,
+        }
+    }
+
+    /// Window the scene stands on (0 = the floor).
+    pub fn hwnd(&self) -> usize {
+        self.hwnd
+    }
+
+    /// Ground under the scene, `half` px to each side of the pet's spot.
+    pub fn surface(&self, half: f32) -> Surface {
+        Surface { hwnd: self.hwnd, left: (self.x - half) as i32, right: (self.x + half) as i32, y: self.y as i32 }
+    }
+
+    /// Room the scene needs around the pet's spot, in dots (left, right).
+    pub fn extent(kind: SceneKind) -> (f32, f32) {
+        match kind {
+            SceneKind::Desk => (25.0, 17.0),
+            SceneKind::Tub => (17.0, 17.0),
+            SceneKind::Dining => (18.0, 18.0),
+            SceneKind::Bed => (26.0, 27.0),
+            SceneKind::PetBed => (20.0, 20.0),
+            SceneKind::Basin => (17.0, 17.0),
+            SceneKind::Gym(Exercise::Aerobic) => (24.0, 12.0),
+            SceneKind::Gym(_) => (15.0, 15.0),
+            SceneKind::Console => (32.0, 12.0),
+            SceneKind::Vanity => (18.0, 16.0),
+        }
+    }
+
+    /// Dots the pet is drawn below (+) or above (-) its spot: sitting behind a desk, in a tub, on a bed.
+    pub fn sink(&self) -> f32 {
+        match self.kind {
+            SceneKind::Desk | SceneKind::Dining | SceneKind::Vanity => 2.0,
+            SceneKind::Tub => 4.0,
+            SceneKind::Bed => -6.0,
+            SceneKind::PetBed => 2.0,
+            SceneKind::Basin => 3.0,
+            SceneKind::Gym(Exercise::Bike) => 3.0,
+            _ => 0.0,
+        }
+    }
+
+    /// Follows the window the scene stands on. Returns false when that window is gone.
+    pub fn update(&mut self, dt: f32) -> bool {
+        self.clock += dt;
+        if self.hwnd == 0 {
+            return true;
+        }
+        match world::window_edge(self.hwnd) {
+            None => false,
+            Some((l, _, t)) => {
+                let (dx, dy) = (l - self.win.0, t - self.win.1);
+                self.x += dx as f32;
+                self.y += dy as f32;
+                self.win = (l, t);
+                true
+            }
+        }
+    }
+
+    /// Redraw rate the scene's own animation needs.
+    pub fn interval(&self) -> f32 {
+        match self.kind {
+            SceneKind::Console | SceneKind::Gym(Exercise::Aerobic) => 0.2,
+            SceneKind::Tub | SceneKind::Basin | SceneKind::Desk | SceneKind::Vanity => 0.33,
+            _ => 1.0,
+        }
+    }
+
+    pub fn views(&self, s: f32) -> Vec<(u32, View)> {
+        let tick = (self.clock * 3.0) as u64;
+        let mut back = Comp::new(1);
+        let mut front = Comp::new(2);
+        let mut lamp = None;
+        match self.kind {
+            SceneKind::Desk => {
+                back.add(chair(), 0, 0);
+                front.add(desk(), -4, 0);
+                front.add(laptop_back(tick as usize % 2), -10, -7);
+                front.add(desk_lamp(), -20, -7);
+                front.add(books(), 12, -7);
+                if self.spilled {
+                    front.add(cup(2), 9, -7);
+                } else if self.cup {
+                    front.add(cup(tick as usize % 2), 8, -7);
+                }
+            }
+            SceneKind::Tub => {
+                front.add(tub(), 0, 0);
+                front.add(foam(tick as usize % 4), 0, -8);
+                let step = (self.curtain * 6.0).round() as usize;
+                front.add(curtain(step), 1, -8);
+            }
+            SceneKind::Dining => {
+                back.add(chair(), 0, 0);
+                front.add(table(), 0, 0);
+                front.add(plate(), 0, -8);
+                if self.food > 0.0 {
+                    let amount = if self.food > 0.5 { 0 } else { 1 };
+                    front.add(food(self.dish as usize * 2 + amount), 0, -10);
+                }
+                front.add(soup(), -10, -8);
+                front.add(glass(), 9, -8);
+                front.add(chopsticks(), 13, -8);
+            }
+            SceneKind::Bed => {
+                back.add(bed(), -5, 0);
+                back.add(nightstand(), 21, 0);
+                back.add(clock(), 18, -9);
+                let step = (self.blanket * 8.0).round() as usize;
+                let w = 5 + step as i32 * 2;
+                front.add(blanket(step), -16 + w / 2, -3);
+                lamp = Some(View::single(lamp_art(self.lamp), self.lamp as u32, 0.0, 0.0));
+            }
+            SceneKind::PetBed => {
+                back.add(basket_back(), 0, 0);
+                front.add(basket_front(), 0, 0);
+            }
+            SceneKind::Basin => {
+                back.add(basin_back(), 0, -6);
+                front.add(basin_front(), 0, 0);
+                if self.foam > 0.05 {
+                    front.add(basin_foam(tick as usize % 4), 0, -6);
+                }
+            }
+            SceneKind::Gym(ex) => match ex {
+                Exercise::Yoga | Exercise::Stretch => {
+                    back.add(mat(), 0, 0);
+                }
+                Exercise::Aerobic => {
+                    back.add(mat(), 0, 0);
+                    back.add(boombox(tick as usize % 2), -18, 0);
+                }
+                Exercise::Bike => {
+                    front.add(bike_front(), 0, 0);
+                }
+                _ => {}
+            },
+            SceneKind::Vanity => {
+                back.add(chair(), 0, 0);
+                front.add(vanity(), -2, 0);
+                front.add(mirror(tick as usize % 2), -11, -7);
+                front.add(makeup(), 7, -7);
+            }
+            SceneKind::Console => {
+                back.add(beanbag(), 0, 0);
+                let screen = match self.result {
+                    Some(true) => 4,
+                    Some(false) => 5,
+                    None => (self.clock * 5.0) as usize % 4,
+                };
+                back.add(tv(screen), -22, 0);
+            }
+        }
+        let mut out = Vec::new();
+        if let Some(v) = back.view(self.x, self.y, s, Layer::Back) {
+            out.push((SLOT_BACK, v));
+        }
+        if let Some(v) = front.view(self.x, self.y, s, Layer::Front) {
+            out.push((SLOT_FRONT, v));
+        }
+        if let Some(mut v) = lamp {
+            v.x = self.x + 23.0 * s;
+            v.y = self.y - 9.0 * s;
+            out.push((SLOT_LAMP, v.clickable()));
+        }
+        out
+    }
+}
+
+fn lamp_art(on: bool) -> Art {
+    lamp(on as usize)
+}
+
+/// Equipment the pet holds or that moves with it, drawn in front of the pet.
+pub enum Gear {
+    /// Jump rope at turning phase 0..5.
+    Rope(usize),
+    /// Barbell held at `up` dots above the feet.
+    Barbell(i32),
+    Gamepad(i32),
+    /// Dream bubble: content, frame, direction the head faces.
+    Dream(usize, usize, i32),
+}
+
+impl Gear {
+    /// `h` = pet height in dots.
+    pub fn comp(&self, h: i32, half_w: i32) -> (Comp, Layer) {
+        let mut c = Comp::new(3);
+        match *self {
+            Gear::Rope(p) => {
+                c.add(rope(h, p), 0, 1);
+            }
+            Gear::Barbell(up) => {
+                c.add(barbell(), 0, -up);
+            }
+            Gear::Gamepad(up) => {
+                c.add(gamepad(), 0, -up);
+            }
+            Gear::Dream(content, f, dir) => {
+                c.add(dream(content * 4 + f % 4), dir * (half_w / 2 + 8), -h - 2);
+            }
+        }
+        (c, Layer::Front)
+    }
+}
+
+#[cfg(test)]
+mod preview {
+    use super::*;
+    use crate::character::{blit_rows, Character, Key};
+
+    fn blend(dst: &mut [u32], dw: usize, dh: usize, src: &[u32], sw: usize, sh: usize, ox: i32, oy: i32, clip_h: usize) {
+        for y in 0..sh.min(clip_h) {
+            for x in 0..sw {
+                let c = src[y * sw + x];
+                let a = c >> 24;
+                let (px, py) = (ox + x as i32, oy + y as i32);
+                if a == 0 || px < 0 || py < 0 || px as usize >= dw || py as usize >= dh {
+                    continue;
+                }
+                let d = &mut dst[py as usize * dw + px as usize];
+                let mix = |sh: u32| (((c >> sh) & 0xFF) + ((*d >> sh) & 0xFF) * (255 - a) / 255).min(255) << sh;
+                *d = 0xFF00_0000 | mix(16) | mix(8) | mix(0);
+            }
+        }
+    }
+
+    fn draw_view(dst: &mut [u32], dw: usize, dh: usize, v: &View, s: usize) {
+        let (w, h) = (v.w * s, v.h * s);
+        let mut buf = vec![0u32; w * h];
+        for p in &v.parts {
+            blit_rows(&mut buf, w, h, p.rows, p.x * s as i32, p.y * s as i32, s as i32);
+        }
+        let (x, y) = ((v.x - w as f32 / 2.0).round() as i32, (v.y - h as f32).round() as i32);
+        blend(dst, dw, dh, &buf, w, h, x, y, h);
+    }
+
+    /// Exports every scene with the pet in place: `MPETS_PREVIEW=dir cargo test scene_preview -- --ignored`
+    #[test]
+    #[ignore]
+    fn scene_preview() {
+        let dir = std::env::var("MPETS_PREVIEW").expect("MPETS_PREVIEW");
+        let person = Character::person(1, &crate::look::Look::for_gender(false));
+        let woman = Character::person(1, &crate::look::Look::for_gender(true));
+        let cat = Character::cat(1);
+        let person3d = Character::person_3d(1, &crate::look::Look::for_gender(false));
+        let cat3d = Character::cat_3d(1);
+        let shots: Vec<(&str, SceneKind, &Character, Key, Option<Gear>, f32, f32)> = vec![
+            ("desk", SceneKind::Desk, &person, Key::Type0, None, 0.0, 0.0),
+            ("tub", SceneKind::Tub, &person, Key::Scrub0, None, 1.0, 0.0),
+            ("tub_open", SceneKind::Tub, &person, Key::Scrub1, None, 0.0, 0.0),
+            ("dining", SceneKind::Dining, &person, Key::Spoon, None, 0.0, 0.0),
+            ("bed", SceneKind::Bed, &person, Key::Sleep, None, 0.0, 1.0),
+            ("console", SceneKind::Console, &person, Key::Pad0, Some(Gear::Gamepad(9)), 0.0, 0.0),
+            ("vanity", SceneKind::Vanity, &woman, Key::Comb, None, 0.0, 0.0),
+            ("rope", SceneKind::Gym(Exercise::Rope), &person, Key::Air, Some(Gear::Rope(0)), 0.0, 0.0),
+            ("weights", SceneKind::Gym(Exercise::Weights), &person, Key::ArmsUp, Some(Gear::Barbell(21)), 0.0, 0.0),
+            ("bike", SceneKind::Gym(Exercise::Bike), &person, Key::Pad0, None, 0.0, 0.0),
+            ("yoga", SceneKind::Gym(Exercise::Yoga), &person, Key::Tree, None, 0.0, 0.0),
+            ("aerobic", SceneKind::Gym(Exercise::Aerobic), &person, Key::ArmsOut, None, 0.0, 0.0),
+            ("petbed", SceneKind::PetBed, &cat, Key::Curl, Some(Gear::Dream(0, 1, 1)), 0.0, 0.0),
+            ("basin", SceneKind::Basin, &cat, Key::Alert, None, 0.0, 0.0),
+            ("desk3d", SceneKind::Desk, &person3d, Key::Type0, None, 0.0, 0.0),
+            ("tub3d", SceneKind::Tub, &person3d, Key::Scrub0, None, 0.0, 0.0),
+            ("dining3d", SceneKind::Dining, &person3d, Key::Spoon, None, 0.0, 0.0),
+            ("bed3d", SceneKind::Bed, &person3d, Key::Sleep, None, 0.0, 1.0),
+            ("console3d", SceneKind::Console, &person3d, Key::Pad0, Some(Gear::Gamepad(9)), 0.0, 0.0),
+            ("weights3d", SceneKind::Gym(Exercise::Weights), &person3d, Key::ArmsUp, Some(Gear::Barbell(21)), 0.0, 0.0),
+            ("bike3d", SceneKind::Gym(Exercise::Bike), &person3d, Key::Pad0, None, 0.0, 0.0),
+            ("petbed3d", SceneKind::PetBed, &cat3d, Key::Curl, Some(Gear::Dream(0, 1, 1)), 0.0, 0.0),
+        ];
+        let (cw, ch_) = (480usize, 300usize);
+        let ground = 270.0;
+        let mut sheet = image::RgbaImage::new((cw * 4) as u32, (ch_ * shots.len().div_ceil(4)) as u32);
+        for (i, (name, kind, chr, key, gear, curtain, blanket)) in shots.iter().enumerate() {
+            let s = chr.ps.max(2);
+            let mut canvas = vec![0xFFE8_ECF0u32; cw * ch_];
+            let mut sc = Scene::new(*kind, cw as f32 / 2.0, ground, 0);
+            sc.curtain = *curtain;
+            sc.blanket = *blanket;
+            sc.lamp = false;
+            let views = sc.views(s as f32);
+            for (_, v) in views.iter().filter(|(_, v)| v.layer == Layer::Back) {
+                draw_view(&mut canvas, cw, ch_, v, s);
+            }
+            let (pw, ph) = chr.window_size();
+            let mut buf = vec![0u32; pw * ph];
+            chr.compose(&mut buf, pw, ph, *key, chr.view_of(0.4), &[], 0);
+            let sink = (sc.sink() * s as f32) as i32;
+            let clip = if sink > 0 { ph - sink as usize } else { ph };
+            blend(&mut canvas, cw, ch_, &buf, pw, ph, (cw - pw) as i32 / 2, ground as i32 - ph as i32 + sink, clip);
+            if let Some(g) = gear {
+                let (bw, bh) = chr.body_px();
+                let (c, layer) = g.comp((bh / s as f32) as i32, (bw / 2.0 / s as f32) as i32);
+                if let Some(v) = c.view(cw as f32 / 2.0, ground + sink as f32, s as f32, layer) {
+                    draw_view(&mut canvas, cw, ch_, &v, s);
+                }
+            }
+            for (_, v) in views.iter().filter(|(_, v)| v.layer == Layer::Front) {
+                draw_view(&mut canvas, cw, ch_, v, s);
+            }
+            let (ox, oy) = ((i % 4 * cw) as u32, (i / 4 * ch_) as u32);
+            for (j, c) in canvas.iter().enumerate() {
+                sheet.put_pixel(ox + (j % cw) as u32, oy + (j / cw) as u32, image::Rgba([(c >> 16) as u8, (c >> 8) as u8, *c as u8, 255]));
+            }
+            let _ = name;
+        }
+        sheet.save(format!("{dir}/scenes.png")).unwrap();
+    }
+}
