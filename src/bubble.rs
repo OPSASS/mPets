@@ -112,13 +112,17 @@ impl BubbleMenu {
         } else {
             // Arcs fanned out toward open space: over the head unless an edge is closer there.
             let fan = 120.0 * k + 3.0 * spacing;
+            // Over the head when there is room, else below it, else to the roomier side; leaning
+            // away from a near side edge.
+            let lean = if room[2] < fan { 1.0 } else if room[3] < fan { -1.0 } else { 0.0 };
             let dir = if room[1] > fan {
-                let tilt = if room[2] < fan { PI / 4.0 } else if room[3] < fan { -PI / 4.0 } else { 0.0 };
-                -PI / 2.0 + tilt
-            } else if room[2].max(room[3]) > fan {
-                if room[3] >= room[2] { 0.0 } else { PI }
+                -PI / 2.0 + lean * PI / 4.0
+            } else if room[0] > fan {
+                PI / 2.0 - lean * PI / 4.0
+            } else if room[3] >= room[2] {
+                0.0
             } else {
-                PI / 2.0
+                PI
             };
             let rows = if n > 6 { 2 } else { 1 };
             let first = n.div_ceil(rows);
@@ -484,6 +488,7 @@ mod preview {
             ("bubble_left", (40.0, 1000.0), 0..7),
             ("bubble_right", (1890.0, 600.0), 0..7),
             ("bubble_topleft", (50.0, 40.0), 0..7),
+            ("bubble_top_edge", (900.0, 60.0), 0..7),
             ("bubble_middle", (900.0, 500.0), 0..7),
         ] {
             let mut its = Vec::new();

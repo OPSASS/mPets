@@ -19,18 +19,24 @@ const RATE: u32 = 22050;
 const MAX_SECS: f32 = 6.0;
 
 /// The pet's actions that can get their own voice: sound, label, picture of the pet doing it.
-pub const ACTIONS: [(Sfx, &str, &str, Key); 12] = [
+pub const ACTIONS: [(Sfx, &str, &str, Key); 18] = [
     (Sfx::Meow, "meow", "Kêu, chào", Key::Wave0),
-    (Sfx::Happy, "happy", "Vui vẻ", Key::Happy),
-    (Sfx::Sad, "sad", "Buồn", Key::Sad),
+    (Sfx::Happy, "happy", "Vui vẻ, cười", Key::Happy),
+    (Sfx::Hum, "hum", "Ngân nga", Key::Tilt),
+    (Sfx::Purr, "petted", "Được vuốt ve", Key::Shy),
+    (Sfx::Sad, "sad", "Buồn, khóc", Key::Sad),
     (Sfx::Startle, "startle", "Giật mình", Key::Alert),
     (Sfx::Hiss, "angry", "Tức giận", Key::Angry),
-    (Sfx::Purr, "petted", "Được vuốt ve", Key::Shy),
+    (Sfx::Growl, "growl", "Gầm gừ", Key::Shake1),
     (Sfx::Munch, "eat", "Ăn", Key::Eat0),
     (Sfx::Yawn, "yawn", "Ngáp", Key::Yawn),
     (Sfx::Snore, "sleep", "Ngủ, ngáy", Key::Sleep),
-    (Sfx::Play, "play", "Chơi đùa", Key::Crouch),
+    (Sfx::Play, "play", "Chơi đùa", Key::Paw),
     (Sfx::Sneeze, "sneeze", "Hắt hơi", Key::Shake0),
+    (Sfx::Cough, "cough", "Ho", Key::Tired),
+    (Sfx::Splash, "splash", "Tắm, té nước", Key::Scrub0),
+    (Sfx::Step, "step", "Bước chân", Key::Walk0),
+    (Sfx::Drop, "drop", "Rơi, đặt đồ", Key::Air),
     (Sfx::Coin, "coin", "Nhận xu", Key::ArmsUp),
 ];
 
@@ -215,8 +221,8 @@ impl Recorder {
     }
 }
 
-const W: i32 = 372;
-const COLS: i32 = 3;
+const COLS: i32 = 4;
+const W: i32 = 8 * 2 + COLS * 116 + (COLS - 1) * 6;
 const CARD: (i32, i32) = (116, 66);
 const GRID: (i32, i32) = (8, 62);
 type Rect = (i32, i32, i32, i32);
