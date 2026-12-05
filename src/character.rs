@@ -2151,6 +2151,47 @@ fn swing_limb(o: &mut Frame, src: &Frame, l: &Limb, off: (i32, i32), side: f32, 
             }
         }
     }
+    let bones = [((px, py), e), (e, hand)];
+    let near = |x: i32, y: i32| {
+        bones.iter().any(|&(a0, a1)| {
+            let (sx, sy) = (a1.0 - a0.0, a1.1 - a0.1);
+            let (fx, fy) = (x as f32 + 0.5 - a0.0, y as f32 + 0.5 - a0.1);
+            let t = ((fx * sx + fy * sy) / (sx * sx + sy * sy).max(1.0)).clamp(0.0, 1.0);
+            (fx - sx * t).hypot(fy - sy * t) <= rad + 3.0
+        })
+    };
+    let xs = [px, e.0, hand.0];
+    let ys = [py, e.1, hand.1];
+    let pad = rad + 4.0;
+    let bx = (xs.iter().copied().fold(f32::MAX, f32::min) - pad) as i32..(xs.iter().copied().fold(f32::MIN, f32::max) + pad) as i32;
+    let by = (ys.iter().copied().fold(f32::MAX, f32::min) - pad) as i32..(ys.iter().copied().fold(f32::MIN, f32::max) + pad) as i32;
+    smooth_outline(o, bx, by, near);
+}
+
+/// Evens out a stair-stepped outline inside a box: fills notches from their neighbours'
+/// colours and trims lone spikes, for pixels where `near` holds.
+fn smooth_outline(o: &mut Frame, bx: std::ops::Range<i32>, by: std::ops::Range<i32>, near: impl Fn(i32, i32) -> bool) {
+    const N8: [(i32, i32); 8] = [(1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (-1, 1), (1, -1), (-1, -1)];
+    for _ in 0..3 {
+        let src = o.clone();
+        let solid = |x: i32, y: i32| src.get(x, y) >> 24 >= 0x80;
+        for y in by.clone() {
+            for x in bx.clone() {
+                if !near(x, y) {
+                    continue;
+                }
+                let around: Vec<u32> = N8.iter().map(|(dx, dy)| src.get(x + dx, y + dy)).filter(|&c| c >> 24 >= 0x80).collect();
+                let here = src.get(x, y);
+                let pinched = (solid(x - 1, y) && solid(x + 1, y)) || (solid(x, y - 1) && solid(x, y + 1));
+                if !solid(x, y) && (around.len() >= 5 || (pinched && around.len() >= 3)) {
+                    let avg = |sh: u32| (around.iter().map(|c| (c >> sh) & 0xFF).sum::<u32>() / around.len() as u32) << sh;
+                    o.set(x, y, avg(24) | avg(16) | avg(8) | avg(0));
+                } else if here != 0 && around.len() <= 3 {
+                    o.set(x, y, 0);
+                }
+            }
+        }
+    }
 }
 
 /// Poses the arms found in a photo; `(0, 0)` leaves an arm as it is.
@@ -2168,7 +2209,56 @@ fn pose_limbs(f: &Frame, arms: &[Option<Limb>; 2], left: (f32, f32), right: (f32
         }
     }
     drop_specks(&mut o, 6);
+    fill_pinholes(&mut o, 12);
     trim_sym(trim_top(o))
+}
+
+/// Fills see-through holes of at most `max` pixels that are closed in by the figure (gaps
+/// left where a turned arm meets the body), with the colour around them.
+fn fill_pinholes(f: &mut Frame, max: usize) {
+    let solid = |f: &Frame, i: usize| f.px[i] >> 24 >= 0x80;
+    let mut seen = vec![false; f.w * f.h];
+    for start in 0..f.px.len() {
+        if seen[start] || solid(f, start) {
+            continue;
+        }
+        let mut part = vec![start];
+        let mut stack = vec![start];
+        let mut open = false;
+        seen[start] = true;
+        while let Some(i) = stack.pop() {
+            let (x, y) = ((i % f.w) as i32, (i / f.w) as i32);
+            for (dx, dy) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
+                let (nx, ny) = (x + dx, y + dy);
+                if nx < 0 || ny < 0 || nx as usize >= f.w || ny as usize >= f.h {
+                    open = true;
+                    continue;
+                }
+                let j = ny as usize * f.w + nx as usize;
+                if !seen[j] && !solid(f, j) {
+                    seen[j] = true;
+                    stack.push(j);
+                    part.push(j);
+                }
+            }
+        }
+        if open || part.len() > max {
+            continue;
+        }
+        for _ in 0..part.len() {
+            for &i in &part {
+                if solid(f, i) {
+                    continue;
+                }
+                let (x, y) = ((i % f.w) as i32, (i / f.w) as i32);
+                let around: Vec<u32> = [(1, 0), (-1, 0), (0, 1), (0, -1)].iter().map(|(dx, dy)| f.get(x + dx, y + dy)).filter(|&c| c >> 24 >= 0x80).collect();
+                if !around.is_empty() {
+                    let avg = |sh: u32| (around.iter().map(|c| (c >> sh) & 0xFF).sum::<u32>() / around.len() as u32) << sh;
+                    f.px[i] = avg(24) | avg(16) | avg(8) | avg(0);
+                }
+            }
+        }
+    }
 }
 
 /// Removes loose bits of at most `max` pixels (crumbs left where an arm was lifted away).
