@@ -1339,7 +1339,7 @@ impl App {
                     }
                     (0, false) => props.settle_bowl(&self.world),
                     (props::SLOT_PEN, true) => props.laser = None,
-                    (props::SLOT_BROOM, true) => props.broom = None,
+                    (props::SLOT_BROOM, true) => props.put_broom_away(),
                     (props::SLOT_BROOM, false) => {
                         if let Some(b) = &mut props.broom {
                             b.held = false;
@@ -2249,10 +2249,10 @@ impl App {
             cmd::BROOM => {
                 // The broom comes out next to the cursor: pick it up and sweep.
                 if props.broom.is_some() {
-                    props.broom = None;
+                    props.put_broom_away();
                 } else {
                     let c = win::cursor();
-                    props.broom = Some(props::Broom { pos: (c.0 + 40.0, c.1), vy: 0.0, resting: false, held: false });
+                    props.broom = Some(props::Broom { pos: (c.0 + 40.0, c.1), vy: 0.0, resting: false, held: false, tilt: props::Tilt::default(), auto: false });
                 }
             }
             cmd::LASER => {

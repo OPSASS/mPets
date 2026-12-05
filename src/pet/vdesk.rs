@@ -167,7 +167,8 @@ impl<'a> V<'a> {
             pet,
             props,
             mis: Mischief::new(),
-            rng: Rng::new(),
+            // MPETS_SEED replays one run.
+            rng: std::env::var("MPETS_SEED").ok().and_then(|s| s.parse().ok()).map_or_else(Rng::new, Rng::seeded),
             inp,
             t: 0.0,
             tr: Track { last_facing: 1.0, ..Default::default() },
@@ -273,7 +274,7 @@ impl<'a> V<'a> {
         }
         self.tr.flips.retain(|f| t - f < 2.0);
         if self.tr.flips.len() > 6 {
-            bad.push(("facing_jitter", format!("mode={mode:?} act={:?} x={:.0}", self.pet.activity, self.pet.x)));
+            bad.push(("facing_jitter", format!("mode={mode:?} act={:?} play={:?} x={:.0} cursor={:?}", self.pet.activity, self.pet.play_kind, self.pet.x, self.inp.cursor)));
             self.tr.flips.clear();
         }
         let p = &self.pet;

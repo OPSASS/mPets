@@ -394,8 +394,8 @@ impl FakeCursor {
 pub enum MarkKind {
     /// A dug hole.
     Hole,
-    /// A muddy paw print (mirrored for the other foot).
-    Print(bool),
+    /// A muddy paw print, toes pointing the way the pet walked (0 = up, then clockwise in 45° steps).
+    Print(u8),
 }
 
 pub struct Mark {
@@ -413,11 +413,68 @@ pub const SLOT_BROOM: u32 = 8;
 
 const HOLE: &[&str] = &["...bbbbbbbb...", ".bbdSSSSSSdbb.", "bdSSjjjjjjSSdb", ".bbdSSSSSSdbb.", "...bbbbbbbb..."];
 const HOLE_FADE: &[&str] = &["...b.b.b.b....", ".b.d.S.S.S.b..", "b.S.j.j.j.S.d.", ".b.d.S.S.S.b..", "...b.b.b.b...."];
-const PRINT: &[&str] = &[".d.d.", "d...d", ".ddd.", ".ddd."];
-const PRINT_MID: &[&str] = &[".d...", "....d", ".d.d.", "..d.."];
-const PRINT_LOW: &[&str] = &[".....", "....d", ".d...", "....."];
-const PRINT_R: &[&str] = &[".d.d.", "d...d", ".ddd.", ".ddd."];
+const PRINT: &[&str] = &["d.d", "...", "ddd", ".d."];
+const PRINT_MID: &[&str] = &["d..", "...", ".dd", ".d."];
+const PRINT_LOW: &[&str] = &["...", "...", ".d.", "..."];
+/// Paw prints are drawn at this fraction of the props' dot size.
+const PRINT_SCALE: f32 = 0.6;
 pub const BROOM: &[&str] = &["..b..", "..b..", "..b..", "..b..", "..b..", "..b..", ".KKK.", "KyyyK", "yyyyy", "yyyyy", "y.y.y"];
+
+/// Lean of a stick-like item in degrees: 0 upright, positive leans the top to the right,
+/// ±90 lies flat. Drawn in 45° steps.
+#[derive(Clone, Copy, Default, Debug)]
+pub struct Tilt {
+    pub angle: f32,
+    rate: f32,
+    target: f32,
+}
+
+impl Tilt {
+    pub fn leaning(angle: f32) -> Self {
+        Tilt { angle, rate: 0.0, target: angle }
+    }
+
+    /// Held in a hand or mouth: swings quickly to `to`.
+    fn hold(&mut self, to: f32, dt: f32) {
+        self.angle += (to - self.angle) * (dt * 14.0).min(1.0);
+        self.rate = 0.0;
+        self.target = to;
+    }
+
+    /// Landed: tips over and lies flat, or leans at 45° on something next to it (`lean` -1/1).
+    fn fall(&mut self, lean: f32, fallback: f32) {
+        self.target = if lean != 0.0 {
+            45.0 * lean
+        } else {
+            let side = if self.angle.abs() > 2.0 { self.angle.signum() } else { fallback };
+            90.0 * side
+        };
+    }
+
+    /// Toppling: speeds up like a falling stick, then bounces once and settles.
+    fn update(&mut self, dt: f32) {
+        let d = self.target - self.angle;
+        if d.abs() < 0.5 && self.rate.abs() < 30.0 {
+            self.angle = self.target;
+            self.rate = 0.0;
+            return;
+        }
+        self.rate += d.signum() * 900.0 * dt;
+        self.angle += self.rate * dt;
+        if (self.target - self.angle).signum() != d.signum() {
+            self.angle = self.target;
+            self.rate = -self.rate * 0.25;
+        }
+    }
+
+    fn moving(&self) -> bool {
+        self.rate != 0.0 || self.angle != self.target
+    }
+
+    fn step(&self) -> usize {
+        (self.angle / 45.0).round().rem_euclid(8.0) as usize
+    }
+}
 
 /// The broom: sweeps dirt and pet mischief away.
 pub struct Broom {
@@ -425,6 +482,9 @@ pub struct Broom {
     pub vy: f32,
     pub resting: bool,
     pub held: bool,
+    pub tilt: Tilt,
+    /// Brought out by itself because of dirt; it goes away once everything is clean.
+    pub auto: bool,
 }
 
 /// Who has the laser pointer.
@@ -445,9 +505,12 @@ pub struct Laser {
     pub resting: bool,
     pub dot: Option<(f32, f32)>,
     pub holder: Holder,
+    pub tilt: Tilt,
 }
 
 pub const LASER_PEN: &[&str] = &["KKKKKKKKK.", "KGGGGGGBKR", "KKKKKKKKK."];
+/// The pen standing up, emitter on top.
+const LASER_PEN_UP: &[&str] = &[".R.", "KKK", "KBK", "KGK", "KGK", "KGK", "KGK", "KGK", "KGK", "KKK"];
 const LASER_DOT: &[&str] = &[".RR.", "RHHR", "RHHR", ".RR."];
 pub const SLOT_PEN: u32 = 6;
 pub const SLOT_DOT: u32 = 7;
@@ -501,6 +564,8 @@ pub struct Props {
     pub laser: Option<Laser>,
     pub marks: Vec<Mark>,
     pub broom: Option<Broom>,
+    /// The user put the broom away while there was still dirt: don't bring it back until clean.
+    broom_away: bool,
 }
 
 impl Props {
@@ -523,6 +588,7 @@ impl Props {
             laser: None,
             marks: Vec::new(),
             broom: None,
+            broom_away: false,
         }
     }
 
@@ -604,30 +670,78 @@ impl Props {
             m.age += dt;
         }
         self.marks.retain(|m| m.age < if m.kind == MarkKind::Hole { HOLE_LIFE } else { PRINT_LIFE });
-        if let Some(b) = self.broom.as_mut().filter(|b| !b.held && !b.resting) {
-            b.vy = (b.vy + GRAVITY * dt).min(2600.0);
-            let prev = b.pos.1;
-            b.pos.1 += b.vy * dt;
-            if let Some(s) = land(self_floor, world, b.pos.0, prev, b.pos.1) {
-                b.pos.1 = s.y as f32;
-                b.resting = true;
-            } else if b.pos.1 > world.virt.bottom as f32 {
-                b.pos.1 = world.virt.bottom as f32;
-                b.resting = true;
+        // Holes or prints on screen: the broom waits in the bottom-right corner of the main monitor.
+        if self.marks.is_empty() {
+            self.broom_away = false;
+            if self.broom.as_ref().is_some_and(|b| b.auto && !b.held) {
+                self.broom = None;
             }
+        } else if self.broom.is_none() && !self.broom_away {
+            let work = world.monitor_at(0, 0).or_else(|| world.monitors.first().copied()).map_or(world.virt, |m| m.work);
+            // Propped against the screen edge.
+            self.broom = Some(Broom { pos: (work.right as f32 - 6.0 * self.s, work.bottom as f32), vy: 0.0, resting: true, held: false, tilt: Tilt::leaning(45.0), auto: true });
+        }
+        let mut broom_landed = None;
+        if let Some(b) = &mut self.broom {
+            if b.held {
+                b.tilt.hold(0.0, dt);
+            } else if !b.resting {
+                b.vy = (b.vy + GRAVITY * dt).min(2600.0);
+                let prev = b.pos.1;
+                b.pos.1 += b.vy * dt;
+                if let Some(s) = land(self_floor, world, b.pos.0, prev, b.pos.1) {
+                    b.pos.1 = s.y as f32;
+                    b.resting = true;
+                } else if b.pos.1 > world.virt.bottom as f32 {
+                    b.pos.1 = world.virt.bottom as f32;
+                    b.resting = true;
+                }
+                if b.resting {
+                    broom_landed = Some(b.pos);
+                }
+            }
+            b.tilt.update(dt);
         }
         // The laser pen falls when nobody holds it.
-        if let Some(l) = self.laser.as_mut().filter(|l| l.holder == Holder::Nobody && !l.resting) {
-            l.dot = None;
-            l.vy = (l.vy + GRAVITY * dt).min(2600.0);
-            let prev = l.pen.1;
-            l.pen.1 += l.vy * dt;
-            if let Some(s) = land(self_floor, world, l.pen.0, prev, l.pen.1) {
-                l.pen.1 = s.y as f32;
-                l.resting = true;
-            } else if l.pen.1 > world.virt.bottom as f32 {
-                l.pen.1 = world.virt.bottom as f32;
-                l.resting = true;
+        let mut pen_landed = None;
+        if let Some(l) = &mut self.laser {
+            match l.holder {
+                Holder::User => l.tilt.hold(0.0, dt),
+                // In a pet's mouth it lies along the beam.
+                Holder::Pet(_) => {
+                    let side = l.dot.map_or(1.0, |d| if d.0 < l.pen.0 { -1.0 } else { 1.0 });
+                    l.tilt.hold(90.0 * side, dt);
+                }
+                Holder::Nobody if !l.resting => {
+                    l.dot = None;
+                    l.vy = (l.vy + GRAVITY * dt).min(2600.0);
+                    let prev = l.pen.1;
+                    l.pen.1 += l.vy * dt;
+                    if let Some(s) = land(self_floor, world, l.pen.0, prev, l.pen.1) {
+                        l.pen.1 = s.y as f32;
+                        l.resting = true;
+                    } else if l.pen.1 > world.virt.bottom as f32 {
+                        l.pen.1 = world.virt.bottom as f32;
+                        l.resting = true;
+                    }
+                    if l.resting {
+                        pen_landed = Some(l.pen);
+                    }
+                }
+                Holder::Nobody => {}
+            }
+            l.tilt.update(dt);
+        }
+        if let Some(at) = broom_landed {
+            let lean = self.lean_side(at, BROOM.len() as f32 * self.s, world, SLOT_BROOM);
+            if let Some(b) = &mut self.broom {
+                b.tilt.fall(lean, if (at.0 * 0.37).sin() < 0.0 { -1.0 } else { 1.0 });
+            }
+        }
+        if let Some(at) = pen_landed {
+            let lean = self.lean_side(at, LASER_PEN_UP.len() as f32 * self.s, world, SLOT_PEN);
+            if let Some(l) = &mut self.laser {
+                l.tilt.fall(lean, if (at.0 * 0.37).sin() < 0.0 { -1.0 } else { 1.0 });
             }
         }
         let r = self.ball_r();
@@ -816,7 +930,7 @@ impl Props {
 
     /// Leaves a hole or paw print at (x, y) (feet level).
     pub fn mark(&mut self, x: f32, y: f32, kind: MarkKind) {
-        if self.marks.len() >= 48 {
+        if self.marks.len() >= 64 {
             self.marks.remove(0);
         }
         self.marks.push(Mark { x, y, kind, age: 0.0 });
@@ -829,13 +943,53 @@ impl Props {
         n - self.marks.len()
     }
 
+    /// Which way a stick of length `len` standing at `at` leans: -1 or 1 toward the nearest thing
+    /// within reach on the same floor (another item or the screen edge), 0 when nothing is there.
+    fn lean_side(&self, at: (f32, f32), len: f32, world: &World, skip: u32) -> f32 {
+        let mut things: Vec<(f32, f32)> = Vec::new();
+        things.extend(self.bowl.as_ref().map(|b| (b.x, b.y)));
+        things.extend(self.ball.as_ref().filter(|b| !b.held).map(|b| (b.x, b.y)));
+        things.extend(self.bin.as_ref().map(|b| (b.x, b.y)));
+        things.extend(self.wc.as_ref().map(|w| (w.x, w.y)));
+        things.extend(self.gift.as_ref().map(|g| (g.x, g.y)));
+        things.extend(self.poops.iter().map(|p| (p.x, p.y)));
+        if skip != SLOT_PEN {
+            things.extend(self.laser.as_ref().filter(|l| l.holder == Holder::Nobody).map(|l| l.pen));
+        }
+        if skip != SLOT_BROOM {
+            things.extend(self.broom.as_ref().filter(|b| !b.held).map(|b| b.pos));
+        }
+        let reach = len * 0.8;
+        let near = things
+            .into_iter()
+            .filter(|&(x, y)| (y - at.1).abs() < 16.0 && (x - at.0).abs() < reach)
+            .min_by(|a, b| (a.0 - at.0).abs().total_cmp(&(b.0 - at.0).abs()));
+        if let Some((x, _)) = near {
+            return if x < at.0 { -1.0 } else { 1.0 };
+        }
+        let edge = world.monitor_at(at.0 as i32, at.1 as i32 - 1).map_or(world.virt, |m| m.work);
+        if at.0 - (edge.left as f32) < reach * 0.6 {
+            -1.0
+        } else if (edge.right as f32) - at.0 < reach * 0.6 {
+            1.0
+        } else {
+            0.0
+        }
+    }
+
+    /// The user puts the broom away (menu or bin).
+    pub fn put_broom_away(&mut self) {
+        self.broom = None;
+        self.broom_away = !self.marks.is_empty();
+    }
+
     /// Puts the laser pointer down near `at`; it falls to the floor.
     pub fn spawn_laser(&mut self, at: (f32, f32)) {
-        self.laser = Some(Laser { pen: at, vy: 0.0, resting: false, dot: None, holder: Holder::Nobody });
+        self.laser = Some(Laser { pen: at, vy: 0.0, resting: false, dot: None, holder: Holder::Nobody, tilt: Tilt::default() });
     }
 
     pub fn interval(&self) -> f32 {
-        if self.laser.as_ref().is_some_and(|l| l.dot.is_some() || !l.resting) {
+        if self.laser.as_ref().is_some_and(|l| l.dot.is_some() || !l.resting || l.tilt.moving()) || self.broom.as_ref().is_some_and(|b| b.tilt.moving()) {
             return 1.0 / 60.0;
         }
         let moving_ball = self.ball.as_ref().is_some_and(|b| !b.grounded() || b.vx != 0.0);
@@ -878,22 +1032,35 @@ impl Props {
             v.push((2, View::single(TOY, 0, t.x, t.y).clickable()));
         }
         for (i, m) in self.marks.iter().enumerate() {
-            let (rows, stage) = match m.kind {
-                MarkKind::Hole if m.age < HOLE_LIFE - 12.0 => (HOLE, 0),
-                MarkKind::Hole => (HOLE_FADE, 1),
-                MarkKind::Print(r) if m.age < PRINT_LIFE - 10.0 => (if r { PRINT_R } else { PRINT }, 2),
-                MarkKind::Print(_) if m.age < PRINT_LIFE - 5.0 => (PRINT_MID, 3),
-                MarkKind::Print(_) => (PRINT_LOW, 4),
+            let view = match m.kind {
+                MarkKind::Hole => {
+                    let (rows, stage) = if m.age < HOLE_LIFE - 12.0 { (HOLE, 0) } else { (HOLE_FADE, 1) };
+                    View::single(rows, stage, m.x, m.y + self.s * 1.5)
+                }
+                MarkKind::Print(dir) => {
+                    let rows = if m.age < PRINT_LIFE - 10.0 {
+                        PRINT
+                    } else if m.age < PRINT_LIFE - 5.0 {
+                        PRINT_MID
+                    } else {
+                        PRINT_LOW
+                    };
+                    let mut view = View::single(spun(rows, dir as usize), 0, m.x, m.y + self.s);
+                    view.ps = self.s * PRINT_SCALE;
+                    view
+                }
             };
-            v.push((MARK_SLOT + i as u32, View::single(rows, stage, m.x, m.y + self.s * 1.5)));
+            v.push((MARK_SLOT + i as u32, view));
         }
         if let Some(b) = &self.broom {
-            let mut view = View::single(BROOM, 0, b.pos.0, b.pos.1).clickable();
+            let step = b.tilt.step();
+            let mut view = View::single(spun(BROOM, step), step as u32, b.pos.0, b.pos.1).clickable();
             view.layer = Layer::Front;
             v.push((SLOT_BROOM, view));
         }
         if let Some(l) = &self.laser {
-            let mut pen = View::single(LASER_PEN, 0, l.pen.0, l.pen.1).clickable();
+            let step = l.tilt.step();
+            let mut pen = View::single(spun(LASER_PEN_UP, step), step as u32, l.pen.0, l.pen.1).clickable();
             pen.layer = Layer::Front;
             v.push((SLOT_PEN, pen));
             if let Some((x, y)) = l.dot {

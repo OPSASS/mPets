@@ -400,8 +400,9 @@ impl Pet {
                     self.phase = PH_MAIN;
                     self.phase_t = rng.range(5.0, 12.0);
                 }
-                // Small cursor wiggles right in front do not make it turn back and forth.
-                if dx.abs() > 25.0 {
+                // Small cursor wiggles right in front do not make it turn back and forth, nor does
+                // being stroked (the hand on its tail is not something to look at).
+                if dx.abs() > 25.0 && !inp.hover {
                     self.facing = dx.signum();
                 }
                 self.ensure(Mode::Sit);

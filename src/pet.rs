@@ -421,9 +421,10 @@ pub struct Pet {
     /// Wants to kick the other pet's toy this way (the app applies it to that toy).
     pub want_kick: Option<f32>,
     toy_cd: f32,
-    /// Seconds of muddy paws left after digging (paw prints while walking).
-    muddy: f32,
-    print_t: f32,
+    /// Muddy paw prints left to leave after digging or stepping into a hole.
+    pub muddy: u8,
+    /// Where the last paw print was left (or the walk started), to space and aim the next one.
+    print_from: (f32, f32),
     print_foot: bool,
     /// Dog fetch: 0 off, 1 carrying the ball to the cursor, 2 waiting for the next throw.
     fetch: u8,
@@ -462,7 +463,7 @@ pub struct Pet {
     liked: bool,
     ex: Exercise,
     ball_kind: BallKind,
-    play_kind: PlayKind,
+    pub play_kind: PlayKind,
     /// Walking speed factor for this stroll (>1.6 = running).
     pace: f32,
     /// Seconds spent chasing / carrying the cursor in this bout.
@@ -576,8 +577,8 @@ impl Pet {
             roam_yaw: None,
             want_kick: None,
             toy_cd: 0.0,
-            muddy: 0.0,
-            print_t: 0.0,
+            muddy: 0,
+            print_from: (0.0, 0.0),
             print_foot: false,
             fetch: 0,
             fetch_t: 0.0,
@@ -2073,15 +2074,28 @@ impl Pet {
 
         // Muddy paws after digging: a trail of prints that fade away.
         let walking = matches!(self.mode, Mode::Walk | Mode::Chase | Mode::Hunt | Mode::Grab | Mode::Carry);
-        if self.muddy > 0.0 {
-            self.muddy -= dt;
-            self.print_t -= dt;
-            if walking && self.ground.is_some() && self.print_t <= 0.0 {
-                self.print_t = 0.28;
-                self.print_foot = !self.print_foot;
-                let off = if self.print_foot { -self.half_w * 0.25 } else { self.half_w * 0.15 };
-                props.mark(self.x + off, self.y, MarkKind::Print(self.facing < 0.0));
+        if walking && self.ground.is_some() {
+            // Walking through a hole muddies the paws again.
+            let hole_w = 7.0 * props.s;
+            if self.muddy < 10 && props.marks.iter().any(|m| m.kind == MarkKind::Hole && (m.x - self.x).abs() < hole_w && (m.y - self.y).abs() < 8.0) {
+                self.muddy = rng.range(15.0, 21.0) as u8;
             }
+            let (dx, dy) = (self.x - self.print_from.0, self.y - self.print_from.1);
+            let d = (dx * dx + dy * dy).sqrt();
+            let stride = (self.half_w * 0.45).clamp(9.0, 20.0);
+            if self.muddy == 0 || d > stride * 4.0 {
+                self.print_from = (self.x, self.y);
+            } else if d >= stride {
+                // Toes point along the walk; the feet alternate either side of the path.
+                let dir = ((dy.atan2(dx).to_degrees() + 90.0) / 45.0).round().rem_euclid(8.0) as u8;
+                self.print_foot = !self.print_foot;
+                let side = if self.print_foot { 2.5 } else { -2.5 };
+                props.mark(self.x - dy / d * side, self.y + dx / d * side, MarkKind::Print(dir));
+                self.muddy -= 1;
+                self.print_from = (self.x, self.y);
+            }
+        } else {
+            self.print_from = (self.x, self.y);
         }
         // Footsteps
         if walking && self.step_t <= 0.0 {
@@ -2401,12 +2415,13 @@ impl Pet {
                         AfterAct::Hole => {
                             let (hx, hy) = (self.x + self.facing * self.half_w * 0.7, self.y);
                             props.mark(hx, hy, MarkKind::Hole);
-                            self.muddy = 9.0;
+                            self.muddy = rng.range(15.0, 21.0) as u8;
                             self.facing = -self.facing;
                             self.pace = 1.2;
-                            self.set_mode(Mode::Walk, rng.range(3.0, 5.0));
+                            // Long enough to leave the whole trail of muddy prints.
+                            self.set_mode(Mode::Walk, rng.range(7.0, 9.0));
                             if self.roam {
-                                let dx = self.facing * rng.range(250.0, 500.0);
+                                let dx = self.facing * rng.range(400.0, 700.0);
                                 self.start_path(self.x + dx, self.y + rng.range(-150.0, 150.0));
                             }
                         }

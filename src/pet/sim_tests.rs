@@ -539,7 +539,7 @@ fn the_cat_chases_the_laser_dot() {
     let mut s = Sim::new(false);
     let start = s.pet.x;
     let dot = (start + 400.0, s.pet.y);
-    s.props.laser = Some(crate::props::Laser { pen: (dot.0, dot.1 - 200.0), vy: 0.0, resting: true, dot: Some(dot), holder: crate::props::Holder::User });
+    s.props.laser = Some(crate::props::Laser { pen: (dot.0, dot.1 - 200.0), vy: 0.0, resting: true, dot: Some(dot), holder: crate::props::Holder::User, tilt: Default::default() });
     s.pet.chase_laser(&mut s.props, &mut s.mis);
     let mut swats = 0;
     s.run(6.0, |pet, _, _, _| {
@@ -583,6 +583,43 @@ fn dropped_things_fall_to_the_floor() {
 }
 
 #[test]
+fn the_pen_stands_up_in_the_hand_and_lies_down_or_leans_when_dropped() {
+    use crate::props::Holder;
+    let mut s = Sim::new(false);
+    let floor_y = s.pet.y;
+    let x = s.pet.x + 300.0;
+    let settle = |s: &mut Sim| {
+        for _ in 0..60 {
+            s.props.update(0.05, &s.world, s.inp.cursor);
+        }
+    };
+    s.props.spawn_laser((x, floor_y - 300.0));
+    settle(&mut s);
+    let a = s.props.laser.as_ref().unwrap().tilt.angle;
+    assert!((a.abs() - 90.0).abs() < 1.0, "lies flat on the open floor: {a}");
+    // Picked up: upright.
+    if let Some(l) = &mut s.props.laser {
+        l.holder = Holder::User;
+        l.resting = false;
+    }
+    settle(&mut s);
+    let a = s.props.laser.as_ref().unwrap().tilt.angle;
+    assert!(a.abs() < 1.0, "upright in the hand: {a}");
+    // Dropped right next to the bowl: leans on it.
+    s.props.bowl = Some(crate::props::Bowl::new(x + 15.0, floor_y));
+    if let Some(b) = &mut s.props.bowl {
+        b.y = floor_y;
+    }
+    if let Some(l) = &mut s.props.laser {
+        l.holder = Holder::Nobody;
+        l.pen.1 = floor_y - 100.0;
+    }
+    settle(&mut s);
+    let a = s.props.laser.as_ref().unwrap().tilt.angle;
+    assert!((a - 45.0).abs() < 1.0, "leans toward the bowl: {a}");
+}
+
+#[test]
 fn toys_stay_out_and_pets_never_get_them_out_themselves() {
     let mut s = Sim::new(false);
     // Left alone for a long while with nothing out: no toy ever appears.
@@ -604,17 +641,29 @@ fn digging_leaves_a_hole_and_fading_paw_prints_the_broom_sweeps() {
     s.pet.mischief_cd = 1e6;
     s.pet.play(DIG, false, 0.0);
     s.pet.after_act = AfterAct::Hole;
-    s.run(8.0, |_, _, _, _| {});
+    let mut trail: Vec<(f32, f32)> = Vec::new();
+    let mut muddied = false;
+    s.run(14.0, |p, props, _, _| {
+        muddied |= p.muddy > 0;
+        if muddied && p.muddy == 0 && trail.is_empty() {
+            trail = props.marks.iter().filter(|m| matches!(m.kind, MarkKind::Print(_))).map(|m| (m.x, m.y)).collect();
+        }
+    });
+    let first_trail = trail.len();
     let holes = s.props.marks.iter().filter(|m| m.kind == MarkKind::Hole).count();
-    let prints = s.props.marks.iter().filter(|m| matches!(m.kind, MarkKind::Print(_))).count();
     assert_eq!(holes, 1, "one hole");
-    assert!(prints >= 3, "a trail of paw prints: {prints}");
+    assert!((15..=20).contains(&first_trail), "a trail of 15-20 paw prints: {first_trail}");
+    // The broom waits in the corner while there is dirt.
+    assert!(s.props.broom.as_ref().is_some_and(|b| b.auto), "the broom comes out");
     // Prints fade away about 30 s after they were made; the hole is still there.
     s.run(PRINT_LIFE + 6.0, |_, _, _, _| {});
-    assert!(s.props.marks.iter().all(|m| m.kind == MarkKind::Hole), "prints gone");
+    assert!(s.props.marks.iter().all(|m| !trail.contains(&(m.x, m.y))), "the first trail is gone");
     // The broom sweeps the hole away.
     let h = s.props.marks[0].x;
     let y = s.props.marks[0].y;
+    s.props.marks.retain(|m| m.kind == MarkKind::Hole);
     assert_eq!(s.props.sweep(h, y, 40.0), 1);
     assert!(s.props.marks.is_empty());
+    s.run(0.5, |_, _, _, _| {});
+    assert!(s.props.broom.is_none(), "the broom goes away once clean");
 }
