@@ -28,21 +28,24 @@ pub struct Wear {
     pub head: u8,
     /// 1 sunglasses.
     pub face: u8,
+    /// Fur colour, see `voxel::Species::coats` (0 = the species' usual colour).
+    pub coat: u8,
 }
 
 impl Wear {
     pub fn parse(s: &str) -> Self {
         let v: Vec<u8> = s.split(',').map(|x| x.trim().parse().unwrap_or(0)).collect();
         let g = |i: usize| v.get(i).copied().unwrap_or(0);
-        Wear { neck: g(0).min(3), head: g(1).min(4), face: g(2).min(1) }
+        Wear { neck: g(0).min(3), head: g(1).min(4), face: g(2).min(1), coat: g(3).min(15) }
     }
 
     pub fn to_text(&self) -> String {
-        format!("{},{},{}", self.neck, self.head, self.face)
+        format!("{},{},{},{}", self.neck, self.head, self.face, self.coat)
     }
 
-    pub fn is_empty(&self) -> bool {
-        *self == Wear::default()
+    /// Wears any clothes (the fur colour is not clothing).
+    pub fn dressed(&self) -> bool {
+        self.neck != 0 || self.head != 0 || self.face != 0
     }
 }
 

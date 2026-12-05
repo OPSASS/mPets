@@ -12,7 +12,7 @@ use crate::character::{Glyph, Key, WALK};
 use crate::games::{PetCmd, PetInfo};
 use crate::mischief::{GrabState, Mischief};
 use crate::needs::{Needs, FOOD_PRICE};
-use crate::props::{Ball, BallKind, Bowl, CursorState, FakeCursor, Gift, Poop, Props, Wc};
+use crate::props::{MarkKind, Ball, BallKind, Bowl, CursorState, FakeCursor, Gift, Poop, Props, Wc};
 use crate::rng::Rng;
 use crate::scene::{Exercise, Gear, Scene, SceneKind, View};
 use crate::sound::Sfx;
@@ -107,6 +107,8 @@ pub enum Social {
     Fight,
     /// Join in when the user plays with the other pet: run after its toy and bat it about.
     Play,
+    /// Holds the laser pointer in its mouth for the other pet to chase the dot.
+    Laser,
 }
 
 /// A curved walk across the screen (free-roam mode): a quadratic Bézier from `a` to `b`.
@@ -187,6 +189,8 @@ pub enum PlayKind {
     Approach,
     /// Brings the user a present.
     Gift,
+    /// Chases the red dot of the laser pointer.
+    Laser,
 }
 
 /// What the pet does with a UI element it found (overlay copies only).
@@ -208,6 +212,10 @@ enum MisKind {
     Bat,
     /// Shake it in place.
     Wiggle,
+    /// Chew a chunk out of it.
+    Bite,
+    /// Jumble the words of a line of text.
+    Scramble,
 }
 
 /// What follows a one-shot scripted animation.
@@ -217,6 +225,8 @@ enum AfterAct {
     WalkAway,
     /// Runs to the cursor (happy the user is back).
     Approach,
+    /// Finished digging: leave the hole and walk off with muddy paws.
+    Hole,
 }
 
 /// Feeling shown by the scripted animation playing now.
@@ -264,6 +274,20 @@ const ARCH: Seq = &[(Key::Angry, 0.5), (Key::Crouch, 0.15), (Key::Angry, 0.5)];
 const SCUFFLE: Seq = &[(Key::Shake0, 0.1), (Key::Air, 0.14), (Key::Shake1, 0.1), (Key::Crouch, 0.12), (Key::BellyUp, 0.16), (Key::Angry, 0.14)];
 /// Cat sitting down to bat at the yarn with a paw.
 const BAT: Seq = &[(Key::Sit, 0.25), (Key::Paw, 0.18), (Key::Sit, 0.15), (Key::Paw, 0.18), (Key::Sit, 0.2)];
+/// Paws scrabbling at the ground.
+const DIG: Seq = &[
+    (Key::Eat0, 0.16),
+    (Key::Paw, 0.16),
+    (Key::Eat0, 0.16),
+    (Key::Paw, 0.16),
+    (Key::Eat1, 0.16),
+    (Key::Paw, 0.16),
+    (Key::Eat0, 0.16),
+    (Key::Paw, 0.16),
+    (Key::Alert, 0.4),
+];
+/// Chewing on something in front of it.
+const CHEW: Seq = &[(Key::Eat0, 0.18), (Key::Eat1, 0.18), (Key::Eat0, 0.18), (Key::Eat1, 0.18), (Key::Eat0, 0.18), (Key::Happy, 0.4)];
 const SNIFF: Seq = &[(Key::Eat1, 0.6), (Key::Happy, 0.5), (Key::Eat1, 0.4), (Key::Tail, 0.6)];
 const CHIN: Seq = &[(Key::Happy, 0.8), (Key::SitBlink, 1.2), (Key::Happy, 0.5)];
 const UNCOMFY: Seq = &[(Key::Sad, 0.8), (Key::Shake0, 0.12), (Key::Shake1, 0.12), (Key::Shake0, 0.12), (Key::Paw, 0.5), (Key::Sad, 0.6)];
@@ -325,6 +349,8 @@ pub struct Pet {
     /// Extra turn from the user spinning the pet with the mouse wheel; eases back to 0.
     spin: f32,
     spin_hold: f32,
+    /// The 3D body is still turning toward its target yaw (needs smooth frames).
+    turning: bool,
     pub mode: Mode,
     timer: f32,
     anim: f32,
@@ -395,6 +421,10 @@ pub struct Pet {
     /// Wants to kick the other pet's toy this way (the app applies it to that toy).
     pub want_kick: Option<f32>,
     toy_cd: f32,
+    /// Seconds of muddy paws left after digging (paw prints while walking).
+    muddy: f32,
+    print_t: f32,
+    print_foot: bool,
     /// Dog fetch: 0 off, 1 carrying the ball to the cursor, 2 waiting for the next throw.
     fetch: u8,
     fetch_t: f32,
@@ -491,6 +521,7 @@ impl Pet {
             yaw: 0.85,
             spin: 0.0,
             spin_hold: 0.0,
+            turning: false,
             mode: Mode::Air,
             timer: 0.0,
             anim: 0.0,
@@ -545,6 +576,9 @@ impl Pet {
             roam_yaw: None,
             want_kick: None,
             toy_cd: 0.0,
+            muddy: 0.0,
+            print_t: 0.0,
+            print_foot: false,
             fetch: 0,
             fetch_t: 0.0,
             activity: Activity::None,
@@ -844,7 +878,7 @@ impl Pet {
 
     /// Desired tick interval: sparse while still, dense while moving.
     pub fn interval(&self) -> f32 {
-        if self.sink != self.sink_to {
+        if self.sink != self.sink_to || self.turning {
             return 1.0 / 30.0;
         }
         match self.mode {
@@ -881,6 +915,7 @@ impl Pet {
             target = base + (y - base + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI;
         }
         let d = target - base;
+        self.turning = d.abs() > 0.01 || (self.spin_hold <= 0.0 && self.spin.abs() > 0.01);
         let base = self.yaw - self.spin + d.clamp(-7.0 * dt, 7.0 * dt);
         self.spin_hold -= dt;
         if self.spin_hold <= 0.0 {
@@ -898,6 +933,10 @@ impl Pet {
         }
         if self.petting > 0.0 && self.press.is_none() {
             return Some(Sfx::Purr);
+        }
+        // Squaring up and scuffling with the other pet: a running cat-fight soundtrack.
+        if self.social() == Some(Social::Fight) && self.phase >= 1 {
+            return Some(Sfx::Yowl);
         }
         match self.key() {
             Key::Eat0 | Key::Eat1 | Key::Spoon => Some(Sfx::Munch),
@@ -1321,6 +1360,13 @@ impl Pet {
         self.ball_kind = self.toy_for(kind);
     }
 
+    /// Starts playing with the ball that is already out (nothing new appears).
+    pub fn play_with_ball(&mut self, props: &mut Props, mis: &mut Mischief) {
+        let Some(kind) = props.ball.as_ref().map(|b| b.kind) else { return };
+        self.begin_activity(Activity::Ball, props, mis);
+        self.ball_kind = kind;
+    }
+
     /// Each animal has its own toys: the cat keeps ball, yarn and mouse; the others get theirs.
     fn toy_for(&self, kind: BallKind) -> BallKind {
         if self.human {
@@ -1350,15 +1396,28 @@ impl Pet {
         self.target = Some(id);
         let r = rng.f32();
         self.mis_kind = match r {
-            r if r < 0.26 => MisKind::Toss,
-            r if r < 0.36 => MisKind::Push,
-            r if r < 0.46 => MisKind::Tilt,
-            r if r < 0.58 => MisKind::Scratch,
-            r if r < 0.66 => MisKind::Cover,
-            r if r < 0.78 => MisKind::Spin,
-            r if r < 0.89 => MisKind::Bat,
-            _ => MisKind::Wiggle,
+            r if r < 0.2 => MisKind::Toss,
+            r if r < 0.28 => MisKind::Push,
+            r if r < 0.36 => MisKind::Tilt,
+            r if r < 0.46 => MisKind::Scratch,
+            r if r < 0.52 => MisKind::Cover,
+            r if r < 0.61 => MisKind::Spin,
+            r if r < 0.7 => MisKind::Bat,
+            r if r < 0.76 => MisKind::Wiggle,
+            r if r < 0.9 => MisKind::Bite,
+            _ => MisKind::Scramble,
         };
+        // Buttons and boxes have no words to jumble.
+        if self.mis_kind == MisKind::Scramble && mis.boxy(id) {
+            self.mis_kind = MisKind::Bite;
+        }
+    }
+
+    /// Goes to chew a corner off the window corner the app found.
+    pub fn start_bite(&mut self, id: u32, props: &mut Props, mis: &mut Mischief) {
+        self.begin_activity(Activity::Mischief, props, mis);
+        self.target = Some(id);
+        self.mis_kind = MisKind::Bite;
     }
 
     pub fn end_activity(&mut self, props: &mut Props, mis: &mut Mischief) {
@@ -1369,8 +1428,9 @@ impl Pet {
                     b.fade.get_or_insert(0.6);
                 }
             }
-            Activity::Ball => props.ball = None,
-            Activity::Toy => props.toy = None,
+            // Toys stay out until the user puts them away (in the bin); the yarn on its string drops.
+            Activity::Ball => {}
+            Activity::Toy => props.drop_toy(),
             Activity::Mischief => {
                 if let Some(id) = self.target.take() {
                     mis.release(id, 0.0, 0.0);
@@ -1513,6 +1573,12 @@ impl Pet {
     /// Settles the pet where the user dropped it: on a nearby edge, clinging to a nearby wall,
     /// or perched on the window (or desktop) under it.
     fn place(&mut self, world: &World) -> bool {
+        if self.roam {
+            // Free-roam: it stays right where it was put (no edges or walls to cling to).
+            self.roam_ground();
+            self.set_mode(Mode::Sit, 2.0);
+            return true;
+        }
         let (x, y) = (self.x, self.y);
         if let Some(s) = world
             .surfaces
@@ -1560,6 +1626,12 @@ impl Pet {
     }
 
     fn start_climb(&mut self, w: Wall, dir: f32, feet_y: f32) {
+        if self.roam {
+            // No walls to climb in free-roam: carry on from here.
+            self.roam_ground();
+            self.set_mode(Mode::Idle, 0.5);
+            return;
+        }
         self.ground = None;
         self.climb_goal = None;
         self.wall = Some(w);
@@ -1999,8 +2071,20 @@ impl Pet {
             self.cursor_play = (self.cursor_play - dt * 0.5).max(0.0);
         }
 
+        // Muddy paws after digging: a trail of prints that fade away.
+        let walking = matches!(self.mode, Mode::Walk | Mode::Chase | Mode::Hunt | Mode::Grab | Mode::Carry);
+        if self.muddy > 0.0 {
+            self.muddy -= dt;
+            self.print_t -= dt;
+            if walking && self.ground.is_some() && self.print_t <= 0.0 {
+                self.print_t = 0.28;
+                self.print_foot = !self.print_foot;
+                let off = if self.print_foot { -self.half_w * 0.25 } else { self.half_w * 0.15 };
+                props.mark(self.x + off, self.y, MarkKind::Print(self.facing < 0.0));
+            }
+        }
         // Footsteps
-        if matches!(self.mode, Mode::Walk | Mode::Chase | Mode::Hunt | Mode::Grab | Mode::Carry) && self.step_t <= 0.0 {
+        if walking && self.step_t <= 0.0 {
             self.step_t = if matches!(self.mode, Mode::Walk) && self.pace <= 1.6 { 0.45 } else { 0.25 };
             self.sfx(Sfx::Step);
         }
@@ -2010,6 +2094,13 @@ impl Pet {
             Mode::Drag => return,
             Mode::Air => {
                 self.update_air(dt, world, inp, props, rng);
+                return;
+            }
+            Mode::Climb if self.roam => {
+                // Free-roam switched on mid-climb: let go of the wall right here.
+                self.wall = None;
+                self.roam_ground();
+                self.set_mode(Mode::Idle, 0.5);
                 return;
             }
             Mode::Climb => {
@@ -2307,6 +2398,18 @@ impl Pet {
                             self.set_mode(Mode::Walk, 2.0);
                         }
                         AfterAct::Approach => self.start_play(PlayKind::Approach, props, mis),
+                        AfterAct::Hole => {
+                            let (hx, hy) = (self.x + self.facing * self.half_w * 0.7, self.y);
+                            props.mark(hx, hy, MarkKind::Hole);
+                            self.muddy = 9.0;
+                            self.facing = -self.facing;
+                            self.pace = 1.2;
+                            self.set_mode(Mode::Walk, rng.range(3.0, 5.0));
+                            if self.roam {
+                                let dx = self.facing * rng.range(250.0, 500.0);
+                                self.start_path(self.x + dx, self.y + rng.range(-150.0, 150.0));
+                            }
+                        }
                     }
                 }
             }
@@ -2477,6 +2580,93 @@ impl Pet {
         self.half_w
     }
 
+    /// Where it holds things in its mouth (screen px).
+    pub fn mouth(&self) -> (f32, f32) {
+        (self.x + self.facing * self.half_w * 0.6, self.y - self.body_h * 0.45)
+    }
+
+    /// Starts chasing the laser dot (when the pointer is on).
+    pub fn chase_laser(&mut self, props: &mut Props, mis: &mut Mischief) {
+        if self.human || (self.activity == Activity::Play && self.play_kind == PlayKind::Laser) {
+            return;
+        }
+        self.begin_activity(Activity::Play, props, mis);
+        self.play_kind = PlayKind::Laser;
+        self.toy_cd = 0.0;
+    }
+
+    /// The user moved the furniture it was using: walk over to it again.
+    pub fn scene_moved(&mut self) {
+        if self.uses_scene() {
+            self.phase = PH_GO;
+            self.sink_to = 0.0;
+            self.path = None;
+            if !matches!(self.mode, Mode::Air | Mode::Drag) {
+                self.set_mode(Mode::Idle, 0.3);
+            }
+        }
+    }
+
+    /// Runs after the red dot; pounces when it is under its paws.
+    fn do_laser(&mut self, dt: f32, world: &World, props: &mut Props, rng: &mut Rng) {
+        let Some((dx_, dy_)) = props.laser.as_ref().and_then(|l| l.dot) else {
+            // The dot went out: look about for it a moment, then give up.
+            self.toy_cd += dt;
+            if self.toy_cd > 2.0 {
+                self.activity = Activity::None;
+                self.set_mode(Mode::Sit, 1.5);
+            } else {
+                self.ensure(Mode::Watch);
+            }
+            return;
+        };
+        self.toy_cd = 0.0;
+        if self.act_t > 60.0 {
+            self.activity = Activity::None;
+            self.set_mode(Mode::Happy, 1.0);
+            return;
+        }
+        if self.mode == Mode::Swat && self.timer > 0.0 {
+            return;
+        }
+        let dx = dx_ - self.x;
+        if dx.abs() > 1.0 {
+            self.facing = dx.signum();
+        }
+        let reach = self.half_w * 0.9;
+        if self.roam {
+            if dx.abs() < reach && (dy_ - self.y).abs() < self.body_h * 0.6 {
+                self.path = None;
+                self.set_mode(Mode::Swat, 0.35);
+                if rng.chance(0.3) {
+                    self.sfx(Sfx::Play);
+                }
+            } else {
+                // Short dashes after the dot: a new path whenever it got away.
+                let stale = self.path.is_none_or(|p| (p.b.0 - dx_).abs() + (p.b.1 - dy_).abs() > 40.0);
+                if stale {
+                    self.path = None;
+                    self.pace = 2.0;
+                    self.roam_to(dx_ - self.facing * reach * 0.5, dy_);
+                }
+            }
+            return;
+        }
+        // On a ledge: only a dot at the pet's own level can be caught; others are stared at.
+        if (dy_ - self.y).abs() < self.body_h * 0.8 {
+            if dx.abs() < reach {
+                self.set_mode(Mode::Swat, 0.35);
+                if rng.chance(0.3) {
+                    self.sfx(Sfx::Play);
+                }
+            } else {
+                self.go_toward(dx_, self.run_speed(), dt, world, rng, 0.0, Mode::Chase);
+            }
+        } else {
+            self.ensure(Mode::Watch);
+        }
+    }
+
     /// Idle enough to start something new with the other pet.
     pub fn calm(&self) -> bool {
         matches!(self.mode, Mode::Idle | Mode::Walk | Mode::Sit | Mode::Loaf | Mode::Lie | Mode::Groom)
@@ -2600,6 +2790,23 @@ impl Pet {
                     self.ensure(Mode::Watch);
                 }
             }
+            Social::Laser => {
+                if self.act_t > 16.0 {
+                    self.roam_yaw = None;
+                    self.end_activity(props, mis);
+                    self.set_mode(Mode::Happy, 1.0);
+                    return;
+                }
+                if let Some((tx, ty, _)) = b.toy {
+                    // Turns its whole body to follow where it points the dot (up and down too).
+                    let (dx, dy) = (tx - self.x, ty - (self.y - self.body_h * 0.4));
+                    if dx.abs() > 1.0 {
+                        self.facing = dx.signum();
+                    }
+                    self.roam_yaw = Some(dy.atan2(dx));
+                }
+                self.ensure(Mode::Sit);
+            }
             Social::Fight => match self.phase {
                 0 => {
                     if level && dx.abs() > gap * 0.95 && self.act_t < 5.0 {
@@ -2610,6 +2817,7 @@ impl Pet {
                     face(self);
                     self.phase = 1;
                     self.sfx(Sfx::Hiss);
+                    self.sfx(Sfx::Yowl);
                     for i in 0..3 {
                         self.spawn(Glyph::Puff, -4.0 + i as f32 * 3.0, -6.0, 0.0, -2.0, 0.9);
                     }
@@ -2620,7 +2828,7 @@ impl Pet {
                     face(self);
                     self.phase = 2;
                     self.sfx(Sfx::Growl);
-                    self.play(SCUFFLE, true, rng.range(2.2, 3.2));
+                    self.play(SCUFFLE, true, rng.range(4.0, 6.5));
                 }
                 2 if !self.act_over() => {
                     self.emit -= dt;
@@ -2846,6 +3054,12 @@ impl Pet {
     fn do_ball(&mut self, dt: f32, cursor: (f32, f32), world: &World, props: &mut Props, rng: &mut Rng) {
         let r = props.ball_r();
         if props.ball.is_none() {
+            // The ball was put away (binned): playtime is over. Only a fresh start brings one out.
+            if self.act_t > 0.5 {
+                self.activity = Activity::None;
+                self.set_mode(Mode::Sit, 1.5);
+                return;
+            }
             let v = world.virt;
             let x = (self.x + self.facing * 90.0).clamp(v.left as f32 + 20.0, v.right as f32 - 20.0);
             let (y, vx, vy) = match self.ball_kind {
@@ -2883,11 +3097,19 @@ impl Pet {
         }
         // In the user's hand: watch it eagerly.
         if props.ball.as_ref().is_some_and(|b| b.held) && self.fetch != 1 {
-            let bx = props.ball.as_ref().unwrap().x;
+            let (bx, by) = props.ball.as_ref().map(|b| (b.x, b.y)).unwrap();
             if (bx - self.x).abs() > 1.0 {
                 self.facing = (bx - self.x).signum();
             }
-            self.ensure(if self.fetches() { Mode::Happy } else { Mode::Watch });
+            // Dangled close by: it paws at the toy in the user's hand.
+            let close = (bx - self.x).abs() < self.half_w + 50.0 && by > self.y - self.body_h * 1.8 && by < self.y + 20.0;
+            self.ensure(if close && !self.human {
+                Mode::Swat
+            } else if self.fetches() {
+                Mode::Happy
+            } else {
+                Mode::Watch
+            });
             self.act_t = self.act_t.min(5.0);
             return;
         }
@@ -2944,7 +3166,7 @@ impl Pet {
         }
         let limit = if self.ball_kind == BallKind::Ball { 40.0 } else { 25.0 };
         if self.act_t > limit {
-            props.ball = None;
+            // Had enough: the toy is left lying where it is.
             self.activity = Activity::None;
             // Worn out from playing: flops down for a nap.
             if self.brain.energy < 40.0 {
@@ -3008,8 +3230,22 @@ impl Pet {
                 self.set_mode(Mode::Kick, 0.3);
                 return;
             }
-            let (bx, sp) = (b.x, self.run_speed() * 0.75);
-            self.go_toward(bx, sp, dt, world, rng, 0.0, Mode::Chase);
+            // A ball against the screen edge lies beyond where the pet can stand: run as far as
+            // it can and paw it back toward the middle.
+            let v = world.virt;
+            let reach = b.x.clamp(v.left as f32 + self.half_w + 2.0, v.right as f32 - self.half_w - 2.0);
+            if (reach - b.x).abs() > 1.0 && (reach - self.x).abs() < 6.0 {
+                let mid = (v.left + v.right) as f32 / 2.0;
+                b.vx = (mid - b.x).signum() * rng.range(220.0, 420.0);
+                b.vy = -rng.range(120.0, 300.0);
+                b.ground = None;
+                self.facing = (b.x - self.x).signum();
+                self.sfx(Sfx::Play);
+                self.set_mode(Mode::Kick, 0.35);
+                return;
+            }
+            let sp = self.run_speed() * 0.75;
+            self.go_toward(reach, sp, dt, world, rng, 0.0, Mode::Chase);
             return;
         }
         if !b.grounded() {
@@ -3056,7 +3292,7 @@ impl Pet {
             return;
         };
         if self.act_t > 90.0 {
-            props.toy = None;
+            props.drop_toy();
             self.activity = Activity::None;
             self.set_mode(Mode::Happy, 1.2);
             return;
@@ -3190,7 +3426,10 @@ impl Pet {
 
     /// Free-roam: the ground is an imaginary floor line at the pet's own height.
     fn roam_ground(&mut self) {
-        let [l, _, r, _] = self.roam_area;
+        let [l, t, r, b] = self.roam_area;
+        // Never off the work area: the whole figure stays visible.
+        self.x = self.x.clamp(l + self.half_w, (r - self.half_w).max(l + self.half_w));
+        self.y = self.y.clamp(t + self.body_h, b.max(t + self.body_h));
         self.ground = Some(Ground { hwnd: 0, left: l as i32, right: r as i32, y: self.y.round() as i32, win_left: 0, win_top: 0, perch: true });
     }
 
@@ -3601,14 +3840,24 @@ impl Pet {
             }
             B::Mischief | B::Gift | B::CarryCursor | B::LieOnCursor if self.companion => self.set_mode(Mode::Sit, rng.range(2.0, 5.0)),
             B::BedSleep if self.companion => self.set_mode(Mode::Sleep, rng.range(20.0, 50.0)),
+            B::Mischief if !self.human && rng.chance(0.35) => {
+                // Digs a hole in the screen, then trots off leaving muddy paw prints.
+                self.mischief_cd = rng.range(15.0, 40.0);
+                for i in 0..4 {
+                    self.spawn(Glyph::Puff, self.facing * (4.0 + i as f32), -1.0, self.facing * 2.0, -3.0, 0.8);
+                }
+                self.sfx(Sfx::Rustle);
+                self.play(DIG, false, 0.0);
+                self.after_act = AfterAct::Hole;
+            }
             B::Mischief => {
                 self.mischief_cd = rng.range(15.0, 40.0);
                 self.want_scan = true;
                 self.set_mode(Mode::Sit, 1.0);
             }
-            B::Yarn => self.start_ball(BallKind::Yarn, props, mis),
-            B::ChaseBall => self.start_ball(BallKind::Ball, props, mis),
-            B::ToyMouse => self.start_ball(BallKind::Mouse, props, mis),
+            // Pets never get toys out themselves: they play with one the user left lying about.
+            B::Yarn | B::ChaseBall | B::ToyMouse if props.ball.as_ref().is_some_and(|b| !b.held) => self.play_with_ball(props, mis),
+            B::Yarn | B::ChaseBall | B::ToyMouse => self.set_mode(Mode::Sit, rng.range(2.0, 5.0)),
             B::CarryCursor => self.start_play(PlayKind::CarryCursor, props, mis),
             B::LieOnCursor => self.start_play(PlayKind::LieOnCursor, props, mis),
             B::WatchCursor => self.start_play(PlayKind::WatchCursor, props, mis),

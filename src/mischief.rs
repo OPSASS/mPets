@@ -73,6 +73,10 @@ pub struct Element {
     pub patch: Vec<u32>,
     check_rect: RECT,
     check: Vec<u32>,
+    /// A button or input box (opaque rectangle) rather than text or an icon.
+    pub boxy: bool,
+    /// A window corner (true = the right one): bites come off the outer corner.
+    pub corner: Option<bool>,
 }
 
 impl Element {
@@ -290,9 +294,111 @@ pub fn detect(px: &[u32], w: usize, h: usize, ox: i32, oy: i32, avoid: &[RECT]) 
                 bottom: oy + cy1 as i32 + 1,
             },
             check,
+            boxy: false,
+            corner: None,
         });
     }
+    out.extend(detect_boxes(px, w, h, ox, oy, avoid));
     out
+}
+
+/// Buttons and input boxes: rectangles 40-260 px wide and 16-56 px tall whose four sides are
+/// sharp edges against what is around them.
+fn detect_boxes(px: &[u32], w: usize, h: usize, ox: i32, oy: i32, avoid: &[RECT]) -> Vec<Element> {
+    let edge_h = |x: usize, y: usize| y > 0 && diff(px[y * w + x], px[(y - 1) * w + x]) > 45;
+    let edge_v = |x: usize, y: usize| x > 0 && diff(px[y * w + x], px[y * w + x - 1]) > 45;
+    // Horizontal edge runs per row.
+    let mut runs: Vec<(usize, usize, usize)> = Vec::new();
+    for y in 2..h.saturating_sub(2) {
+        let mut start = None;
+        for x in 0..=w {
+            let on = x < w && edge_h(x, y);
+            match (on, start) {
+                (true, None) => start = Some(x),
+                (false, Some(s)) => {
+                    if x - s >= 40 && x - s <= 260 {
+                        runs.push((y, s, x));
+                    }
+                    start = None;
+                }
+                _ => {}
+            }
+        }
+    }
+    let mut out: Vec<Element> = Vec::new();
+    let mut taken: Vec<RECT> = Vec::new();
+    for &(y0, a0, b0) in &runs {
+        // The bottom edge: same span 16-56 px lower.
+        let Some(&(y1, _, _)) = runs.iter().find(|&&(y1, a1, b1)| y1 >= y0 + 16 && y1 <= y0 + 56 && a1.abs_diff(a0) <= 3 && b1.abs_diff(b0) <= 3) else { continue };
+        let (x0, x1) = (a0, b0 - 1);
+        let sides = (y0..y1).filter(|&y| edge_v(x0, y) || edge_v(x0 + 1, y)).count() + (y0..y1).filter(|&y| edge_v(x1, y) || edge_v(x1 + 1, y)).count();
+        if sides * 10 < (y1 - y0) * 2 * 6 || x0 < 3 || y0 < 3 || x1 + 3 >= w || y1 + 3 >= h {
+            continue;
+        }
+        let rect = RECT { left: ox + x0 as i32 - 2, top: oy + y0 as i32 - 2, right: ox + x1 as i32 + 3, bottom: oy + y1 as i32 + 3 };
+        if avoid.iter().chain(taken.iter()).any(|a| intersects(a, &rect)) {
+            continue;
+        }
+        // Copy: the whole box, opaque. Patch: the colour just outside it.
+        let (sx0, sy0, sw, sh) = (x0 - 1, y0 - 1, x1 - x0 + 3, y1 - y0 + 2);
+        let sprite: Vec<u32> = (0..sw * sh).map(|i| px[(sy0 + i / sw) * w + sx0 + i % sw] | 0xFF00_0000).collect();
+        let (px0, py0, pw, ph) = (x0 - 2, y0 - 2, sw + 2, sh + 2);
+        let outside = px[(y0 - 3) * w + x0.saturating_sub(3)] | 0xFF00_0000;
+        let patch = vec![outside; pw * ph];
+        let (cx0, cy0, cx1, cy1) = (x0 - 3, y0 - 3, x1 + 3, y1 + 2);
+        let mut check = Vec::with_capacity((cx1 - cx0 + 1) * (cy1 - cy0 + 1));
+        for y in cy0..=cy1 {
+            for x in cx0..=cx1 {
+                check.push(px[y * w + x]);
+            }
+        }
+        taken.push(rect);
+        out.push(Element {
+            x0: ox + sx0 as i32,
+            y0: oy + sy0 as i32,
+            w: sw,
+            h: sh,
+            sprite,
+            patch_x: ox + px0 as i32,
+            patch_y: oy + py0 as i32,
+            patch_w: pw,
+            patch_h: ph,
+            patch,
+            check_rect: RECT { left: ox + cx0 as i32, top: oy + cy0 as i32, right: ox + cx1 as i32 + 1, bottom: oy + cy1 as i32 + 1 },
+            check,
+            boxy: true,
+            corner: None,
+        });
+        if out.len() >= 6 {
+            break;
+        }
+    }
+    out
+}
+
+/// The top corner of a window (`right` side) as an element the pet can bite a chunk out of.
+pub fn window_corner(win: RECT, right: bool) -> Option<Element> {
+    let (cw, ch) = (56i32, 44i32);
+    let x0 = if right { win.right - cw } else { win.left };
+    let r = RECT { left: x0, top: win.top, right: x0 + cw, bottom: win.top + ch };
+    let px = capture(r)?;
+    let sprite: Vec<u32> = px.iter().map(|c| c | 0xFF00_0000).collect();
+    Some(Element {
+        x0,
+        y0: win.top,
+        w: cw as usize,
+        h: ch as usize,
+        sprite: sprite.clone(),
+        patch_x: x0,
+        patch_y: win.top,
+        patch_w: cw as usize,
+        patch_h: ch as usize,
+        patch: sprite,
+        check_rect: r,
+        check: px,
+        boxy: true,
+        corner: Some(right),
+    })
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -325,6 +431,10 @@ pub struct Grab {
     pub scratched: f32,
     /// Spin speed in degrees per second (signed); slows down to a crooked stop.
     spin: f32,
+    /// Seconds left of a bitten or scrambled look (the copy is changed in place).
+    pub altered: f32,
+    /// Bumped whenever the copy's pixels change, so the window is redrawn.
+    pub rev: u32,
     /// Seconds of shaking left; the copy jiggles at home, then the original shows again.
     wiggle: f32,
     /// User drag in progress: offset from the cursor, and whether it moved.
@@ -425,6 +535,8 @@ impl Mischief {
             dead: false,
             angle: 0.0,
             scratched: 0.0,
+            altered: 0.0,
+            rev: 0,
             spin: 0.0,
             wiggle: 0.0,
             drag: None,
@@ -518,6 +630,99 @@ impl Mischief {
     }
 
     /// Leaves claw marks over the element (the original stays visible).
+    /// A button or box (not text), which can't be scrambled.
+    pub fn boxy(&self, id: u32) -> bool {
+        self.grabs.iter().any(|g| g.id == id && g.el.boxy)
+    }
+
+    /// Bites a chunk out of the copy at the end nearer `from_x` (or the outer corner of a window
+    /// corner): those pixels go see-through, showing the patch, with a ragged tooth edge.
+    pub fn bite(&mut self, id: u32, from_x: f32) {
+        let Some(g) = self.get(id) else { return };
+        let (w, h) = (g.el.w as i32, g.el.h as i32);
+        let (cx, cy, r) = match g.el.corner {
+            Some(right) => (if right { w } else { 0 }, 0, (h as f32 * 0.75) as i32),
+            None => {
+                let left = from_x < g.el.x0 as f32 + w as f32 / 2.0;
+                (if left { 0 } else { w }, h / 2, (h as f32 * 0.7).max(8.0) as i32)
+            }
+        };
+        for y in 0..h {
+            for x in 0..w {
+                let (dx, dy) = ((x - cx) as f32, (y - cy) as f32);
+                let ang = dy.atan2(dx);
+                let rr = r as f32 * (1.0 + 0.16 * (ang * 9.0).sin());
+                let d = (dx * dx + dy * dy).sqrt();
+                let i = (y * w + x) as usize;
+                if d < rr {
+                    g.el.sprite[i] = if g.el.corner.is_some() { 0xFF3A_3440 } else { 0 };
+                } else if d < rr + 1.5 && g.el.sprite[i] >> 24 != 0 {
+                    // Bite edge: a darker rim.
+                    let c = g.el.sprite[i];
+                    let k = |s: u32| (((c >> s) & 0xFF) * 3 / 5) << s;
+                    g.el.sprite[i] = 0xFF00_0000 | k(16) | k(8) | k(0);
+                }
+            }
+        }
+        g.altered = SCRATCH_TIME;
+        g.rev += 1;
+    }
+
+    /// Jumbles a line of text: its words (or, for one word, its letters in thirds) swap places.
+    pub fn scramble(&mut self, id: u32) {
+        let Some(g) = self.get(id) else { return };
+        let (w, h) = (g.el.w, g.el.h);
+        let empty = |x: usize, s: &[u32]| (0..h).all(|y| s[y * w + x] >> 24 < 40);
+        // Word chunks split by 2+ empty columns.
+        let mut chunks: Vec<(usize, usize)> = Vec::new();
+        let mut start = None;
+        let mut gap = 0;
+        for x in 0..=w {
+            let blank = x == w || empty(x, &g.el.sprite);
+            match (blank, start) {
+                (false, None) => {
+                    start = Some(x);
+                    gap = 0;
+                }
+                (false, Some(_)) => gap = 0,
+                (true, Some(s)) => {
+                    gap += 1;
+                    if gap >= 3 || x == w {
+                        chunks.push((s, x + 1 - gap));
+                        start = None;
+                    }
+                }
+                _ => {}
+            }
+        }
+        if chunks.len() < 2 {
+            let third = w / 3;
+            chunks = vec![(0, third), (third, 2 * third), (2 * third, w)];
+        }
+        // Rotate the order (always different from the original), then reverse every other pair.
+        let mut order: Vec<usize> = (0..chunks.len()).collect();
+        order.rotate_left(1 + (id as usize) % (chunks.len() - 1).max(1));
+        let old = g.el.sprite.clone();
+        let mut out = vec![0u32; w * h];
+        let mut x = chunks[0].0;
+        for &k in &order {
+            let (a, b) = chunks[k];
+            for col in a..b {
+                if x >= w {
+                    break;
+                }
+                for y in 0..h {
+                    out[y * w + x] = old[y * w + col];
+                }
+                x += 1;
+            }
+            x += 4;
+        }
+        g.el.sprite = out;
+        g.altered = SCRATCH_TIME;
+        g.rev += 1;
+    }
+
     pub fn scratch(&mut self, id: u32) {
         if let Some(g) = self.get(id) {
             g.scratched = SCRATCH_TIME;
@@ -685,6 +890,12 @@ impl Mischief {
                     g.dead = true;
                 }
             }
+            if g.altered > 0.0 {
+                g.altered -= dt;
+                if g.altered <= 0.0 {
+                    g.dead = true;
+                }
+            }
         }
         // Periodically compare the original area with the real screen; remove overlays as soon as it changes.
         self.check_t -= dt;
@@ -786,5 +997,50 @@ mod live {
         }
         img.save(format!("{dir}/live_scan.png")).unwrap();
         println!("found {} elements", els.len());
+    }
+}
+
+#[cfg(test)]
+mod bite_tests {
+    use super::*;
+
+    fn element(w: usize, h: usize, sprite: Vec<u32>) -> Element {
+        Element {
+            x0: 100,
+            y0: 100,
+            w,
+            h,
+            sprite,
+            patch_x: 98,
+            patch_y: 98,
+            patch_w: w + 4,
+            patch_h: h + 4,
+            patch: vec![0xFFFF_FFFF; (w + 4) * (h + 4)],
+            check_rect: RECT { left: 0, top: 0, right: 0, bottom: 0 },
+            check: Vec::new(),
+            boxy: false,
+            corner: None,
+        }
+    }
+
+    #[test]
+    fn a_bite_eats_the_end_nearest_the_pet_and_scrambling_moves_words() {
+        // Two "words" of solid ink with a gap between them.
+        let (w, h) = (60, 14);
+        let ink = |x: usize| (x < 25) || (x >= 32);
+        let sprite: Vec<u32> = (0..w * h).map(|i| if ink(i % w) { 0xFF00_0000 | (i % w) as u32 } else { 0 }).collect();
+        let mut m = Mischief::new();
+        let a = m.add(element(w, h, sprite.clone()));
+        m.bite(a, 0.0);
+        let g = m.grabs.iter().find(|g| g.id == a).unwrap();
+        assert_eq!(g.el.sprite[(h / 2) * w], 0, "the left end is bitten away");
+        assert_ne!(g.el.sprite[(h / 2) * w + w - 1], 0, "the far end is intact");
+        assert!(g.altered > 0.0);
+        let b = m.add(element(w, h, sprite.clone()));
+        m.scramble(b);
+        let g = m.grabs.iter().find(|g| g.id == b).unwrap();
+        assert_ne!(g.el.sprite, sprite, "the words swapped places");
+        let inked = |s: &[u32]| s.iter().filter(|p| **p != 0).count();
+        assert_eq!(inked(&g.el.sprite), inked(&sprite), "nothing lost, only moved");
     }
 }

@@ -319,6 +319,10 @@ impl Pet {
 
     /// Autonomous play and social behaviors.
     pub(super) fn do_play(&mut self, dt: f32, inp: &Input, world: &World, props: &mut Props, rng: &mut Rng) {
+        if self.play_kind == PlayKind::Laser {
+            self.do_laser(dt, world, props, rng);
+            return;
+        }
         let Some(g) = self.ground else { return };
         let (cx, cy) = inp.cursor;
         let dx = cx - self.x;
@@ -442,6 +446,7 @@ impl Pet {
                     }
                 }
             },
+            PlayKind::Laser => {}
             PlayKind::Gift => match self.phase {
                 PH_GO => {
                     if props.gift.is_none() {
@@ -498,10 +503,25 @@ impl Pet {
                     return;
                 }
                 if self.phase == PH_MAIN {
-                    // Scratching animation running.
+                    // Scratching, chewing or jumbling animation running.
                     if self.seq_done() {
-                        mis.scratch(id);
-                        self.sfx(Sfx::Play);
+                        match self.mis_kind {
+                            MisKind::Bite => {
+                                mis.bite(id, self.x);
+                                self.sfx(Sfx::Munch);
+                                for i in 0..3 {
+                                    self.spawn(Glyph::Puff, self.facing * (5.0 + i as f32), -4.0, self.facing * 3.0, 1.0, 0.7);
+                                }
+                            }
+                            MisKind::Scramble => {
+                                mis.scramble(id);
+                                self.sfx(Sfx::Play);
+                            }
+                            _ => {
+                                mis.scratch(id);
+                                self.sfx(Sfx::Play);
+                            }
+                        }
                         done(self);
                         self.set_mode(Mode::Happy, 1.0);
                     }
@@ -546,6 +566,14 @@ impl Pet {
                         self.play(PAT, false, 0.0);
                     }
                     MisKind::Scratch => {
+                        self.phase = PH_MAIN;
+                        self.play(SCRATCH_UI, false, 0.0);
+                    }
+                    MisKind::Bite => {
+                        self.phase = PH_MAIN;
+                        self.play(CHEW, false, 0.0);
+                    }
+                    MisKind::Scramble => {
                         self.phase = PH_MAIN;
                         self.play(SCRATCH_UI, false, 0.0);
                     }

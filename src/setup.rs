@@ -57,7 +57,7 @@ const FOCUS: u32 = 0x5AA9E6;
 
 /// Size of the window in pixel-art units (each unit is P screen pixels).
 const W: i32 = 320;
-const H: i32 = 321;
+const H: i32 = 338;
 const ROW0: i32 = 48;
 const ROW: i32 = 17;
 const LABEL_X: i32 = 12;
@@ -70,6 +70,7 @@ enum Field {
     Name,
     Kind,
     View,
+    Coat,
     Gender,
     Hair,
     Color,
@@ -82,10 +83,11 @@ enum Field {
     Me,
 }
 
-const FIELDS: [(Field, &str); 13] = [
+const FIELDS: [(Field, &str); 14] = [
     (Field::Name, "Tên pet"),
     (Field::Kind, "Loại pet"),
     (Field::View, "Hiển thị"),
+    (Field::Coat, "Màu lông"),
     (Field::Gender, "Giới tính"),
     (Field::Hair, "Kiểu tóc"),
     (Field::Color, "Màu tóc"),
@@ -147,6 +149,7 @@ impl Form {
         match f {
             Field::Hair | Field::Color | Field::Outfit | Field::Hat | Field::Acc | Field::Glasses => self.kind == 0,
             Field::View => self.species().is_some() || self.kind == 0,
+            Field::Coat => self.species().is_some_and(|s| crate::voxel::coats(s).len() > 1),
             _ => true,
         }
     }
@@ -162,6 +165,10 @@ impl Form {
             Field::Name => self.name.clone(),
             Field::Kind => self.kinds[self.kind].to_string(),
             Field::View => if self.three_d { "3D xoay được" } else { "2D" }.to_string(),
+            Field::Coat => match self.species() {
+                Some(s) => crate::voxel::coats(s).get(self.wear.coat as usize).copied().unwrap_or("-").to_string(),
+                None => "-".to_string(),
+            },
             Field::Gender => if l.female { "Nữ" } else { "Nam" }.to_string(),
             Field::Hair => HAIRS[l.hair as usize].to_string(),
             Field::Color => HAIR_COLORS[l.hair_color as usize].0.to_string(),
@@ -184,8 +191,16 @@ impl Form {
         let l = &mut self.look;
         match f {
             Field::Name => {}
-            Field::Kind => self.kind = step(self.kind, self.kinds.len()),
+            Field::Kind => {
+                self.kind = step(self.kind, self.kinds.len());
+                self.wear.coat = 0;
+            }
             Field::View => self.three_d = !self.three_d,
+            Field::Coat => {
+                if let Some(s) = self.species() {
+                    self.wear.coat = step(self.wear.coat as usize, crate::voxel::coats(s).len()) as u8;
+                }
+            }
             Field::Gender => *l = Look::for_gender(!l.female),
             Field::Hair => l.hair = step(l.hair as usize, HAIRS.len()) as u8,
             Field::Color => l.hair_color = step(l.hair_color as usize, HAIR_COLORS.len()) as u8,

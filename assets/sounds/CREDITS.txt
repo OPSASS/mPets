@@ -45,3 +45,6 @@ kiss1..3.wav             #2196, #2198, #2201 Kiss 1-3
 kiss4.wav                #2197 Kisses 2
 happy.wav                #0292 Small bell
 startle.wav              #3534 Surprise exclamation
+cat_yowl_1..3.wav        #0817 Two Cats Fighting (cries cut out, background gated)
+cat_fight_1.wav          #0817 Two Cats Fighting
+cat_fight_loop.wav       #0817 Two Cats Fighting (seamless loop)

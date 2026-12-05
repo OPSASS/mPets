@@ -42,9 +42,11 @@ pub enum Sfx {
     Rustle,
     /// A cat's complaining meow.
     MeowSad,
+    /// Fighting yowl (cats); other animals use their own angry sound.
+    Yowl,
 }
 
-const COUNT: usize = Sfx::MeowSad as usize + 1;
+const COUNT: usize = Sfx::Yowl as usize + 1;
 const RATE: u32 = 22050;
 
 macro_rules! wav {
@@ -102,6 +104,7 @@ fn clips(s: Sfx, female: bool) -> &'static [Clip] {
         Sfx::Kiss => &[c!("kiss1"), c!("kiss2"), c!("kiss3"), c!("kiss4")],
         Sfx::Whine => &[c!("dog_whine_1"), c!("dog_whine_2")],
         Sfx::Rustle => &[c!("rustle_1"), c!("rustle_2"), c!("rustle_3"), c!("rustle_4")],
+        Sfx::Yowl => &[c!("cat_yowl_1"), c!("cat_yowl_2"), c!("cat_yowl_3"), c!("cat_fight_1")],
         Sfx::MeowSad => &[c!("cat_meow_1", 0.92), c!("cat_meow_2", 0.92), c!("cat_meow_3", 0.92), c!("cat_meow_4", 0.92), c!("cat_meow_5", 0.92), c!("cat_meow_6", 0.92)],
     }
 }
@@ -127,6 +130,7 @@ fn loop_clip(s: Sfx, who: Who) -> Option<&'static [u8]> {
         (Sfx::Snore, Who::Person { female: true }) => wav!("woman_snore_loop"),
         (Sfx::Snore, Who::Person { female: false }) => wav!("man_snore_loop"),
         (Sfx::Snore, Who::Animal(Species::Cat)) => wav!("cat_purr_loop"),
+        (Sfx::Yowl, Who::Animal(Species::Cat)) => wav!("cat_fight_loop"),
         _ => return None,
     })
 }
@@ -141,7 +145,7 @@ fn voice(who: Who, s: Sfx) -> Option<Sfx> {
                 Purr => Kiss,
                 Meow => Hum,
                 Hiss => Sad,
-                Bark | Growl | Chirp | Whine | Rustle => return None,
+                Bark | Growl | Chirp | Whine | Rustle | Yowl => return None,
                 s => s,
             });
         }
@@ -155,11 +159,11 @@ fn voice(who: Who, s: Sfx) -> Option<Sfx> {
         (Species::Cat, Startle | Growl) => Hiss,
         (Species::Cat, s) => s,
         (Species::Dog, Meow | Startle) => Bark,
-        (Species::Dog, Hiss) => Growl,
+        (Species::Dog, Hiss | Yowl) => Growl,
         (Species::Dog, Sad | Purr) => Whine,
         (Species::Lizard, Meow | Startle | Purr) => Chirp,
-        (Species::Lizard | Species::Roach, Hiss | Growl) => Hiss,
-        (Species::Rabbit, Growl) => return None,
+        (Species::Lizard | Species::Roach, Hiss | Growl | Yowl) => Hiss,
+        (Species::Rabbit, Growl | Yowl) => return None,
         (Species::Roach, Meow | Startle | Purr) => Rustle,
         (_, Meow | Purr | Hiss | Sad | Startle) => return None,
         (_, s) => s,

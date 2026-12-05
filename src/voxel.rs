@@ -62,6 +62,8 @@ pub struct Model {
     parts: Vec<Part>,
     /// Color code used where a face feature is hidden (closed eye, no blush).
     skin: u8,
+    /// Color of open eyes (light eyes on dark fur so they still show).
+    eye: u8,
 }
 
 struct Builder {
@@ -108,6 +110,10 @@ impl Builder {
     /// Keeps the outer two layers of every part (inner voxels are never seen) and works out
     /// the surface normals used for shading.
     fn build(self, skin: u8) -> Model {
+        self.build_eyes(skin, b'K')
+    }
+
+    fn build_eyes(self, skin: u8, eye: u8) -> Model {
         const DIRS: [[i32; 3]; 6] = [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]];
         let parts = self
             .parts
@@ -138,7 +144,7 @@ impl Builder {
                 Part { vox, parent, joint }
             })
             .collect();
-        Model { parts, skin }
+        Model { parts, skin, eye }
     }
 }
 
@@ -196,12 +202,13 @@ impl Model {
     fn color(&self, code: u8, pose: &Pose) -> u32 {
         let c = match code {
             EYE_TOP => match pose.eyes {
-                Eyes::Open | Eyes::Wide | Eyes::Happy | Eyes::Angry => b'K',
+                Eyes::Open | Eyes::Wide | Eyes::Happy | Eyes::Angry => self.eye,
                 Eyes::Closed | Eyes::Sad => self.skin,
             },
             EYE_LOW => match pose.eyes {
                 Eyes::Happy => self.skin,
-                _ => b'K',
+                Eyes::Closed | Eyes::Sad => b'K',
+                _ => self.eye,
             },
             CHEEK if pose.blush || pose.eyes == Eyes::Angry => {
                 if pose.eyes == Eyes::Angry {
@@ -422,8 +429,9 @@ fn cat_model(w: Wear) -> Model {
     let tip = b.part(Some(tail), [-0.5, 4.5, 0.0]);
     b.fill(tip, (-1, 0), (0, 3), (0, 0), b'O');
     b.paint(tip, (-1, 0), (2, 3), (0, 0), b'o');
+    let (skin, eye) = paint_coat(&mut b, Species::Cat, w.coat, b'O');
     dress(&mut b, w);
-    b.build(b'O')
+    b.build_eyes(skin, eye)
 }
 
 trait MinMax {
@@ -716,6 +724,105 @@ impl Species {
     }
 }
 
+/// Fur colours of a species, by index (`Wear::coat`).
+pub fn coats(sp: Species) -> &'static [&'static str] {
+    match sp {
+        Species::Cat => &["Cam vằn", "Mướp xám", "Đen", "Trắng", "Tam thể", "Xiêm", "Socola"],
+        Species::Dog => &["Vàng", "Trắng", "Đen", "Đốm", "Nâu"],
+        Species::Rabbit => &["Xám", "Trắng", "Nâu", "Đen"],
+        Species::Lizard | Species::Roach => &["Tự nhiên"],
+    }
+}
+
+/// Coarse cell hash, for patches (calico, dalmatian) that stay put from frame to frame.
+fn patch(k: &[i32; 3], part: usize, cell: i32) -> u32 {
+    let (x, y, z) = (k[0].div_euclid(cell), k[1].div_euclid(cell), k[2].div_euclid(cell));
+    let mut h = (x as u32).wrapping_mul(0x9E37_79B1) ^ (y as u32).wrapping_mul(0x85EB_CA77) ^ (z as u32).wrapping_mul(0xC2B2_AE3D) ^ (part as u32) << 7;
+    h ^= h >> 15;
+    h.wrapping_mul(0x2C1B_3C6D) >> 8
+}
+
+/// Recolours the fur for coat `coat` and returns (skin code for shut eyes, open-eye colour).
+fn paint_coat(b: &mut Builder, sp: Species, coat: u8, skin: u8) -> (u8, u8) {
+    // (fur, stripes or ears, belly) of the base model, replaced per coat.
+    let (fur, mark, belly) = match sp {
+        Species::Cat => (b'O', b'o', b'W'),
+        Species::Dog => (b'w', b'b', b'W'),
+        _ => (b'k', b'k', b'W'),
+    };
+    let swap: Option<(u8, u8, u8, u8)> = match (sp, coat) {
+        (Species::Cat, 1) => Some((b'G', b'g', b'W', b'K')),
+        (Species::Cat, 2) => Some((b'g', b'j', b'g', b'Y')),
+        (Species::Cat, 3) => Some((b'H', b'k', b'H', b'K')),
+        (Species::Cat, 6) => Some((b'd', b'h', b'w', b'Y')),
+        (Species::Dog, 1) => Some((b'H', b'k', b'H', b'K')),
+        (Species::Dog, 2) => Some((b'g', b'j', b'w', b'n')),
+        (Species::Dog, 4) => Some((b'd', b'h', b'w', b'n')),
+        (Species::Rabbit, 1) => Some((b'H', b'H', b'H', b'R')),
+        (Species::Rabbit, 2) => Some((b'w', b'w', b'W', b'K')),
+        (Species::Rabbit, 3) => Some((b'g', b'g', b'W', b'n')),
+        _ => None,
+    };
+    if let Some((f, m, bl, eye)) = swap {
+        for (part, (map, _, _)) in b.parts.iter_mut().enumerate() {
+            let _ = part;
+            for c in map.values_mut() {
+                *c = if *c == fur {
+                    f
+                } else if *c == mark {
+                    m
+                } else if *c == belly {
+                    bl
+                } else {
+                    *c
+                };
+            }
+        }
+        return (f, eye);
+    }
+    match (sp, coat) {
+        // Calico: white with big orange and black patches.
+        (Species::Cat, 4) => {
+            for (part, (map, _, _)) in b.parts.iter_mut().enumerate() {
+                for (k, c) in map.iter_mut() {
+                    if *c == fur || *c == mark || *c == belly {
+                        *c = match patch(k, part, 3) % 4 {
+                            0 => b'O',
+                            1 => b'j',
+                            _ => b'W',
+                        };
+                    }
+                }
+            }
+            (b'W', b'K')
+        }
+        // Siamese: cream body, dark legs, tail, ears and face.
+        (Species::Cat, 5) => {
+            for (part, (map, _, _)) in b.parts.iter_mut().enumerate() {
+                for (k, c) in map.iter_mut() {
+                    if *c == fur || *c == mark || *c == belly {
+                        let point = part >= 2 || (part == 1 && (k[1] >= 6 || k[0] >= 4));
+                        *c = if point { b'd' } else { b'W' };
+                    }
+                }
+            }
+            (b'W', b'u')
+        }
+        // Dalmatian: white with small black spots.
+        (Species::Dog, 3) => {
+            for (part, (map, _, _)) in b.parts.iter_mut().enumerate() {
+                for (k, c) in map.iter_mut() {
+                    if *c == fur || *c == mark || *c == belly {
+                        *c = if patch(k, part, 2) % 5 == 0 { b'j' } else { b'H' };
+                    }
+                }
+            }
+            (b'H', b'K')
+        }
+        _ => (skin, b'K'),
+    }
+}
+
 /// Puts the bought clothes on an animal: collar / bow tie / bandana at the front of the body,
 /// a hat on top of the head (between the ears), sunglasses over the eyes. Works for every
 /// species from the shape of its body (part 0) and head (part 1).
@@ -870,8 +977,9 @@ fn dog_model(w: Wear) -> Model {
     b.fill(tail, (-1, 0), (0, 3), (0, 0), b'w');
     let tip = b.part(Some(tail), [-0.5, 3.5, 0.0]);
     b.fill(tip, (-1, 0), (0, 2), (0, 0), b'W');
+    let (skin, eye) = paint_coat(&mut b, Species::Dog, w.coat, b'w');
     dress(&mut b, w);
-    b.build(b'w')
+    b.build_eyes(skin, eye)
 }
 
 fn rabbit_model(w: Wear) -> Model {
@@ -898,8 +1006,9 @@ fn rabbit_model(w: Wear) -> Model {
     b.fill(tail, (-2, 0), (-1, 1), (-1, 1), b'H');
     let tip = b.part(Some(tail), [0.0, 0.0, 0.0]);
     b.set(tip, -2, 0, 0, b'H');
+    let (skin, eye) = paint_coat(&mut b, Species::Rabbit, w.coat, b'k');
     dress(&mut b, w);
-    b.build(b'k')
+    b.build_eyes(skin, eye)
 }
 
 /// House gecko: pale beige skin with faint speckles, big black eyes, splayed toes, thin tail.

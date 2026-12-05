@@ -493,7 +493,7 @@ mod live {
             );
         }
         for (name, human) in [("shop_person", true), ("shop_pet", false)] {
-            let mut st = State { coins: 37, owned: vec!["hat6".into(), "neck1".into()], look: Look::for_gender(true), wear: Wear { neck: 1, head: 0, face: 0 }, human, species: Species::Dog, three_d: true };
+            let mut st = State { coins: 37, owned: vec!["hat6".into(), "neck1".into()], look: Look::for_gender(true), wear: Wear { neck: 1, head: 0, face: 0, coat: 0 }, human, species: Species::Dog, three_d: true };
             st.look.hat = 6;
             let n = st.items().len();
             let h = height(n);

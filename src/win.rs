@@ -539,6 +539,11 @@ pub fn work_area() -> RECT {
     r
 }
 
+/// Moves the real mouse pointer (the pet carrying it off).
+pub fn set_cursor_pos(x: f32, y: f32) {
+    unsafe { windows_sys::Win32::UI::WindowsAndMessaging::SetCursorPos(x.round() as i32, y.round() as i32) };
+}
+
 /// Puts text on the clipboard (CF_UNICODETEXT).
 pub fn set_clipboard_text(text: &str) -> bool {
     use windows_sys::Win32::System::DataExchange::{CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData};

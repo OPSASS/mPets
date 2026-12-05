@@ -19,7 +19,7 @@ const RATE: u32 = 22050;
 const MAX_SECS: f32 = 6.0;
 
 /// The pet's actions that can get their own voice: sound, label, picture of the pet doing it.
-pub const ACTIONS: [(Sfx, &str, &str, Key); 18] = [
+pub const ACTIONS: [(Sfx, &str, &str, Key); 19] = [
     (Sfx::Meow, "meow", "Kêu, chào", Key::Wave0),
     (Sfx::Happy, "happy", "Vui vẻ, cười", Key::Happy),
     (Sfx::Hum, "hum", "Ngân nga", Key::Tilt),
@@ -28,6 +28,7 @@ pub const ACTIONS: [(Sfx, &str, &str, Key); 18] = [
     (Sfx::Startle, "startle", "Giật mình", Key::Alert),
     (Sfx::Hiss, "angry", "Tức giận", Key::Angry),
     (Sfx::Growl, "growl", "Gầm gừ", Key::Shake1),
+    (Sfx::Yowl, "fight", "Đánh nhau", Key::Crouch),
     (Sfx::Munch, "eat", "Ăn", Key::Eat0),
     (Sfx::Yawn, "yawn", "Ngáp", Key::Yawn),
     (Sfx::Snore, "sleep", "Ngủ, ngáy", Key::Sleep),

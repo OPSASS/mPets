@@ -146,7 +146,7 @@ pub const WC_BUSY: &[&str] = &[
 pub struct Bowl {
     pub x: f32,
     pub y: f32,
-    vy: f32,
+    pub vy: f32,
     pub ground_y: f32,
     pub food: f32,
     pub fade: Option<f32>,
@@ -389,6 +389,69 @@ impl FakeCursor {
     }
 }
 
+/// Dirt the pet leaves on the screen.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum MarkKind {
+    /// A dug hole.
+    Hole,
+    /// A muddy paw print (mirrored for the other foot).
+    Print(bool),
+}
+
+pub struct Mark {
+    pub x: f32,
+    pub y: f32,
+    pub kind: MarkKind,
+    pub age: f32,
+}
+
+/// Seconds a paw print lasts (it fades over the last 10).
+pub const PRINT_LIFE: f32 = 30.0;
+const HOLE_LIFE: f32 = 120.0;
+pub const MARK_SLOT: u32 = 3000;
+pub const SLOT_BROOM: u32 = 8;
+
+const HOLE: &[&str] = &["...bbbbbbbb...", ".bbdSSSSSSdbb.", "bdSSjjjjjjSSdb", ".bbdSSSSSSdbb.", "...bbbbbbbb..."];
+const HOLE_FADE: &[&str] = &["...b.b.b.b....", ".b.d.S.S.S.b..", "b.S.j.j.j.S.d.", ".b.d.S.S.S.b..", "...b.b.b.b...."];
+const PRINT: &[&str] = &[".d.d.", "d...d", ".ddd.", ".ddd."];
+const PRINT_MID: &[&str] = &[".d...", "....d", ".d.d.", "..d.."];
+const PRINT_LOW: &[&str] = &[".....", "....d", ".d...", "....."];
+const PRINT_R: &[&str] = &[".d.d.", "d...d", ".ddd.", ".ddd."];
+pub const BROOM: &[&str] = &["..b..", "..b..", "..b..", "..b..", "..b..", "..b..", ".KKK.", "KyyyK", "yyyyy", "yyyyy", "y.y.y"];
+
+/// The broom: sweeps dirt and pet mischief away.
+pub struct Broom {
+    pub pos: (f32, f32),
+    pub vy: f32,
+    pub resting: bool,
+    pub held: bool,
+}
+
+/// Who has the laser pointer.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Holder {
+    /// Lying where it fell.
+    Nobody,
+    /// In the user's hand: the red dot is at the cursor.
+    User,
+    /// In a pet's mouth: 0 the main pet, 1 the second pet.
+    Pet(u8),
+}
+
+/// The cat's laser pointer: a pen and, while someone holds it, its red dot.
+pub struct Laser {
+    pub pen: (f32, f32),
+    pub vy: f32,
+    pub resting: bool,
+    pub dot: Option<(f32, f32)>,
+    pub holder: Holder,
+}
+
+pub const LASER_PEN: &[&str] = &["KKKKKKKKK.", "KGGGGGGBKR", "KKKKKKKKK."];
+const LASER_DOT: &[&str] = &[".RR.", "RHHR", "RHHR", ".RR."];
+pub const SLOT_PEN: u32 = 6;
+pub const SLOT_DOT: u32 = 7;
+
 /// A present the pet brings to the user; clicking it collects it.
 pub struct Gift {
     pub x: f32,
@@ -435,6 +498,9 @@ pub struct Props {
     clock: f32,
     /// Free-roam: an imaginary floor (y, left, right) at the pet's height that things land on.
     pub floor: Option<(f32, f32, f32)>,
+    pub laser: Option<Laser>,
+    pub marks: Vec<Mark>,
+    pub broom: Option<Broom>,
 }
 
 impl Props {
@@ -454,6 +520,9 @@ impl Props {
             s: 3.0,
             clock: 0.0,
             floor: None,
+            laser: None,
+            marks: Vec::new(),
+            broom: None,
         }
     }
 
@@ -531,8 +600,37 @@ impl Props {
             }
         }
 
+        for m in &mut self.marks {
+            m.age += dt;
+        }
+        self.marks.retain(|m| m.age < if m.kind == MarkKind::Hole { HOLE_LIFE } else { PRINT_LIFE });
+        if let Some(b) = self.broom.as_mut().filter(|b| !b.held && !b.resting) {
+            b.vy = (b.vy + GRAVITY * dt).min(2600.0);
+            let prev = b.pos.1;
+            b.pos.1 += b.vy * dt;
+            if let Some(s) = land(self_floor, world, b.pos.0, prev, b.pos.1) {
+                b.pos.1 = s.y as f32;
+                b.resting = true;
+            } else if b.pos.1 > world.virt.bottom as f32 {
+                b.pos.1 = world.virt.bottom as f32;
+                b.resting = true;
+            }
+        }
+        // The laser pen falls when nobody holds it.
+        if let Some(l) = self.laser.as_mut().filter(|l| l.holder == Holder::Nobody && !l.resting) {
+            l.dot = None;
+            l.vy = (l.vy + GRAVITY * dt).min(2600.0);
+            let prev = l.pen.1;
+            l.pen.1 += l.vy * dt;
+            if let Some(s) = land(self_floor, world, l.pen.0, prev, l.pen.1) {
+                l.pen.1 = s.y as f32;
+                l.resting = true;
+            } else if l.pen.1 > world.virt.bottom as f32 {
+                l.pen.1 = world.virt.bottom as f32;
+                l.resting = true;
+            }
+        }
         let r = self.ball_r();
-        let mut lost = false;
         if let Some(b) = self.ball.as_mut().filter(|b| !b.held) {
             let v = world.virt;
             if let Some(g) = b.ground {
@@ -579,8 +677,13 @@ impl Props {
                         }
                     }
                 }
-                if b.y > v.bottom as f32 + 300.0 {
-                    lost = true;
+                // Fell through a gap: it comes to rest on the floor (the taskbar top) of its monitor
+                // instead of vanishing, where the pet can still reach it.
+                let floor = world.monitor_at(b.x as i32, v.bottom - 1).map_or(v, |m| m.work);
+                if b.y > floor.bottom as f32 + 40.0 {
+                    b.y = floor.bottom as f32;
+                    b.vy = 0.0;
+                    b.ground = Some(Surface { hwnd: 0, left: floor.left, right: floor.right, y: floor.bottom });
                 }
             }
             if b.x - r < v.left as f32 {
@@ -590,9 +693,6 @@ impl Props {
                 b.x = v.right as f32 - r;
                 b.vx = -b.vx.abs() * 0.7;
             }
-        }
-        if lost {
-            self.ball = None;
         }
 
         let mut gone = false;
@@ -687,7 +787,57 @@ impl Props {
         }
     }
 
+    /// The user let go of the bowl: it drops onto whatever is below.
+    pub fn settle_bowl(&mut self, world: &World) {
+        let floor = self.floor;
+        if let Some(b) = &mut self.bowl {
+            let bottom = world.virt.bottom as f32;
+            b.ground_y = land(floor, world, b.x, b.y, bottom + 1.0).map(|s| s.y as f32).unwrap_or(bottom);
+            b.vy = 0.0;
+        }
+    }
+
+    /// The user let go of the furniture: it drops onto whatever is below and rides that window.
+    pub fn settle_scene(&mut self, world: &World) {
+        let floor = self.floor;
+        if let Some(sc) = &mut self.scene {
+            let bottom = world.virt.bottom as f32;
+            let s = land(floor, world, sc.x, sc.y, bottom + 1.0);
+            sc.place_at(sc.x, s.map(|s| s.y as f32).unwrap_or(bottom), s.map(|s| s.hwnd).unwrap_or(0));
+        }
+    }
+
+    /// The dangling yarn was let go: it drops and becomes a yarn ball on the ground.
+    pub fn drop_toy(&mut self) {
+        if let Some(t) = self.toy.take() {
+            self.ball = Some(Ball::new(t.x, t.y, t.vx * 0.5, 0.0, BallKind::Yarn));
+        }
+    }
+
+    /// Leaves a hole or paw print at (x, y) (feet level).
+    pub fn mark(&mut self, x: f32, y: f32, kind: MarkKind) {
+        if self.marks.len() >= 48 {
+            self.marks.remove(0);
+        }
+        self.marks.push(Mark { x, y, kind, age: 0.0 });
+    }
+
+    /// Sweeps the dirt within `r` of (x, y); returns how much was swept.
+    pub fn sweep(&mut self, x: f32, y: f32, r: f32) -> usize {
+        let n = self.marks.len();
+        self.marks.retain(|m| (m.x - x).abs() > r || (m.y - y).abs() > r * 0.8);
+        n - self.marks.len()
+    }
+
+    /// Puts the laser pointer down near `at`; it falls to the floor.
+    pub fn spawn_laser(&mut self, at: (f32, f32)) {
+        self.laser = Some(Laser { pen: at, vy: 0.0, resting: false, dot: None, holder: Holder::Nobody });
+    }
+
     pub fn interval(&self) -> f32 {
+        if self.laser.as_ref().is_some_and(|l| l.dot.is_some() || !l.resting) {
+            return 1.0 / 60.0;
+        }
         let moving_ball = self.ball.as_ref().is_some_and(|b| !b.grounded() || b.vx != 0.0);
         let falling_bowl = self.bowl.as_ref().is_some_and(|b| b.falling());
         let falling_poop = self.poops.iter().any(|p| !p.grounded || p.held);
@@ -715,7 +865,8 @@ impl Props {
             } else {
                 (BOWL_EMPTY, 2)
             };
-            v.push((0, View::single(rows, key, b.x, b.y)));
+            // The bowl can be picked up and moved (or binned) with the mouse.
+            v.push((0, View::single(rows, key, b.x, b.y).clickable()));
         }
         if let Some(b) = &self.ball {
             let step = if b.kind.rolls() { (b.spin / (std::f32::consts::TAU / 8.0)).round().rem_euclid(8.0) as usize } else { 0 };
@@ -723,7 +874,33 @@ impl Props {
             v.push((1, View::single(spun(b.kind.rows(), step), step as u32, b.x, b.y).clickable()));
         }
         if let Some(t) = &self.toy {
-            v.push((2, View::single(TOY, 0, t.x, t.y)));
+            // Click to let go of the dangling yarn.
+            v.push((2, View::single(TOY, 0, t.x, t.y).clickable()));
+        }
+        for (i, m) in self.marks.iter().enumerate() {
+            let (rows, stage) = match m.kind {
+                MarkKind::Hole if m.age < HOLE_LIFE - 12.0 => (HOLE, 0),
+                MarkKind::Hole => (HOLE_FADE, 1),
+                MarkKind::Print(r) if m.age < PRINT_LIFE - 10.0 => (if r { PRINT_R } else { PRINT }, 2),
+                MarkKind::Print(_) if m.age < PRINT_LIFE - 5.0 => (PRINT_MID, 3),
+                MarkKind::Print(_) => (PRINT_LOW, 4),
+            };
+            v.push((MARK_SLOT + i as u32, View::single(rows, stage, m.x, m.y + self.s * 1.5)));
+        }
+        if let Some(b) = &self.broom {
+            let mut view = View::single(BROOM, 0, b.pos.0, b.pos.1).clickable();
+            view.layer = Layer::Front;
+            v.push((SLOT_BROOM, view));
+        }
+        if let Some(l) = &self.laser {
+            let mut pen = View::single(LASER_PEN, 0, l.pen.0, l.pen.1).clickable();
+            pen.layer = Layer::Front;
+            v.push((SLOT_PEN, pen));
+            if let Some((x, y)) = l.dot {
+                let mut dot = View::single(LASER_DOT, (self.clock * 8.0) as u32 % 2, x, y + 2.0 * self.s);
+                dot.layer = Layer::Front;
+                v.push((SLOT_DOT, dot));
+            }
         }
         if let Some(w) = &self.wc {
             let (rows, key) = if w.busy { (WC_BUSY, 1) } else { (WC_FREE, 0) };
@@ -748,7 +925,8 @@ impl Props {
             }
         }
         if let Some(sc) = &self.scene {
-            v.extend(sc.views(self.s));
+            // Furniture can be dragged elsewhere or into the bin too.
+            v.extend(sc.views(self.s).into_iter().map(|(slot, view)| (slot, view.clickable())));
         }
         if let Some(g) = &self.gift {
             let mut view = View::single(GIFTS[g.kind % GIFTS.len()], g.held as u32, g.x, g.y).clickable();

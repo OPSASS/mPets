@@ -761,6 +761,14 @@ impl Scene {
         }
     }
 
+    /// Moves the furniture to (x, y), standing on window `hwnd` (0 = the desktop).
+    pub fn place_at(&mut self, x: f32, y: f32, hwnd: usize) {
+        self.x = x;
+        self.y = y;
+        self.hwnd = hwnd;
+        self.win = if hwnd == 0 { (0, 0) } else { world::window_edge(hwnd).map(|(l, _, t)| (l, t)).unwrap_or((0, 0)) };
+    }
+
     /// Redraw rate the scene's own animation needs.
     pub fn interval(&self) -> f32 {
         match self.kind {

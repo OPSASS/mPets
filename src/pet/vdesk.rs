@@ -200,6 +200,13 @@ impl<'a> V<'a> {
 
     fn check_into(&mut self, bad: &mut Vec<(&'static str, String)>) {
         let roaming = self.pet.roam;
+        if roaming {
+            let [l, t, r, b] = self.pet.roam_area;
+            let p = &self.pet;
+            if p.y - p.body_h < t - 2.0 || p.y > b + 2.0 || p.x < l - 2.0 || p.x > r + 2.0 {
+                bad.push(("roam_offscreen", format!("pos=({:.0},{:.0}) mode={:?} act={:?}", p.x, p.y, p.mode, p.activity)));
+            }
+        }
         let p = &self.pet;
         let t = self.t;
         if !p.x.is_finite() || !p.y.is_finite() {
@@ -639,12 +646,24 @@ fn scenarios() -> Vec<Scenario> {
             // Free-roam: curved walks anywhere, the figure facing where it goes.
             v.pet.roam = true;
             v.pet.roam_area = [0.0, 0.0, SW as f32, (SH - 40) as f32];
-            for (x, y) in [(300.0, 200.0), (1300.0, 700.0), (800.0, 150.0), (200.0, 820.0)] {
+            for (x, y) in [(300.0, 200.0), (1300.0, 700.0), (800.0, 150.0), (200.0, 820.0), (20.0, 60.0), (1590.0, 40.0), (900.0, 70.0)] {
                 v.pet.end_activity(&mut v.props, &mut v.mis);
                 v.pet.start_path(x, y);
                 v.run(6.0, 0.4, |v| v.props.floor = Some((v.pet.y, 0.0, SW as f32)));
             }
             v.run(20.0, 0.8, |v| v.props.floor = Some((v.pet.y, 0.0, SW as f32)));
+            // Dropped right against the screen edges at the top corners: no climbing off-screen.
+            for (x, y) in [(25.0, 70.0), (1585.0, 60.0), (5.0, 400.0)] {
+                v.carry_to(x, y);
+                v.run(8.0, 0.8, |v| v.props.floor = Some((v.pet.y, 0.0, SW as f32)));
+                if v.pet.mode == Mode::Climb {
+                    let msg = format!("pos=({:.0},{:.0})", v.pet.x, v.pet.y);
+                    v.issue("roam_climbs", msg);
+                }
+            }
+            // A long free life near the top of the screen.
+            v.pet.start_path(800.0, 90.0);
+            v.run(120.0, 1.5, |v| v.props.floor = Some((v.pet.y, 0.0, SW as f32)));
             // Activities with things to walk to: bowl, basin or tub, bed, toys.
             for (i, a) in [Activity::Feed, Activity::Bath, Activity::Sleep, Activity::Ball].into_iter().enumerate() {
                 let spots = [(700.0, 300.0), (1450.0, 500.0), (150.0, 400.0), (900.0, 780.0)];
@@ -769,6 +788,13 @@ fn animal_scenarios() -> Vec<Scenario> {
     vec![
         ("feed", true, |v| {
             v.pet.needs.hunger = 80.0;
+            // Let it land first (it may still be dropping in).
+            for _ in 0..50 {
+                if v.pet.ground.is_some() {
+                    break;
+                }
+                v.run(0.1, 0.0, |_| {});
+            }
             let g = v.pet.ground.unwrap();
             v.inp.cursor = (v.pet.x - 250.0, g.y as f32 - 200.0);
             let (c, w) = (v.inp.cursor, &v.world as *const World);

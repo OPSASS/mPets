@@ -1,4 +1,5 @@
 use super::*;
+use crate::props::PRINT_LIFE;
 use crate::talk::Topic;
 
 /// Headless run on the real desktop layout: the pet stands on the taskbar of the first monitor.
@@ -331,7 +332,7 @@ fn two_pets_square_up_fight_and_stop() {
     b.start_social(Social::Fight, &mut bp, &mut s.mis);
     let (mut puffs, mut closest) = (0, f32::MAX);
     let mut t = 0.0;
-    while t < 12.0 && (s.pet.social().is_some() || b.social().is_some()) {
+    while t < 16.0 && (s.pet.social().is_some() || b.social().is_some()) {
         s.pet.buddy = Some(Buddy { x: b.x, y: b.y, half_w: b.half_w(), toy: None });
         b.buddy = Some(Buddy { x: s.pet.x, y: s.pet.y, half_w: s.pet.half_w(), toy: None });
         s.pet.update(0.05, &s.inp, &s.world, &mut s.props, &mut s.mis, &mut s.rng);
@@ -515,4 +516,105 @@ fn a_roaming_pet_moved_by_the_user_carries_on_from_where_it_was_put() {
         last = (pet.x, pet.y);
     });
     assert!(biggest < 30.0, "no jump back onto the old route: {biggest}");
+}
+
+#[test]
+fn turning_runs_at_full_frame_rate_and_rests_after() {
+    let mut s = Sim::new(false);
+    s.pet.set_mode(Mode::Sit, 30.0);
+    s.pet.facing = -1.0;
+    s.pet.yaw = 0.0;
+    s.pet.update(0.05, &s.inp, &s.world, &mut s.props, &mut s.mis, &mut s.rng);
+    assert!(s.pet.interval() <= 1.0 / 30.0 + 1e-6, "smooth while turning");
+    for _ in 0..40 {
+        s.pet.update(0.05, &s.inp, &s.world, &mut s.props, &mut s.mis, &mut s.rng);
+    }
+    if s.pet.mode == Mode::Sit {
+        assert!(s.pet.interval() > 1.0 / 30.0, "back to the slow pace once turned");
+    }
+}
+
+#[test]
+fn the_cat_chases_the_laser_dot() {
+    let mut s = Sim::new(false);
+    let start = s.pet.x;
+    let dot = (start + 400.0, s.pet.y);
+    s.props.laser = Some(crate::props::Laser { pen: (dot.0, dot.1 - 200.0), vy: 0.0, resting: true, dot: Some(dot), holder: crate::props::Holder::User });
+    s.pet.chase_laser(&mut s.props, &mut s.mis);
+    let mut swats = 0;
+    s.run(6.0, |pet, _, _, _| {
+        if pet.mode == Mode::Swat {
+            swats += 1;
+        }
+    });
+    assert!((s.pet.x - dot.0).abs() < 120.0, "runs to the dot: {} -> {}", start, s.pet.x);
+    assert!(swats > 0, "pounces on it");
+    // The dot goes out: it gives up after a moment.
+    s.props.laser = None;
+    s.run(3.0, |_, _, _, _| {});
+    assert_eq!(s.pet.activity, Activity::None);
+}
+
+#[test]
+fn dropped_things_fall_to_the_floor() {
+    let mut s = Sim::new(false);
+    let floor_y = s.pet.y;
+    let x = s.pet.x + 200.0;
+    // Laser pen let go in mid-air.
+    s.props.spawn_laser((x, floor_y - 300.0));
+    // Yarn let go from the string.
+    s.props.spawn_toy((x - 100.0, floor_y - 300.0));
+    s.props.drop_toy();
+    // Bowl carried up and let go.
+    s.props.bowl = Some(crate::props::Bowl::new(x + 100.0, floor_y));
+    if let Some(b) = &mut s.props.bowl {
+        b.y = floor_y - 250.0;
+    }
+    s.props.settle_bowl(&s.world);
+    for _ in 0..80 {
+        s.props.update(0.05, &s.world, s.inp.cursor);
+    }
+    let pen = s.props.laser.as_ref().unwrap();
+    assert!(pen.resting && (pen.pen.1 - floor_y).abs() < 2.0, "pen on the floor: {:?}", pen.pen);
+    let ball = s.props.ball.as_ref().expect("the yarn became a ball");
+    assert!(ball.kind == BallKind::Yarn && ball.grounded(), "yarn ball on the floor");
+    let bowl = s.props.bowl.as_ref().unwrap();
+    assert!((bowl.y - floor_y).abs() < 2.0, "bowl on the floor: {}", bowl.y);
+}
+
+#[test]
+fn toys_stay_out_and_pets_never_get_them_out_themselves() {
+    let mut s = Sim::new(false);
+    // Left alone for a long while with nothing out: no toy ever appears.
+    let mut appeared = false;
+    s.run(240.0, |_, props, _, _| appeared |= props.ball.is_some() || props.toy.is_some());
+    assert!(!appeared, "a toy appeared by itself");
+    // The user takes the ball out: after playing it is still there.
+    s.pet.end_activity(&mut s.props, &mut s.mis);
+    s.start(Activity::Ball);
+    s.watch = None;
+    s.run(60.0, |_, _, _, _| {});
+    assert!(s.props.ball.is_some(), "the ball is left lying about, not taken away");
+}
+
+#[test]
+fn digging_leaves_a_hole_and_fading_paw_prints_the_broom_sweeps() {
+    let mut s = Sim::new(false);
+    // Only this one hole: no more mischief during the test.
+    s.pet.mischief_cd = 1e6;
+    s.pet.play(DIG, false, 0.0);
+    s.pet.after_act = AfterAct::Hole;
+    s.run(8.0, |_, _, _, _| {});
+    let holes = s.props.marks.iter().filter(|m| m.kind == MarkKind::Hole).count();
+    let prints = s.props.marks.iter().filter(|m| matches!(m.kind, MarkKind::Print(_))).count();
+    assert_eq!(holes, 1, "one hole");
+    assert!(prints >= 3, "a trail of paw prints: {prints}");
+    // Prints fade away about 30 s after they were made; the hole is still there.
+    s.run(PRINT_LIFE + 6.0, |_, _, _, _| {});
+    assert!(s.props.marks.iter().all(|m| m.kind == MarkKind::Hole), "prints gone");
+    // The broom sweeps the hole away.
+    let h = s.props.marks[0].x;
+    let y = s.props.marks[0].y;
+    assert_eq!(s.props.sweep(h, y, 40.0), 1);
+    assert!(s.props.marks.is_empty());
 }

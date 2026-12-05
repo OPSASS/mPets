@@ -310,8 +310,10 @@ impl Character {
     /// Flat 2D version of a voxel animal: a level side view that is mirrored to turn.
     /// The pixel-art cat when it wears nothing; dressed up it uses the flat voxel cat.
     pub fn animal_2d(sp: voxel::Species, size: usize, wear: Wear) -> Self {
-        if sp == voxel::Species::Cat && wear.is_empty() {
-            return Character::cat(size);
+        if sp == voxel::Species::Cat && !wear.dressed() {
+            let mut c = Character::cat(size);
+            c.recolor_cat(wear.coat);
+            return c;
         }
         let model = sp.model(wear);
         let pose = sp.pose();
@@ -329,6 +331,48 @@ impl Character {
             done.push((p, k));
         }
         Character::finish(fs, CAT_SCALE[size.min(2)] + sp.zoom(), sp.head())
+    }
+
+    /// The pixel-art cat in another fur colour (same coats as `voxel::coats`).
+    fn recolor_cat(&mut self, coat: u8) {
+        let (o, st, w) = (palette(b'O'), palette(b'o'), palette(b'W'));
+        let to = |c: u8| palette(c);
+        let swap = match coat {
+            1 => Some((to(b'G'), to(b'g'), w)),
+            2 => Some((to(b'g'), to(b'j'), to(b'g'))),
+            3 => Some((to(b'H'), to(b'k'), to(b'H'))),
+            5 => Some((w, to(b'w'), w)),
+            6 => Some((to(b'd'), to(b'h'), to(b'w'))),
+            _ => None,
+        };
+        for f in &mut self.frames {
+            for (i, px) in f.px.iter_mut().enumerate() {
+                if *px != o && *px != st && *px != w {
+                    continue;
+                }
+                *px = match (coat, swap) {
+                    (4, _) => {
+                        // Calico patches in 3x3 dot cells.
+                        let (x, y) = ((i % f.w) / 3, (i / f.w) / 3);
+                        match hash2(x, y) % 4 {
+                            0 => o,
+                            1 => to(b'j'),
+                            _ => w,
+                        }
+                    }
+                    (_, Some((a, b, c))) => {
+                        if *px == o {
+                            a
+                        } else if *px == st {
+                            b
+                        } else {
+                            c
+                        }
+                    }
+                    _ => *px,
+                };
+            }
+        }
     }
 
     /// The figure turns in 3D (otherwise it can only be mirrored).
@@ -1747,6 +1791,36 @@ mod eyes {
 #[cfg(test)]
 mod preview {
     use super::*;
+
+    /// Every fur colour of every animal, 2D and 3D: `MPETS_PREVIEW=dir cargo test coats_sheet -- --ignored`
+    #[test]
+    #[ignore]
+    fn coats_sheet() {
+        use crate::voxel::{coats, Species};
+        let dir = std::env::var("MPETS_PREVIEW").expect("MPETS_PREVIEW");
+        let (cw, chh) = (110usize, 90usize);
+        let rows: Vec<(Species, u8, bool)> = [Species::Cat, Species::Dog, Species::Rabbit]
+            .into_iter()
+            .flat_map(|sp| (0..coats(sp).len() as u8).flat_map(move |c| [(sp, c, false), (sp, c, true)]))
+            .collect();
+        let per = 8;
+        let mut sheet = RgbaImage::from_pixel((cw * per) as u32, (chh * rows.len().div_ceil(per)) as u32, image::Rgba([225, 228, 235, 255]));
+        for (i, (sp, coat, three_d)) in rows.iter().enumerate() {
+            let wear = Wear { coat: *coat, ..Wear::default() };
+            let pics = if *three_d { Character::preview_3d(None, *sp, wear, &[Key::Stand], cw - 10, chh - 10) } else { Character::animal_2d(*sp, 1, wear).pictures(&[Key::Stand], cw - 10, chh - 10) };
+            let (w, h, px) = &pics[0];
+            let (ox, oy) = ((i % per) * cw + (cw - w) / 2, (i / per) * chh + (chh - h) / 2);
+            for y in 0..*h {
+                for x in 0..*w {
+                    let p = px[y * w + x];
+                    if p >> 24 == 0xFF {
+                        sheet.put_pixel((ox + x) as u32, (oy + y) as u32, image::Rgba([(p >> 16) as u8, (p >> 8) as u8, p as u8, 255]));
+                    }
+                }
+            }
+        }
+        sheet.save(format!("{dir}/coats.png")).unwrap();
+    }
 
     /// 3D figures: every pose (rows) from 8 angles (columns), 2x zoom.
     /// `MPETS_PREVIEW=dir cargo test voxel_sheet -- --ignored`

@@ -157,6 +157,8 @@ impl GrabView {
 
 /// Slot of the pet's gear overlay (rope, barbell, gamepad, dream bubble).
 const SLOT_GEAR: u32 = 32;
+/// Longest the pet may carry the real mouse pointer (seconds).
+const CURSOR_GRAB: f32 = 10.0;
 
 fn state_name(s: State) -> &'static str {
     match s {
@@ -221,6 +223,9 @@ mod cmd {
     pub const SHOP: u32 = 126;
     pub const ROAM: u32 = 127;
     pub const VOICE: u32 = 128;
+    pub const LASER: u32 = 129;
+    pub const BROOM: u32 = 130;
+    pub const TOY_MOUSE: u32 = 131;
     pub const AUTOSTART: u32 = 78;
     pub const DRESS: u32 = 79;
     pub const TALK0: u32 = 80;
@@ -280,6 +285,14 @@ struct App {
     drag_poop: Option<(usize, f32, f32)>,
     /// The ball is in the user's hand: recent cursor samples (time, x, y) for the throw.
     drag_ball: Option<Vec<(f64, f32, f32)>>,
+    /// Bowl, furniture or laser pen in the user's hand: (slot, offset from the cursor).
+    drag_item: Option<(u32, f32, f32)>,
+    /// The pet is carrying the real mouse pointer: (seconds so far, where it was put).
+    grab_real: Option<(f32, (f32, f32))>,
+    /// The user took the pointer back (or the 10 s are up): no more until it lets go.
+    grab_block: bool,
+    /// Pets playing laser: seconds left, where the dot is heading, seconds to the next turn.
+    laser_game: Option<(f32, (f32, f32), f32)>,
     flies: Option<Overlay>,
     game: Option<Session>,
     start: Instant,
@@ -388,6 +401,7 @@ fn apply_profile(cfg: &mut Config, p: &Profile) {
             cfg.character = None;
             cfg.human = false;
             cfg.species = p.species;
+            cfg.wear.coat = p.wear.coat;
         }
         _ => {}
     }
@@ -507,6 +521,10 @@ impl App {
             bubble: None,
             drag_poop: None,
             drag_ball: None,
+            drag_item: None,
+            grab_real: None,
+            grab_block: false,
+            laser_game: None,
             flies: None,
             game: None,
             start: Instant::now(),
@@ -572,7 +590,11 @@ impl App {
             self.friend = None;
             return;
         };
-        let ch = if self.cfg.three_d { Character::animal_3d(sp, self.cfg.size, Wear::default()) } else { Character::animal_2d(sp, self.cfg.size, Wear::default()) };
+        // Same species as the main pet: a different fur colour, so the two are told apart.
+        let n = voxel::coats(sp).len() as u8;
+        let coat = if self.cfg.character.is_none() && self.cfg.species == sp && n > 1 { (self.cfg.wear.coat + 2) % n } else { 0 };
+        let wear = Wear { coat, ..Wear::default() };
+        let ch = if self.cfg.three_d { Character::animal_3d(sp, self.cfg.size, wear) } else { Character::animal_2d(sp, self.cfg.size, wear) };
         let (w, h) = ch.window_size();
         let mut f = match self.friend.take() {
             Some(f) if f.species == sp => f,
@@ -604,7 +626,8 @@ impl App {
         let (a, b) = (&mut self.pet, &mut f.pet);
         // Each pet sees the other one's toy, so whoever is not playing can join in.
         let toy_of = |p: &Props| p.ball.as_ref().map(|t| (t.x, t.y, t.grounded() && !t.held)).or(p.toy.as_ref().map(|t| (t.x, t.y, false)));
-        let (toy_a, toy_b) = (toy_of(&self.props), toy_of(&f.props));
+        let dot = self.props.laser.as_ref().and_then(|l| l.dot).map(|(x, y)| (x, y, false));
+        let (toy_a, toy_b) = (dot.or(toy_of(&self.props)), toy_of(&f.props));
         a.buddy = Some(pet::Buddy { x: b.x, y: b.y, half_w: b.half_w(), toy: toy_b });
         b.buddy = Some(pet::Buddy { x: a.x, y: a.y, half_w: a.half_w(), toy: toy_a });
         // A pet that joined in bats the other one's toy about.
@@ -656,13 +679,28 @@ impl App {
             self.fighting = true;
             a.start_social(Social::Fight, props, mis);
             b.start_social(Social::Fight, &mut f.props, mis);
-        } else if r < 0.45 && !a.human {
-            // Get a toy out and play with it together (the other one joins in next tick).
-            if self.rng.chance(0.5) {
-                a.start_ball(props::BallKind::Ball, props, mis);
-            } else {
-                b.start_ball(props::BallKind::Ball, &mut f.props, mis);
+        } else if r < 0.36 && !a.human && props.laser.as_ref().is_some_and(|l| l.holder == props::Holder::Nobody && l.resting) {
+            // One takes the laser pointer in its mouth; the other chases the dot.
+            let holder = if self.rng.chance(0.5) { 0 } else { 1 };
+            let (hold, chase) = if holder == 0 { (&mut *a, &mut *b) } else { (&mut *b, &mut *a) };
+            let start = (chase.x + 120.0, chase.y);
+            if let Some(l) = &mut props.laser {
+                // The pet picks up the pen the user left out.
+                l.pen = hold.mouth();
+                l.dot = Some(start);
+                l.holder = props::Holder::Pet(holder);
             }
+            self.laser_game = Some((15.0, start, 0.0));
+            if holder == 0 {
+                a.start_social(Social::Laser, props, mis);
+                b.start_social(Social::Play, &mut f.props, mis);
+            } else {
+                b.start_social(Social::Laser, &mut f.props, mis);
+                a.chase_laser(props, mis);
+            }
+        } else if r < 0.45 && !a.human && props.ball.as_ref().is_some_and(|t| !t.held) {
+            // A toy is lying about: one starts playing with it, the other joins in next tick.
+            a.play_with_ball(props, mis);
         } else if r < 0.7 {
             a.start_social(Social::Greet, props, mis);
             b.start_social(Social::Greet, &mut f.props, mis);
@@ -974,6 +1012,10 @@ impl App {
             return 1.0;
         }
         let mut iv = self.pet.interval().min(self.props.interval()).min(self.mis.interval());
+        // The second pet runs on the same loop: it must not be held to the main pet's pace.
+        if let Some(f) = &self.friend {
+            iv = iv.min(f.pet.interval()).min(f.props.interval());
+        }
         if let Some(b) = &self.bubble {
             iv = iv.min(b.interval());
         }
@@ -1025,6 +1067,20 @@ impl App {
             }
             Some(1) => {
                 self.ball_event(ev.kind, c, now);
+                return;
+            }
+            Some(2) => {
+                // Clicking the dangling yarn lets go of it: it drops and the pet plays with it.
+                if ev.kind == EvKind::LUp {
+                    self.props.drop_toy();
+                    if self.props.ball.is_some() {
+                        self.pet.ball_thrown(&mut self.props, &mut self.mis);
+                    }
+                }
+                return;
+            }
+            Some(s @ (0 | props::SLOT_PEN | props::SLOT_BROOM | scene::SLOT_BACK | scene::SLOT_FRONT)) => {
+                self.item_event(s, ev.kind, c);
                 return;
             }
             Some(SLOT_GIFT) => {
@@ -1186,6 +1242,201 @@ impl App {
         }
     }
 
+    /// Where a carried thing is: bowl, laser pen or furniture.
+    fn item_pos(&mut self, slot: u32) -> Option<(f32, f32)> {
+        match slot {
+            0 => self.props.bowl.as_ref().map(|b| (b.x, b.y)),
+            props::SLOT_PEN => self.props.laser.as_ref().map(|l| l.pen),
+            props::SLOT_BROOM => self.props.broom.as_ref().map(|b| b.pos),
+            _ => self.props.scene.as_ref().map(|s| (s.x, s.y)),
+        }
+    }
+
+    fn set_item_pos(&mut self, slot: u32, x: f32, y: f32) {
+        match slot {
+            0 => {
+                if let Some(b) = &mut self.props.bowl {
+                    (b.x, b.y, b.ground_y, b.vy) = (x, y, y, 0.0);
+                }
+            }
+            props::SLOT_BROOM => {
+                if let Some(b) = &mut self.props.broom {
+                    b.pos = (x, y);
+                    b.held = true;
+                    b.resting = false;
+                }
+                // The bristles sweep away holes, paw prints and the pet's mischief.
+                let swept = self.props.sweep(x, y, 46.0);
+                let near: Vec<u32> = self
+                    .mis
+                    .grabs
+                    .iter()
+                    .filter(|g| {
+                        let r = g.el.rect();
+                        (x as i32) > r.left - 30 && (x as i32) < r.right + 30 && (y as i32) > r.top - 30 && (y as i32) < r.bottom + 40
+                    })
+                    .map(|g| g.id)
+                    .collect();
+                for id in &near {
+                    self.mis.discard(*id);
+                }
+                if swept + near.len() > 0 {
+                    self.sound.play(Sfx::Rustle);
+                }
+            }
+            props::SLOT_PEN => {
+                if let Some(l) = &mut self.props.laser {
+                    l.pen = (x, y);
+                    // The dot shines where the pointer is aimed: just below the pen tip.
+                    l.dot = Some((x + 30.0, y + 26.0));
+                }
+            }
+            _ => {
+                if let Some(sc) = &mut self.props.scene {
+                    sc.place_at(x, y, 0);
+                }
+            }
+        }
+    }
+
+    /// Bowl, furniture and laser pen: press to pick up, drag, let go to drop it where it is
+    /// (it falls onto whatever is below), or drop it on the bin to put it away.
+    fn item_event(&mut self, slot: u32, kind: EvKind, c: (f32, f32)) {
+        match kind {
+            EvKind::LDown => {
+                let Some((x, y)) = self.item_pos(slot) else { return };
+                self.drag_item = Some((slot, x - c.0, y - c.1));
+                if slot == props::SLOT_PEN {
+                    if let Some(l) = &mut self.props.laser {
+                        l.holder = props::Holder::User;
+                        l.resting = false;
+                    }
+                    self.laser_game = None;
+                    self.pet.chase_laser(&mut self.props, &mut self.mis);
+                }
+            }
+            EvKind::Move => {
+                let Some((slot, ox, oy)) = self.drag_item else { return };
+                self.set_item_pos(slot, c.0 + ox, c.1 + oy);
+                let open = self.props.bin_hit(c.0, c.1);
+                if let Some(b) = &mut self.props.bin {
+                    b.open = open;
+                }
+            }
+            EvKind::LUp | EvKind::CaptureLost => {
+                let Some((slot, _, _)) = self.drag_item.take() else { return };
+                let binned = self.props.bin_hit(c.0, c.1);
+                if let Some(b) = &mut self.props.bin {
+                    b.open = false;
+                }
+                let (props, mis) = (&mut self.props, &mut self.mis);
+                match (slot, binned) {
+                    (0, true) => {
+                        if self.pet.activity == Activity::Feed {
+                            self.pet.end_activity(props, mis);
+                        }
+                        props.bowl = None;
+                    }
+                    (0, false) => props.settle_bowl(&self.world),
+                    (props::SLOT_PEN, true) => props.laser = None,
+                    (props::SLOT_BROOM, true) => props.broom = None,
+                    (props::SLOT_BROOM, false) => {
+                        if let Some(b) = &mut props.broom {
+                            b.held = false;
+                            b.resting = false;
+                            b.vy = 0.0;
+                        }
+                    }
+                    (props::SLOT_PEN, false) => {
+                        if let Some(l) = &mut props.laser {
+                            l.holder = props::Holder::Nobody;
+                            l.dot = None;
+                        }
+                    }
+                    (_, true) => self.pet.end_activity(props, mis),
+                    (_, false) => {
+                        props.settle_scene(&self.world);
+                        self.pet.scene_moved();
+                    }
+                }
+                if binned {
+                    self.sound.play(Sfx::Drop);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Pets playing with the laser pointer: one holds it, the dot darts about near the other.
+    fn laser_play(&mut self, dt: f32) {
+        let Some((left, goal, turn)) = self.laser_game else { return };
+        let Some(f) = &mut self.friend else {
+            self.laser_game = None;
+            return;
+        };
+        let holder = match self.props.laser.as_ref().map(|l| l.holder) {
+            Some(props::Holder::Pet(i)) => i,
+            _ => {
+                self.laser_game = None;
+                return;
+            }
+        };
+        let (hold, chase) = if holder == 0 { (&self.pet, &f.pet) } else { (&f.pet, &self.pet) };
+        let left = left - dt;
+        if left <= 0.0 || hold.social() != Some(Social::Laser) {
+            // Done: the pen is dropped where the holder sat, not taken away.
+            self.laser_game = None;
+            if let Some(l) = &mut self.props.laser {
+                l.holder = props::Holder::Nobody;
+                l.dot = None;
+                l.resting = false;
+                l.vy = 0.0;
+            }
+            return;
+        }
+        let mouth = hold.mouth();
+        let (cx, cy) = (chase.x, chase.y);
+        let mut turn = turn - dt;
+        let mut goal = goal;
+        if turn <= 0.0 {
+            // A new spot a little away from the chaser, on its own floor level unless roaming.
+            turn = self.rng.range(0.6, 1.3);
+            let gy = if self.cfg.roam { cy + self.rng.range(-160.0, 160.0) } else { cy };
+            goal = (cx + self.rng.range(-320.0, 320.0), gy);
+        }
+        if let Some(l) = &mut self.props.laser {
+            l.pen = (mouth.0, mouth.1 + 4.0);
+            let d = l.dot.unwrap_or(mouth);
+            let k = (dt * 6.0).min(1.0);
+            l.dot = Some((d.0 + (goal.0 - d.0) * k, d.1 + (goal.1 - d.1) * k));
+        }
+        self.laser_game = Some((left, goal, turn));
+    }
+
+    /// The pet carries the real mouse pointer off in its mouth for at most 10 seconds;
+    /// any move, click or key from the user takes it straight back.
+    fn grab_pointer(&mut self, dt: f32) {
+        let held = self.props.cursor.as_ref().filter(|c| c.state == props::CursorState::Held).map(|c| (c.x, c.y));
+        let Some(p) = held else {
+            self.grab_real = None;
+            self.grab_block = false;
+            return;
+        };
+        if !self.cfg.steal || self.grab_block || win::mouse_busy() {
+            return;
+        }
+        let (t, last) = self.grab_real.unwrap_or((0.0, win::cursor()));
+        let now = win::cursor();
+        let fought = t > 0.3 && ((now.0 - last.0).abs() + (now.1 - last.1).abs() > 40.0 || win::input_idle_secs() < 0.15);
+        if fought || t > CURSOR_GRAB {
+            self.grab_real = None;
+            self.grab_block = true;
+            return;
+        }
+        win::set_cursor_pos(p.0, p.1);
+        self.grab_real = Some((t + dt, p));
+    }
+
     /// Pick up the ball with the mouse, carry it and let go to throw it.
     fn ball_event(&mut self, kind: EvKind, c: (f32, f32), now: f64) {
         let r = self.props.ball_r();
@@ -1200,6 +1451,10 @@ impl App {
                 if let Some(s) = &mut self.drag_ball {
                     b.x = c.0;
                     b.y = c.1 + r;
+                    let open = self.props.bin_hit(c.0, c.1);
+                    if let Some(bin) = &mut self.props.bin {
+                        bin.open = open;
+                    }
                     s.push((now, c.0, c.1));
                     if s.len() > 8 {
                         s.remove(0);
@@ -1219,6 +1474,18 @@ impl App {
                 b.held = false;
                 b.vx = vx.clamp(-1800.0, 1800.0);
                 b.vy = vy.clamp(-1800.0, 1200.0);
+                if self.props.bin_hit(c.0, c.1) {
+                    // Put away: playtime is over.
+                    self.props.ball = None;
+                    if self.pet.activity == Activity::Ball {
+                        self.pet.end_activity(&mut self.props, &mut self.mis);
+                    }
+                    if let Some(b) = &mut self.props.bin {
+                        b.open = false;
+                    }
+                    self.sound.play(Sfx::Drop);
+                    return;
+                }
                 self.pet.ball_thrown(&mut self.props, &mut self.mis);
             }
             _ => {}
@@ -1303,7 +1570,7 @@ impl App {
             }
         }
 
-        if self.props.poops.is_empty() && self.drag_poop.is_none() {
+        if self.props.poops.is_empty() && self.drag_poop.is_none() && self.drag_item.is_none() && self.drag_ball.is_none() {
             self.props.bin = None;
         } else if self.props.bin.is_none() {
             let (px, py) = (self.pet.x as i32, self.pet.y as i32 - 1);
@@ -1357,6 +1624,12 @@ impl App {
         self.sound.set_loop(self.pet.loop_sfx());
         self.tick_friend(dt, &inp);
         self.socialize(dt);
+        self.laser_play(dt);
+        // The user aims the pointer: the main pet (an animal) runs after the dot.
+        if self.props.laser.as_ref().is_some_and(|l| l.holder == props::Holder::User && l.dot.is_some()) && self.pet.activity == Activity::None {
+            self.pet.chase_laser(&mut self.props, &mut self.mis);
+        }
+        self.grab_pointer(dt);
         // Lines the pet wants to say; skipped while another bubble is up (except important ones).
         for t in std::mem::take(&mut self.pet.says) {
             let important = matches!(t, Topic::Reunion | Topic::GameWin | Topic::GameLose | Topic::GoodNight);
@@ -1481,6 +1754,27 @@ impl App {
                 bottom: sc.y as i32 + 2,
             });
         }
+        // Now and then a window corner nearby gets chewed instead.
+        if self.rng.chance(0.3) {
+            let (px, py) = (self.pet.x, self.pet.y);
+            let corner = self
+                .world
+                .surfaces
+                .iter()
+                .filter(|s| s.hwnd != 0 && (s.y as f32 - py).abs() < 220.0)
+                .flat_map(|s| [(s.hwnd, s.left as f32, false), (s.hwnd, s.right as f32, true)])
+                .filter(|(_, x, _)| (x - px).abs() < 280.0)
+                .min_by(|a, b| (a.1 - px).abs().total_cmp(&(b.1 - px).abs()));
+            if let Some((hwnd, _, right)) = corner {
+                if let Some(el) = world::window_rect(hwnd).and_then(|r| mischief::window_corner(r, right)) {
+                    if !avoid.iter().any(|a| a.left < el.x0 + el.w as i32 && el.x0 < a.right && a.top < el.y0 + el.h as i32 && el.y0 < a.bottom) {
+                        let id = self.mis.add(el);
+                        self.pet.start_bite(id, &mut self.props, &mut self.mis);
+                        return;
+                    }
+                }
+            }
+        }
         let mut els = mischief::scan(region, &avoid);
         els.retain(|e| {
             let cx = e.x0 as f32 + e.w as f32 / 2.0;
@@ -1515,6 +1809,10 @@ impl App {
         if let Some(f) = &self.friend {
             views.extend(f.props.views().into_iter().filter(|(slot, _)| *slot < POOP_SLOT).map(|(slot, v)| (FRIEND_SLOT + slot, v)));
         }
+        if self.grab_real.is_some() {
+            // The real pointer is in the pet's mouth: no copy of it.
+            views.retain(|(slot, _)| *slot != props::SLOT_CURSOR);
+        }
         self.prop_views.retain(|slot, _| views.iter().any(|(sl, _)| sl == slot));
         for (slot, v) in &views {
             let ps = if v.ps > 0.0 { v.ps } else { s }.max(1.0) as usize;
@@ -1543,7 +1841,14 @@ impl App {
         self.grab_views.retain(|id, _| ids.contains(id));
         for g in &self.mis.grabs {
             let e = &g.el;
-            let look = if g.scratched > 0.0 { 1 } else { 2 + g.shown_angle().round() as i32 };
+            let look = if g.scratched > 0.0 {
+                1
+            } else if g.altered > 0.0 {
+                // Bitten or jumbled copy: redrawn whenever its pixels change.
+                10_000 + g.rev as i32
+            } else {
+                2 + g.shown_angle().round() as i32
+            };
             let gv = self.grab_views.entry(g.id).or_insert_with(|| {
                 raised = true;
                 GrabView::new(g, look)
@@ -1794,6 +2099,7 @@ impl App {
                 let mut v = vec![
                     item(cmd::FEED, Icon::Rows(props::BOWL_FULL), can_pay, busy(Activity::Feed, 0xFFF4_A259)),
                     item(cmd::BATH, Icon::Rows(bubble::ICON_BATH), true, busy(Activity::Bath, 0xFF5A_A9E6)),
+                    item(cmd::BROOM, Icon::Rows(props::BROOM), true, 0xFFC8_9A5E),
                     item(cmd::SLEEP, Icon::Rows(bubble::ICON_BED), true, busy(Activity::Sleep, 0xFF9A_7BD0)),
                     item(cmd::PRAISE, Icon::Rows(bubble::ICON_STAR), true, 0xFFFF_B703),
                 ];
@@ -1815,6 +2121,8 @@ impl App {
             Some(cmd::GROUP_PLAY) => vec![
                 item(cmd::TOY, Icon::Rows(&props::TOY[8..]), true, busy(Activity::Toy, 0xFFFF_7EB6)),
                 item(cmd::THROW_BALL, Icon::Rows(props::BALL), true, 0xFFF4_A259),
+                item(cmd::TOY_MOUSE, Icon::Rows(props::TOY_MOUSE), !p.human, 0xFF9A_A0A6),
+                item(cmd::LASER, Icon::Rows(props::LASER_PEN), !p.human, 0xFFFF_4D6D),
                 back(),
             ],
             Some(cmd::GROUP_EXERCISE) => {
@@ -1932,6 +2240,31 @@ impl App {
             cmd::GAME_BLOCKS => self.start_game(GameKind::Blocks),
             cmd::GAME_SHOOTER => self.start_game(GameKind::Shooter),
             cmd::TOY if self.game.is_some() => self.stop_game(),
+            cmd::TOY_MOUSE => {
+                // A toy mouse (or the animal's own toy) comes out to play with.
+                self.pet.noticed();
+                props.ball = None;
+                self.pet.start_ball(props::BallKind::Mouse, props, mis);
+            }
+            cmd::BROOM => {
+                // The broom comes out next to the cursor: pick it up and sweep.
+                if props.broom.is_some() {
+                    props.broom = None;
+                } else {
+                    let c = win::cursor();
+                    props.broom = Some(props::Broom { pos: (c.0 + 40.0, c.1), vy: 0.0, resting: false, held: false });
+                }
+            }
+            cmd::LASER => {
+                // Out comes the laser pointer, next to the cursor: pick it up to aim the dot.
+                if props.laser.is_some() {
+                    props.laser = None;
+                    self.laser_game = None;
+                } else {
+                    let c = win::cursor();
+                    props.spawn_laser((c.0 + 40.0, c.1));
+                }
+            }
             cmd::TOY => {
                 if self.pet.activity == Activity::Toy {
                     self.pet.end_activity(props, mis);
