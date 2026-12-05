@@ -257,6 +257,7 @@ impl Pet {
                 sc.cup = false;
             }
             self.at_mouth(Glyph::Cup, 1.4);
+            self.sfx(Sfx::Drink);
             self.spawn(Glyph::Steam, 3.0, 0.0, 0.0, -6.0, 1.2);
             (W_DRINK, DRINK, 1.7)
         } else {
@@ -293,7 +294,7 @@ impl Pet {
                     if self.liked {
                         self.hearts(2, rng);
                     }
-                    self.sfx(Sfx::Happy);
+                    self.sfx(if rng.chance(0.5) { Sfx::Burp } else { Sfx::Happy });
                     self.say(Topic::Full);
                     self.sink_to = 0.0;
                     self.play(FULL, false, 0.0);
@@ -319,6 +320,7 @@ impl Pet {
                 }
                 if rng.chance(0.15) {
                     self.at_mouth(Glyph::Cup, 1.4);
+                    self.sfx(Sfx::Drink);
                     self.play(DRINK, false, 0.0);
                     self.phase_t = 1.7;
                 } else {
@@ -399,7 +401,7 @@ impl Pet {
                     (4, SPLASH, rng.range(1.2, 2.0))
                 } else {
                     self.spawn(Glyph::Note, 3.0, -8.0, 2.0, -6.0, 1.6);
-                    self.sfx(Sfx::Hum);
+                    self.sfx(Sfx::Sing);
                     (5, SOAK, 2.0)
                 };
                 self.sub = sub;
@@ -623,7 +625,7 @@ impl Pet {
                     self.score += 1;
                     self.sparkles(rng);
                     self.brain.feel(Feel::Won);
-                    self.sfx(Sfx::Happy);
+                    self.sfx(Sfx::Clap);
                     if rng.chance(0.4) {
                         self.say(Topic::GameWin);
                     }
@@ -635,7 +637,7 @@ impl Pet {
                     self.score -= 1;
                     self.spawn(Glyph::Anger, 2.0, -6.0, 0.0, -3.0, 1.2);
                     self.brain.feel(Feel::Lost);
-                    self.sfx(Sfx::Sad);
+                    self.sfx(if rng.chance(0.5) { Sfx::Rant } else { Sfx::Sad });
                     if rng.chance(0.4) {
                         self.say(Topic::GameLose);
                     }
@@ -682,6 +684,7 @@ impl Pet {
                     self.sfx(Sfx::Happy);
                     if self.auto_outfit && rng.chance(0.5) {
                         self.want_dress = true;
+                        self.sfx(Sfx::Zip);
                         self.say(Topic::Dressed);
                     }
                     self.play(DONE_BEAUTY, false, 0.0);

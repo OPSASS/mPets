@@ -48,3 +48,24 @@ startle.wav              #3534 Surprise exclamation
 cat_yowl_1..3.wav        #0817 Two Cats Fighting (cries cut out, background gated)
 cat_fight_1.wav          #0817 Two Cats Fighting
 cat_fight_loop.wav       #0817 Two Cats Fighting (seamless loop)
+sweep_1..2.wav           #0024 Broom
+dig_1..2.wav             #1305 Dig with a shovel (also pitched up for claw scratching)
+type_loop.wav            #1725 Quick Raspberry keyboard 2 (seamless loop)
+swish.wav                #1795 Whoosh 3
+shutter.wav              #3022 Old camera trigger
+squeak_1..2.wav          #0879 Squeaker toy 2
+boing.wav                #2283 Boing cartoon 7
+fart_1..3.wav            #0111, #1031, #0241 Flatulence 1, 4, 3
+burp_1..2.wav            #2364, #1707 Burp 5, Burp 1
+clap.wav                 #1766 Applause 2 (one person)
+drink.wav                #3249 Drink from the gourd 3
+zip.wav                  #3325 Zipper 10
+woman_pant_loop.wav      #1345 Breathless woman (seamless loop)
+man_pant_loop.wav        #1103 Breathless man (seamless loop)
+ouch.wav                 #2361 Cry of pain
+shower_loop.wav          #0042 Faucet (seamless loop)
+woman_burp_1..2.wav      #3250, #3252 Burp 6, Burp 8
+
+Made for MPets by synthesis (no recordings used; same license as MPets itself):
+man_/woman_talk_*, sing_*, giggle_*, sob_*, rant_*, woman_hum_*, woman_sigh_*,
+woman_yawn_*, woman_ouch_1, man_startle_1, dizzy_*, man_/woman_retch_*, hack_*

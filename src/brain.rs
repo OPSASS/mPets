@@ -77,9 +77,11 @@ pub enum Behavior {
     BedSleep,
     /// Make-up and hair at the dressing table (or a quick tidy-up).
     Beauty,
+    /// Lets one rip, then looks around as if nothing happened.
+    Fart,
 }
 
-const COUNT: usize = Behavior::Beauty as usize + 1;
+const COUNT: usize = Behavior::Fart as usize + 1;
 
 impl Behavior {
     fn active(self) -> bool {

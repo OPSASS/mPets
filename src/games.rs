@@ -1150,7 +1150,7 @@ mod tests {
 
     #[test]
     fn block_ai_clears_lines_without_topping_out() {
-        let mut rng = Rng::new();
+        let mut rng = Rng::seeded(7);
         let mut b = Blocks::new(&mut rng);
         for _ in 0..60 * 60 * 3 {
             b.update(1.0 / 60.0, true, &mut rng);

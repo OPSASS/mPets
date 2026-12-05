@@ -4,6 +4,40 @@ use crate::character::Style;
 use crate::look::{Look, Wear};
 use crate::voxel::Species;
 
+/// Who keeps the pet company.
+#[derive(Clone, PartialEq, Debug)]
+pub enum Companion {
+    Animal(Species),
+    /// A person: built in, or cut out of a photo (a 4 or 8 view turnaround when `three_d`).
+    Person { female: bool, photo: Option<PathBuf>, three_d: bool },
+}
+
+impl Companion {
+    pub fn to_text(&self) -> String {
+        match self {
+            Companion::Animal(s) => s.id().to_string(),
+            Companion::Person { female, photo: None, .. } => if *female { "woman" } else { "man" }.to_string(),
+            Companion::Person { female, photo: Some(p), three_d } => format!("photo|{}|{}|{}", *female as u8, *three_d as u8, p.display()),
+        }
+    }
+
+    pub fn parse(v: &str) -> Option<Self> {
+        match v {
+            "" => None,
+            "man" => Some(Companion::Person { female: false, photo: None, three_d: false }),
+            "woman" => Some(Companion::Person { female: true, photo: None, three_d: false }),
+            _ if v.starts_with("photo|") => {
+                let mut it = v.splitn(4, '|').skip(1);
+                let female = it.next()? == "1";
+                let three_d = it.next()? == "1";
+                let path = it.next().filter(|p| !p.is_empty())?;
+                Some(Companion::Person { female, photo: Some(PathBuf::from(path)), three_d })
+            }
+            _ => Some(Companion::Animal(Species::from_id(v))),
+        }
+    }
+}
+
 /// Stored at %APPDATA%\MPets\config.txt as simple key=value lines.
 pub struct Config {
     /// 0 = small, 1 = medium, 2 = large
@@ -52,8 +86,8 @@ pub struct Config {
     pub species: Species,
     /// The photo character is a turnaround of 4 or 8 views (files `..._v0.png` onwards).
     pub photo_3d: bool,
-    /// A second, companion animal that keeps the pet company.
-    pub friend: Option<Species>,
+    /// A second pet (an animal or a person) that keeps the pet company.
+    pub friend: Option<Companion>,
     /// Shop items bought (ids from `shop::ITEMS`).
     pub owned: Vec<String>,
     /// What the built-in animal wears.
@@ -186,7 +220,7 @@ impl Config {
                 "three_d" => cfg.three_d = v == "1",
                 "species" => cfg.species = Species::from_id(v),
                 "photo_3d" => cfg.photo_3d = v == "1",
-                "friend" => cfg.friend = (!v.is_empty()).then(|| Species::from_id(v)),
+                "friend" => cfg.friend = Companion::parse(v),
                 "owned" => cfg.owned = v.split(',').filter(|x| !x.is_empty()).map(String::from).collect(),
                 "wear" => cfg.wear = Wear::parse(v),
                 "bonus_day" => cfg.bonus_day = v.parse().unwrap_or(0),
@@ -237,7 +271,7 @@ impl Config {
             format!("three_d={}", self.three_d as u8),
             format!("species={}", self.species.id()),
             format!("photo_3d={}", self.photo_3d as u8),
-            format!("friend={}", self.friend.map(|s| s.id()).unwrap_or("")),
+            format!("friend={}", self.friend.as_ref().map(Companion::to_text).unwrap_or_default()),
             format!("owned={}", self.owned.join(",")),
             format!("wear={}", self.wear.to_text()),
             format!("bonus_day={}", self.bonus_day),

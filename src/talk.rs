@@ -40,6 +40,12 @@ pub enum Topic {
     Dressed,
     Waiting,
     Bored,
+    Fart,
+    BathTime,
+    /// Dizzy after being shaken.
+    Dizzy,
+    /// Sick after being shaken too long.
+    Sick,
     Lonely,
     Crying,
     Reunion,
@@ -52,6 +58,19 @@ pub enum Topic {
     Startled,
     /// Small talk to nobody in particular while idle (hi, hello, blah blah...).
     Chatter,
+    /// To the friend: off to the shops.
+    Shopping,
+    ShoppingDone,
+    /// Quarrelling with the friend.
+    Argue,
+    /// Making up after a quarrel.
+    MakeUp,
+    /// A stroll with the boyfriend or girlfriend.
+    Date,
+    /// Taking the animal friend out on its lead.
+    WalkDog,
+    /// Make-up together with the friend.
+    BeautyTogether,
 }
 
 /// What the user asked the pet to do in a chat message.
@@ -514,12 +533,23 @@ fn lines(t: Topic) -> &'static [&'static str] {
         Dressed => &["{U} thấy bộ đồ mới của {me} thế nào?", "Thay đồ mới rồi nè!"],
         Waiting => &["{U} ơi...", "{Me} ngồi đây chờ {u} nha."],
         Bored => &["Chán quá đi...", "Hôm nay {u} bận lắm à?", "Haiz..."],
+        BathTime => &["Người {me} có mùi rồi, {me} đi tắm đây!", "Đi tắm thôi, bẩn quá rồi!", "{Me} đi tắm chút nha {u}!"],
+        Dizzy => &["Chóng mặt quá... trời đất quay vòng vòng...", "Ơ... sao có tới ba {u} vậy?", "Đừng lắc {me} nữa mà...", "Ui da... {me} xỉu mất..."],
+        Sick => &["Ọe... {u} lắc {me} tới nôn luôn rồi...", "Ư... {me} mệt quá, đừng lắc nữa...", "Ọe... bụng {me} trống rỗng rồi..."],
+        Fart => &["Ơ... không phải {me} đâu nha!", "Hì hì... xin lỗi {u}...", "Ai vừa... à không có gì!", "Ăn hơi no quá..."],
         Lonely => &["{Me} hơi buồn một chút...", "{Me} đợi {u} lâu lắm rồi...", "{U} ơi, chơi với {me} một chút được không?"],
         Crying => &["Huhu... {u} đâu rồi...", "Hức... {me} nhớ {u}..."],
         Reunion => &["{U} quay lại rồi! {Me} vui quá!", "A! {U} về rồi! {Me} nhớ {u} lắm đó!"],
         Shy => &["Hì hì... {u} cứ trêu {me}...", "Ơ... {me} ngại quá à...", "Thật hả {u}? {Me} vui lắm!"],
         Petted => &["Hì hì, nhột quá!", "Thích ghê!", "{U} vuốt nữa đi!"],
         Annoyed => &["Thôi mà {u}!", "Đừng trêu {me} nữa!", "Hứ!"],
+        Shopping => &["Đi mua sắm không? Đi đi!", "Nghe nói đang giảm giá đó, đi thôi!", "Hôm nay mình đi dạo phố nha!"],
+        ShoppingDone => &["Mua được bao nhiêu là đồ!", "Hết tiền rồi... nhưng mà vui!", "Cái váy này đẹp ghê ha!"],
+        Argue => &["Sao lại làm thế hả!", "Hứ! Không thèm nói chuyện nữa!", "Rõ ràng là lỗi của cậu!", "Lúc nào cũng vậy hết!", "Nói lý chút đi chứ!"],
+        MakeUp => &["Thôi, mình làm lành nhé!", "Xin lỗi mà...", "Hì, giận chút xíu thôi!"],
+        Date => &["Mình đi dạo nhé!", "Nắm tay nè~", "Hôm nay đẹp trời ghê!"],
+        WalkDog => &["Đi dạo thôi nào!", "Đi chơi nào bé ơi!", "Đi từ từ thôi nha!"],
+        BeautyTogether => &["Làm đẹp cùng nhau nào!", "Màu son này hợp không?", "Chụp chung một tấm nha!"],
         Gift => &["Tặng {u} nè!", "{Me} có quà cho {u} đó!"],
         Greet => &[
             "Hi {u}!",

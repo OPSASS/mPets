@@ -23,17 +23,51 @@ const MAX_H: i32 = 600;
 const CHATGPT: &str = "https://chatgpt.com/";
 const GEMINI: &str = "https://gemini.google.com/app";
 
-const PROMPT_2D_PERSON: &str = "Draw one full-body character in cute pixel-art game sprite style: a person standing in side view, facing right. Whole body visible from head to feet, arms relaxed and slightly away from the body, legs slightly apart. Plain pure white background, no shadow, no text, no other objects, the character centered. If I attached a photo, make the character look like the person in it.";
-const PROMPT_2D_PET: &str = "Draw one full-body character in cute pixel-art game sprite style: a pet animal standing on its legs in side view, facing right. Whole body visible including tail and paws. Plain pure white background, no shadow, no text, no other objects, the character centered. If I attached a photo, make it look like the pet in it.";
-const PROMPT_3D_PERSON: &str = "Make a character turnaround sheet of one cute chibi 3D person with 8 views, in two rows of four. Top row, left to right: 1) facing the viewer, 2) three-quarter view turned to face the right side of the image, 3) side view facing right, 4) three-quarter back view facing away to the right. Bottom row, left to right: 5) back view, 6) three-quarter back view facing away to the left, 7) side view facing left, 8) three-quarter view turned to face the left side of the image. Same standing pose and same size in every view, arms held a little away from the body, whole body visible, clear empty space between all views. Plain pure white background, no shadow, no text, no labels or numbers. If I attached a photo, make the character look like the person in it.";
-const PROMPT_3D_PET: &str = "Make a character turnaround sheet of one cute chibi 3D pet animal with 8 views, in two rows of four. Top row, left to right: 1) facing the viewer, 2) three-quarter view turned to face the right side of the image, 3) side view facing right, 4) three-quarter back view facing away to the right. Bottom row, left to right: 5) back view, 6) three-quarter back view facing away to the left, 7) side view facing left, 8) three-quarter view turned to face the left side of the image. Same standing pose and same size in every view, whole body visible including tail and paws, clear empty space between all views. Plain pure white background, no shadow, no text, no labels or numbers. If I attached a photo, make it look like the pet in it.";
-const PROMPTS: [&str; 4] = [PROMPT_2D_PERSON, PROMPT_2D_PET, PROMPT_3D_PERSON, PROMPT_3D_PET];
+const SHEET: &str = "8 views, in two rows of four. Top row, left to right: 1) facing the viewer, 2) three-quarter view turned to face the right side of the image, 3) side view facing right, 4) three-quarter back view facing away to the right. Bottom row, left to right: 5) back view, 6) three-quarter back view facing away to the left, 7) side view facing left, 8) three-quarter view turned to face the left side of the image. Same standing pose and same size in every view";
+const PLAIN: &str = "Plain pure white background, no shadow, no text";
+/// Pose rules the photo rig relies on to find the arms, legs and eyes.
+const POSE_HUMAN: &str = "Pose rules, follow them exactly because the app cuts the arms, legs and eyes out of this picture to animate them: stand straight in a relaxed A-pose, both arms hanging down about 20 degrees out from the body, with a clear gap of background between each arm and the body all the way from the armpit to the hand (wherever the view shows it); hands empty and open, not touching the body or clothes, not in pockets, not crossed; legs straight and slightly apart with a clear gap of background between them from the crotch to the feet; feet flat on the ground; both eyes open, clearly visible and looking forward, mouth closed or a small smile; no props, no bag, no hat or glasses or hair covering the eyes, no long coat, cape, dress or skirt hiding the legs, sleeves not wider than the arms";
+const POSE_PET: &str = "Pose rules, follow them exactly because the app cuts the legs, tail and eyes out of this picture to animate them: stand calmly on all four legs, legs straight and every leg visible with a clear gap of background between the legs and under the belly; tail clearly visible and held away from the body and legs; both eyes open, clearly visible, mouth closed; no clothes, no collar tags, no toys or props, fur not hiding the legs or eyes";
+
+/// The image prompt for the chosen view count, subject and style (chibi or true-to-life proportions).
+fn prompt(three_d: bool, human: bool, real: bool) -> String {
+    let look = if human { "make the character look like the person in it" } else { "make it look like the pet in it" };
+    let pose = if human { POSE_HUMAN } else { POSE_PET };
+    match (three_d, real) {
+        (false, false) => {
+            let who = if human {
+                "a chibi person with a big head and a small body, standing in side view, facing right. Whole body visible from head to feet, arms relaxed and slightly away from the body, legs slightly apart"
+            } else {
+                "a chibi pet animal with a big round head and a small body, standing on its legs in side view, facing right. Whole body visible including tail and paws"
+            };
+            format!("Draw one full-body character in cute chibi pixel-art game sprite style: {who}. {pose}. {PLAIN}, no other objects, the character centered. If I attached a photo, {look}.")
+        }
+        (false, true) => {
+            let who = if human {
+                "a person with realistic, true-to-life body proportions (not chibi, normal head size), standing in side view, facing right. Whole body visible from head to feet, arms relaxed and slightly away from the body, legs slightly apart"
+            } else {
+                "a pet animal with realistic, true-to-life anatomy and proportions (not chibi), standing on its legs in side view, facing right. Whole body visible including tail and paws"
+            };
+            format!("Draw one full-body character in detailed realistic pixel-art game sprite style with soft shading: {who}. {pose}. {PLAIN}, no other objects, the character centered. If I attached a photo, {look}.")
+        }
+        (true, real) => {
+            let style = match (real, human) {
+                (false, true) => "one cute chibi 3D person (big head, small body)",
+                (false, false) => "one cute chibi 3D pet animal (big round head, small body)",
+                (true, true) => "one realistic 3D person with true-to-life adult body proportions (not chibi, normal head size), lifelike detail",
+                (true, false) => "one realistic 3D pet animal with true-to-life anatomy and proportions (not chibi), lifelike fur detail",
+            };
+            let body = if human { "arms held a little away from the body, whole body visible" } else { "whole body visible including tail and paws" };
+            format!("Make a character turnaround sheet of {style} with {SHEET}, {body}, clear empty space between all views. {pose}, exactly the same pose in all 8 views. {PLAIN}, no labels or numbers. If I attached a photo, {look}.")
+        }
+    }
+}
 
 const STEP1: &str = "1. Chép câu lệnh (prompt) cho AI:";
 const STEP2: &str = "2. Mở trang tạo ảnh, dán câu lệnh (Ctrl+V) rồi gửi. Gửi kèm ảnh thật để giống hơn.";
 const STEP3: &str = "3. AI vẽ xong: bấm vào ảnh rồi nút Tải xuống (hoặc chuột phải → Lưu ảnh) để lưu về máy.";
-const NOTE_2D: &str = "Ảnh cần 1 nhân vật đứng nghiêng, nền trắng.";
-const NOTE_3D: &str = "Ảnh cần 8 góc nhìn, 2 hàng x 4 (ảnh 4 góc một hàng vẫn dùng được).";
+const NOTE_2D: &str = "Ảnh cần 1 nhân vật đứng nghiêng, nền trắng. Dáng chuẩn: tay buông hở khỏi thân, hai chân hơi dang, mắt mở, không cầm đồ.";
+const NOTE_3D: &str = "Ảnh cần 8 góc nhìn, 2 hàng x 4. Dáng chuẩn: tay buông hở khỏi thân, hai chân hơi dang, mắt mở, không cầm đồ.";
 
 type Rect = (i32, i32, i32, i32);
 
@@ -41,6 +75,7 @@ type Rect = (i32, i32, i32, i32);
 enum Hit {
     Tab(bool),
     Kind(bool),
+    Style(bool),
     Copy,
     ChatGpt,
     Gemini,
@@ -53,6 +88,7 @@ enum Hit {
 struct Layout {
     tabs: [Rect; 2],
     kinds: [Rect; 2],
+    styles: [Rect; 2],
     step1: Rect,
     prompt: Rect,
     note: Rect,
@@ -78,11 +114,12 @@ impl Layout {
         let full = W - 24;
         let tabs = [(12, 44, 70, 18), (86, 44, 70, 18)];
         let kinds = [(196, 44, 64, 18), (264, 44, 64, 18)];
-        let mut y = 70;
+        let styles = [(196, 66, 64, 18), (264, 66, 64, 18)];
+        let mut y = 92;
         let step1 = (12, y, full, tall(STEP1, f.bold, full));
         y += step1.3 + 3;
         let text_w = full - 8;
-        let prompt_h = PROMPTS.iter().map(|p| tall(p, f.small, text_w)).max().unwrap_or(60) + 8;
+        let prompt_h = (0..8).map(|i| tall(&prompt(i & 1 != 0, i & 2 != 0, i & 4 != 0), f.small, text_w)).max().unwrap_or(60) + 8;
         let prompt = (12, y, full, prompt_h);
         y += prompt_h + 6;
         let copy = (W - 104, y, 92, 18);
@@ -99,7 +136,7 @@ impl Layout {
         y += step3.3 + 8;
         let pick = (12, y, full, 24);
         let h = (y + 24 + 12).min(MAX_H);
-        Layout { tabs, kinds, step1, prompt, note, copy, step2, chatgpt, gemini, step3, pick, h }
+        Layout { tabs, kinds, styles, step1, prompt, note, copy, step2, chatgpt, gemini, step3, pick, h }
     }
 
     fn hit(&self, x: i32, y: i32) -> Option<Hit> {
@@ -119,6 +156,11 @@ impl Layout {
                 return Some(Hit::Kind(i == 0));
             }
         }
+        for (i, r) in self.styles.iter().enumerate() {
+            if inside(*r, x, y) {
+                return Some(Hit::Style(i == 1));
+            }
+        }
         [(self.copy, Hit::Copy), (self.chatgpt, Hit::ChatGpt), (self.gemini, Hit::Gemini), (self.pick, Hit::Pick)]
             .into_iter()
             .find(|(r, _)| inside(*r, x, y))
@@ -128,15 +170,6 @@ impl Layout {
 
 fn inside(r: Rect, x: i32, y: i32) -> bool {
     x >= r.0 && y >= r.1 && x < r.0 + r.2 && y < r.1 + r.3
-}
-
-fn prompt(three_d: bool, human: bool) -> &'static str {
-    match (three_d, human) {
-        (false, true) => PROMPT_2D_PERSON,
-        (false, false) => PROMPT_2D_PET,
-        (true, true) => PROMPT_3D_PERSON,
-        (true, false) => PROMPT_3D_PET,
-    }
 }
 
 /// Largest whole pixel scale (up to the usual one) at which a `w` x `h` unit window fits the screen.
@@ -159,6 +192,7 @@ struct Ui {
 struct State {
     three_d: bool,
     human: bool,
+    real: bool,
     copied: Option<Instant>,
 }
 
@@ -220,6 +254,10 @@ impl Ui {
                 let on = st.human == (i == 0);
                 Ui::panel(px, *r, if on { SKY_D } else { WHITE }, if on { INK } else { SOFT }, None);
             }
+            for (i, r) in l.styles.iter().enumerate() {
+                let on = st.real == (i == 1);
+                Ui::panel(px, *r, if on { PINK_L } else { WHITE }, if on { INK } else { SOFT }, None);
+            }
             Ui::panel(px, l.prompt, WHITE, INK, Some(0xE8D8B8));
             Ui::button(px, l.copy, YELLOW, 0xFFE590, YELLOW_D, hover == Some(Hit::Copy));
             Ui::button(px, l.chatgpt, SKY, 0xEEF7FF, SKY_D, hover == Some(Hit::ChatGpt));
@@ -235,9 +273,12 @@ impl Ui {
         self.center("3D", l.tabs[1], bold, INK);
         self.center("Người", l.kinds[0], font, INK);
         self.center("Thú cưng", l.kinds[1], font, INK);
+        self.text("Kiểu nhân vật:", (100, 69, 94, 14), font, INK);
+        self.center("Chibi", l.styles[0], font, INK);
+        self.center("Thật", l.styles[1], font, INK);
         self.text(STEP1, l.step1, bold, INK);
         let pr = l.prompt;
-        self.text(prompt(st.three_d, st.human), (pr.0 + 4, pr.1 + 4, pr.2 - 8, pr.3 - 6), small, INK);
+        self.text(&prompt(st.three_d, st.human, st.real), (pr.0 + 4, pr.1 + 4, pr.2 - 8, pr.3 - 6), small, INK);
         let copied = st.copied.is_some_and(|t| t.elapsed() < Duration::from_secs(2));
         let c = l.copy;
         self.center(if copied { "ĐÃ CHÉP!" } else { "SAO CHÉP" }, (c.0, c.1, c.2, c.3 - 2), bold, INK);
@@ -295,7 +336,7 @@ fn run_tab(human: bool, three_d: bool) -> Option<Request> {
     let hwnd = window.hwnd as usize;
     let logo = Character::cat(0).mini(Key::Happy, 28 * p as usize);
     let mut ui = Ui { win: window, dib, p, f, lay, logo };
-    let mut st = State { three_d, human, copied: None };
+    let mut st = State { three_d, human, real: false, copied: None };
     let mut others = Vec::new();
     let mut drag: Option<(f32, f32)> = None;
     let mut hover = None;
@@ -321,8 +362,9 @@ fn run_tab(human: bool, three_d: bool) -> Option<Request> {
                     Some(Hit::Close) => done = Some(None),
                     Some(Hit::Tab(t)) => st.three_d = t,
                     Some(Hit::Kind(h)) => st.human = h,
+                    Some(Hit::Style(r)) => st.real = r,
                     Some(Hit::Copy) => {
-                        if win::set_clipboard_text(prompt(st.three_d, st.human)) {
+                        if win::set_clipboard_text(&prompt(st.three_d, st.human, st.real)) {
                             st.copied = Some(Instant::now());
                         }
                     }
@@ -407,6 +449,8 @@ mod tests {
         }
         assert_eq!(l.hit(l.tabs[1].0 + 5, l.tabs[1].1 + 5), Some(Hit::Tab(true)));
         assert_eq!(l.hit(l.kinds[1].0 + 5, l.kinds[1].1 + 5), Some(Hit::Kind(false)));
+        assert_eq!(l.hit(l.styles[1].0 + 5, l.styles[1].1 + 5), Some(Hit::Style(true)));
+        assert!(l.styles[0].1 + l.styles[0].3 <= l.step1.1);
     }
 
     /// Screenshots of both tabs: `MPETS_PREVIEW=dir cargo test import_live -- --ignored`

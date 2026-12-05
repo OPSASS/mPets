@@ -75,9 +75,14 @@ impl Needs {
     pub fn begging(&self) -> bool {
         self.hunger > 75.0
     }
-    /// Starving / dirty for long: becomes a ragged "beggar" with torn clothes.
+    /// Starving: becomes a ragged "beggar" with torn clothes, sitting in a corner asking for food.
     pub fn beggar(&self) -> bool {
-        self.hunger > 92.0 || self.dirt > 95.0
+        self.hunger > 92.0
+    }
+
+    /// How grubby the pet is drawn: always clean, ragged only while starving.
+    pub fn look_dirt(&self) -> u8 {
+        if self.beggar() { 3 } else { 0 }
     }
     pub fn angry(&self) -> bool {
         self.mood < 25.0

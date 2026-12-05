@@ -122,9 +122,26 @@ fn widest(mut r: Vec<(u32, u32)>, n: usize, pad: u32, limit: u32) -> Vec<(u32, u
     r.into_iter().map(|(a, b)| (a.saturating_sub(pad), (b + pad).min(limit))).collect()
 }
 
-/// Cells (x0, y0, x1, y1) of the views in a sheet, in reading order: two rows of four, one
-/// row of eight, or one row of four; equal slices when the views touch.
+/// Whether the image is a turnaround sheet (4 or 8 separate figures) rather than one figure,
+/// so a sheet imported from the 2D tab still becomes a turning character.
+pub fn is_sheet(src: &Path) -> bool {
+    let Ok(img) = image::open(src) else { return false };
+    let img = img.to_rgba8();
+    let (w, h) = img.dimensions();
+    let k = (480.0 / w.max(h) as f32).min(1.0);
+    let img = if k < 1.0 { imageops::resize(&img, ((w as f32 * k) as u32).max(1), ((h as f32 * k) as u32).max(1), imageops::FilterType::Triangle) } else { img };
+    find_views(&img).is_some()
+}
+
+/// Cells (x0, y0, x1, y1) of the views in a sheet, in reading order; equal slices when the
+/// views touch.
 fn split_sheet(img: &RgbaImage) -> Vec<(u32, u32, u32, u32)> {
+    let (w, h) = img.dimensions();
+    find_views(img).unwrap_or_else(|| (0..4u32).map(|i| (w * i / 4, 0, w * (i + 1) / 4, h)).collect())
+}
+
+/// Separate views found in a sheet: two rows of four, one row of eight, or one row of four.
+fn find_views(img: &RgbaImage) -> Option<Vec<(u32, u32, u32, u32)>> {
     let (w, h) = img.dimensions();
     let ink = inked(img);
     let gap = (w / 120).max(2);
@@ -134,20 +151,17 @@ fn split_sheet(img: &RgbaImage) -> Vec<(u32, u32, u32, u32)> {
         let bands = widest(rows, 2, gap, h);
         let per: Vec<Vec<(u32, u32)>> = bands.iter().map(|&(a, b)| cols(a, b)).collect();
         if per.iter().all(|c| c.len() >= 4) {
-            return bands
-                .iter()
-                .zip(per)
-                .flat_map(|(&(y0, y1), c)| widest(c, 4, gap * 2, w).into_iter().map(move |(x0, x1)| (x0, y0, x1, y1)))
-                .collect();
+            return Some(
+                bands
+                    .iter()
+                    .zip(per)
+                    .flat_map(|(&(y0, y1), c)| widest(c, 4, gap * 2, w).into_iter().map(move |(x0, x1)| (x0, y0, x1, y1)))
+                    .collect(),
+            );
         }
     }
     let c = cols(0, h);
-    for n in [8, 4] {
-        if c.len() >= n {
-            return widest(c, n, gap * 2, w).into_iter().map(|(x0, x1)| (x0, 0, x1, h)).collect();
-        }
-    }
-    (0..4u32).map(|i| (w * i / 4, 0, w * (i + 1) / 4, h)).collect()
+    [8, 4].into_iter().find(|&n| c.len() >= n).map(|n| widest(c, n, gap * 2, w).into_iter().map(|(x0, x1)| (x0, 0, x1, h)).collect())
 }
 
 pub fn cut_out(img: &RgbaImage) -> Result<RgbaImage, String> {
@@ -467,6 +481,24 @@ mod tests {
         let row: Vec<_> = (0..8u32).map(|i| (20 + i * 120, 40, 80, 200)).collect();
         assert_eq!(split_sheet(&sheet(980, 280, &row)).len(), 8);
     }
+
+    #[test]
+    fn sheets_are_told_apart_from_a_single_figure() {
+        let dir = std::env::temp_dir().join("mpets_is_sheet");
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut boxes = Vec::new();
+        for y in [30u32, 330] {
+            for x in [40u32, 230, 420, 610] {
+                boxes.push((x, y, 110, 230));
+            }
+        }
+        let two_rows = dir.join("rows.png");
+        sheet(800, 600, &boxes).save(&two_rows).unwrap();
+        let one = dir.join("one.png");
+        sheet(300, 400, &[(100, 40, 100, 330)]).save(&one).unwrap();
+        assert!(is_sheet(&two_rows));
+        assert!(!is_sheet(&one));
+    }
 }
 
 #[cfg(test)]
@@ -479,6 +511,7 @@ mod sheet_live {
     fn sheet_import() {
         let src = std::env::var("MPETS_SHEET").expect("MPETS_SHEET");
         let dir = std::env::var("MPETS_PREVIEW").expect("MPETS_PREVIEW");
+        println!("is_sheet: {}", is_sheet(Path::new(&src)));
         let first = import_sheet(Path::new(&src), Path::new(&dir)).unwrap();
         let views: Vec<RgbaImage> = sheet_views(&first).iter().map(|p| image::open(p).unwrap().to_rgba8()).collect();
         for (i, v) in views.iter().enumerate() {

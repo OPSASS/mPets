@@ -161,6 +161,10 @@ pub enum Glyph {
     Flash,
     Puff,
     Tear,
+    /// Stars circling a dizzy head.
+    Star,
+    /// Sick splashing out.
+    Puke,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -196,6 +200,9 @@ pub struct Character {
     turn: Vec<(Vec<Frame>, [u8; KEY_COUNT])>,
     /// Which entry of `turn` shows each of the `voxel::VIEWS` yaw steps.
     turn_map: [u8; voxel::VIEWS],
+    /// Imported views lie down head-right in every view, so lying poses are mirrored to put the
+    /// head on the side the figure faces.
+    lie_mirrors: bool,
 }
 
 impl Character {
@@ -223,7 +230,7 @@ impl Character {
         let ps = (body_h / 18).clamp(2, 5);
         let e = eye_spot(&frames[map[Key::Stand as usize] as usize]);
         let s = scale as f32;
-        Character { frames, map, scale, head, max_w, max_h, ps, eyes: (e.0 * s, e.1 * s, e.2 * s), turn: Vec::new(), turn_map: [0; voxel::VIEWS] }
+        Character { frames, map, scale, head, max_w, max_h, ps, eyes: (e.0 * s, e.1 * s, e.2 * s), turn: Vec::new(), turn_map: [0; voxel::VIEWS], lie_mirrors: false }
     }
 
     /// A voxel figure: every distinct pose rendered once per view at startup.
@@ -279,6 +286,7 @@ impl Character {
         base.max_h = turn.iter().flat_map(|v| v.0.iter()).map(|f| f.h).max().unwrap_or(1);
         base.turn = turn;
         base.turn_map = turn_map;
+        base.lie_mirrors = true;
         base
     }
 
@@ -407,7 +415,8 @@ impl Character {
         out.fill(0);
         let (f, flip) = self.view_frame(key, view);
         let flip = flip || (self.turns() && voxel::view_yaw(view as usize).cos() < -0.01);
-        let mirror = flip && !self.turns();
+        let lying = matches!(key, Key::Sleep | Key::Curl | Key::CurlBreath);
+        let mirror = flip && (!self.turns() || (self.lie_mirrors && lying));
         let s = self.scale;
         let fx0 = (ow as i32 - (f.w * s) as i32) / 2;
         let fy0 = oh as i32 - (f.h * s) as i32;
@@ -644,6 +653,8 @@ fn glyph(g: Glyph) -> &'static [&'static str] {
         Glyph::Flash => &["Y.Y.Y", ".HHH.", "YHHHY", ".HHH.", "Y.Y.Y"],
         Glyph::Puff => &[".pp.", "pHHp", "pHHp", ".pp."],
         Glyph::Tear => &["B", "B"],
+        Glyph::Star => &["..Y..", ".YnY.", "YnnnY", ".YnY.", "..Y.."],
+        Glyph::Puke => &[".ll.", "lnll", "llnl", ".ll."],
     }
 }
 
@@ -1049,7 +1060,9 @@ impl Character {
             Style::Pixel => pixelate(img, target),
             Style::Detail => smooth(img, target),
         };
-        Character::animate(base, px)
+        // Chunky pixel art is too coarse to find eyes and arms in: look at a sharp copy.
+        let seen = (style == Style::Pixel).then(|| smooth(img, SIZE_PX[size.min(2)]));
+        Character::animate_with(base, px, None, None, false, seen.as_ref())
     }
 
     /// Built-in pixel-art person (front view) dressed as `look`, animated like a photo character.
@@ -1081,29 +1094,48 @@ impl Character {
         let rows = look.rows(false);
         let scale = (SIZE_PX[size.min(2)] as f32 / rows.len() as f32).round().max(1.0) as usize;
         let shut = frame(&look.rows_with(false, true));
-        Character::animate_with(frame(&rows), scale, Some(frame(&look.rows(true))), Some(shut), true)
+        Character::animate_with(frame(&rows), scale, Some(frame(&look.rows(true))), Some(shut), true, None)
     }
 
-    /// Builds every pose from one standing frame. Tall images are treated as people
-    /// (arms are found and posed); wide ones as animals (whole-body transforms only).
-    fn animate(base: Frame, px: usize) -> Self {
-        Character::animate_with(base, px, None, None, false)
-    }
 
     /// `blush`: the same standing frame with rosy cheeks, used for the shy face.
     /// `trusted`: the arm layout is known (built-in person), so arms are posed without checking.
     /// `closed`: the same standing frame with the eyes shut, used for blinking and sleeping.
-    fn animate_with(base: Frame, px: usize, blush: Option<Frame>, closed: Option<Frame>, trusted: bool) -> Self {
+    /// `seen`: a sharper copy of a photo to find the eyes and arms in (pixel-art style).
+    fn animate_with(base: Frame, px: usize, blush: Option<Frame>, closed: Option<Frame>, trusted: bool, seen: Option<&Frame>) -> Self {
+        let (kx, ky) = seen.map_or((1.0, 1.0), |hi| (base.w as f32 / hi.w as f32, base.h as f32 / hi.h as f32));
+        let look = seen.unwrap_or(&base);
+        // A photo shuts the eyes found in its face.
+        let closed = closed.or_else(|| {
+            let eyes: Vec<Boxi> = find_eyes(look)
+                .iter()
+                .map(|e| {
+                    let (x0, y0) = ((e.0 as f32 * kx) as i32, (e.1 as f32 * ky) as i32);
+                    (x0, y0, ((e.2 as f32 * kx).ceil() as i32).max(x0 + 1), ((e.3 as f32 * ky).ceil() as i32).max(y0 + 1))
+                })
+                .collect();
+            (!eyes.is_empty()).then(|| shut_eyes(&base, &eyes))
+        });
         let can_blink = closed.is_some();
         let shut = closed.unwrap_or_else(|| base.clone());
         let tall = base.h as f32 > base.w as f32 * 1.3;
+
+        // Built-in figures have a known arm layout; photos have their arms traced from the picture.
+        let rigged = rig(&base).filter(|_| tall && trusted);
+        let limbs = if tall && !trusted { find_arms(look).map(|l| l.map(|l| l.resized(&base, kx, ky))) } else { [None, None] };
+        // Arms held out (T or A pose, as asked of picture makers) are let down to hang relaxed in
+        // every pose that does not move them; posed arms still come from the original picture.
+        let spread = limbs.iter().flatten().any(|l| (l.hand.0 - l.pivot.0).abs() > (l.hand.1 - l.pivot.1).abs() * 0.4);
+        let relax = if spread { (8.0, 4.0) } else { (0.0, 0.0) };
+        let orig = base.clone();
+        let (base, shut) = if spread { (pose_limbs(&base, &limbs, relax, relax), pose_limbs(&shut, &limbs, relax, relax)) } else { (base, shut) };
         let (w, h) = (base.w, base.h);
         let unit = (h / 40).max(1); // motion amplitude scales with character size
         let swing = ((w / 12).max(1)) as i32;
 
         let mut fs = FrameSet::new();
         fs.set(Key::Stand, base.clone());
-        // Photos can't shut their eyes: they breathe instead.
+        // Without eyes to shut (back view) the figure breathes instead.
         fs.set(Key::Blink, if can_blink { shut.clone() } else { resize_nn(&base, base.w, base.h - (base.h / 40).max(1)) });
         fs.alias(Key::Tail, Key::Stand);
         fs.set(Key::Walk0, bob(&legs(&base, swing), unit));
@@ -1144,12 +1176,16 @@ impl Character {
         fs.set(Key::CurlBreath, resize_nn(&curl, curl.w, curl.h - unit.min(curl.h - 1)));
         fs.set(Key::Sad, resize_nn(&base, w * 98 / 100, h * 94 / 100));
 
-        let rigged = rig(&base).filter(|r| tall && (trusted || separable(&base, r)));
-        match rigged {
-            None if tall => body_only_poses(&mut fs, &base, unit, swing),
-            Some(r) => {
-                let arms = |l: (f32, f32), rr: (f32, f32)| pose_arms(&base, &r, l, rr);
-                let down = (0.0, 0.0);
+        let posable = rigged.is_some() || limbs.iter().any(Option::is_some);
+        let pose = |f: &Frame, l: (f32, f32), rr: (f32, f32)| match &rigged {
+            Some(r) => pose_arms(f, r, l, rr),
+            None => pose_limbs(f, &limbs, l, rr),
+        };
+        match posable {
+            false if tall => body_only_poses(&mut fs, &base, unit, swing),
+            true => {
+                let arms = |l: (f32, f32), rr: (f32, f32)| pose(&orig, l, rr);
+                let down = relax;
                 fs.set(Key::Yawn, stretch_v(&arms(down, (-5.0, -172.0)), 103));
                 fs.set(Key::Stretch, stretch_v(&arms((172.0, 178.0), (172.0, 178.0)), 104));
                 fs.set(Key::RubEyes, arms((-20.0, -170.0), (-20.0, -170.0)));
@@ -1173,8 +1209,8 @@ impl Character {
                 fs.alias(Key::Lick, Key::Happy);
                 fs.set(Key::Comb, arms(down, (168.0, 245.0)));
                 fs.set(Key::Pose, arms((35.0, -60.0), (150.0, 200.0)));
-                let shy_base = blush.as_ref().unwrap_or(&base);
-                fs.set(Key::Shy, pose_arms(shy_base, &r, (-20.0, -150.0), (-20.0, -150.0)));
+                let shy_base = blush.as_ref().unwrap_or(&orig);
+                fs.set(Key::Shy, pose(shy_base, (-20.0, -150.0), (-20.0, -150.0)));
                 fs.alias(Key::Cry0, Key::RubEyes);
                 fs.set(Key::Cry1, stretch_v(&arms(down, (-20.0, -170.0)), 96));
                 fs.set(Key::ChinRest, stretch_v(&arms((-30.0, -150.0), (-30.0, -150.0)), 94));
@@ -1182,7 +1218,7 @@ impl Character {
                 fs.set(Key::Nod, nod(&base, unit * 2));
                 fs.set(Key::Tilt, skew(&base, swing));
             }
-            None => {
+            false => {
                 fs.set(Key::Yawn, resize_nn(&base, w * 92 / 100, h * 108 / 100));
                 fs.set(Key::Stretch, resize_nn(&base, w * 115 / 100, h * 85 / 100));
                 fs.alias(Key::RubEyes, Key::Paw);
@@ -1387,8 +1423,8 @@ fn resize_nn(f: &Frame, w: usize, h: usize) -> Frame {
 fn legs(f: &Frame, a: i32) -> Frame {
     let pad = a.unsigned_abs() as usize;
     let mut o = Frame::new(f.w + pad * 2, f.h);
-    let split = f.h * 62 / 100;
-    let mid = f.w as i32 / 2;
+    // Legs swing from the hips: where the gap between them starts, else a fixed guess.
+    let (split, mid) = find_crotch(f).map_or((f.h * 62 / 100, f.w as i32 / 2), |(y, x)| (y.max(1) as usize, x + 1));
     for y in 0..f.h as i32 {
         for x in 0..f.w as i32 {
             let c = f.get(x, y);
@@ -1509,14 +1545,224 @@ fn body_only_poses(fs: &mut FrameSet, base: &Frame, unit: usize, swing: i32) {
     fs.set(Key::ChinRest, stretch_v(base, 94));
 }
 
-/// Where the eyes of a standing figure are: a bit less than halfway from the top of the head
-/// to the neck (the narrowest row under the head). Returns (head center x from the frame
-/// center, half the eye gap, y from the top), in frame px.
-fn eye_spot(f: &Frame) -> (f32, f32, f32) {
+/// Brightness 0..255 of a premultiplied pixel.
+fn lum(c: u32) -> f32 {
+    let a = (c >> 24) as f32;
+    if a < 1.0 {
+        return 0.0;
+    }
+    let k = 255.0 / a;
+    (0.299 * ((c >> 16) & 255) as f32 + 0.587 * ((c >> 8) & 255) as f32 + 0.114 * (c & 255) as f32) * k
+}
+
+/// Opaque runs (start, end inclusive) of a row, ignoring specks narrower than `min`.
+fn row_runs(f: &Frame, y: i32, min: i32) -> Vec<(i32, i32)> {
+    let mut out = Vec::new();
+    let mut start = None;
+    for x in 0..=f.w as i32 {
+        let on = x < f.w as i32 && f.get(x, y) >> 24 >= 0x80;
+        match (on, start) {
+            (true, None) => start = Some(x),
+            (false, Some(s)) => {
+                if x - s >= min {
+                    out.push((s, x - 1));
+                }
+                start = None;
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+/// Head rows of a standing figure: (top, neck).
+fn head_rows(f: &Frame) -> (usize, usize) {
     let top = (0..f.h).find(|&y| row_span(f, y).is_some()).unwrap_or(0);
     let (from, to) = (top + f.h / 20, (top + f.h * 45 / 100).min(f.h.saturating_sub(1)));
     let width = |y: usize| row_span(f, y).map(|(l, r)| r - l + 1).unwrap_or(i32::MAX);
     let neck = (from..=to.max(from)).min_by_key(|&y| width(y)).unwrap_or(f.h / 4);
+    (top, neck)
+}
+
+type Boxi = (i32, i32, i32, i32);
+
+/// The eyes in a photo figure's face: small dark spots with skin around them, as a level
+/// pair (front and three-quarter views) or a single one (side view). Boxes are (x0, y0, x1, y1)
+/// with exclusive ends. Empty when no face shows (back view) or the face is too small.
+fn find_eyes(f: &Frame) -> Vec<Boxi> {
+    let (top, neck) = head_rows(f);
+    let hh = neck as i32 - top as i32;
+    if hh < 7 {
+        return Vec::new();
+    }
+    let (y0, y1) = (top as i32 + hh * 25 / 100, top as i32 + hh * 62 / 100);
+    let mut skin: Vec<f32> = Vec::new();
+    for y in y0..y1 {
+        if let Some((l, r)) = row_span(f, y as usize) {
+            let q = (r - l) / 4;
+            for x in l + q..=r - q {
+                let c = f.get(x, y);
+                if c >> 24 >= 0xC0 {
+                    skin.push(lum(c));
+                }
+            }
+        }
+    }
+    if skin.len() < 8 {
+        return Vec::new();
+    }
+    skin.sort_by(|a, b| a.total_cmp(b));
+    let light = skin[skin.len() * 7 / 10];
+    if light < 70.0 {
+        return Vec::new();
+    }
+    let dark = |x: i32, y: i32| {
+        let c = f.get(x, y);
+        c >> 24 >= 0xC0 && lum(c) < light * 0.6
+    };
+    let (w, h) = (f.w as i32, f.h as i32);
+    let mut seen = vec![false; f.w * f.h];
+    let mut blobs: Vec<(Boxi, i32, f32)> = Vec::new();
+    for y in y0..y1 {
+        let Some((l, r)) = row_span(f, y as usize) else { continue };
+        for x in l + 1..r {
+            if seen[(y * w + x) as usize] || !dark(x, y) {
+                continue;
+            }
+            let mut stack = vec![(x, y)];
+            seen[(y * w + x) as usize] = true;
+            let (mut bx0, mut by0, mut bx1, mut by1, mut n, mut sum) = (x, y, x, y, 0, 0.0);
+            while let Some((cx, cy)) = stack.pop() {
+                n += 1;
+                sum += lum(f.get(cx, cy));
+                (bx0, by0, bx1, by1) = (bx0.min(cx), by0.min(cy), bx1.max(cx), by1.max(cy));
+                for (nx, ny) in [(cx + 1, cy), (cx - 1, cy), (cx, cy + 1), (cx, cy - 1)] {
+                    if nx >= 0 && ny >= y0 && nx < w && ny < y1.min(h) && !seen[(ny * w + nx) as usize] && dark(nx, ny) {
+                        seen[(ny * w + nx) as usize] = true;
+                        stack.push((nx, ny));
+                    }
+                }
+            }
+            blobs.push(((bx0, by0, bx1 + 1, by1 + 1), n, sum / n as f32));
+        }
+    }
+    let span_w = |y: i32| row_span(f, y as usize).map(|(l, r)| r - l + 1).unwrap_or(1);
+    // Small, inside the face (not its outline or the hair), with light skin on both sides.
+    let skin_at = |x: i32, y: i32| {
+        let c = f.get(x, y);
+        c >> 24 >= 0xC0 && lum(c) >= light * 0.75
+    };
+    let eye_like = |b: &(Boxi, i32, f32)| {
+        let ((x0, by0, x1, by1), _, _) = *b;
+        let cy = (by0 + by1) / 2;
+        let sw = span_w(cy);
+        let Some((l, r)) = row_span(f, cy as usize) else { return false };
+        let reach = (sw / 6).max(2);
+        x1 - x0 <= (sw * 3 / 10).max(2)
+            && by1 - by0 <= (hh / 4).max(2)
+            && x0 > l
+            && x1 <= r
+            && (1..=reach).any(|d| skin_at(x0 - d, cy))
+            && (1..=reach).any(|d| skin_at(x1 - 1 + d, cy))
+    };
+    let cands: Vec<(Boxi, i32, f32)> = blobs.into_iter().filter(eye_like).collect();
+    let score = |b: &(Boxi, i32, f32)| b.1 as f32 * (1.0 + (light - b.2) / light);
+    let mut pairs: Vec<(usize, usize, f32)> = Vec::new();
+    for i in 0..cands.len() {
+        for j in i + 1..cands.len() {
+            let (a, b) = (cands[i].0, cands[j].0);
+            let (cya, cyb) = ((a.1 + a.3) as f32 / 2.0, (b.1 + b.3) as f32 / 2.0);
+            let (cxa, cxb) = ((a.0 + a.2) as f32 / 2.0, (b.0 + b.2) as f32 / 2.0);
+            let sw = span_w(((cya + cyb) / 2.0) as i32) as f32;
+            let sep = (cxa - cxb).abs();
+            let size = (cands[i].1.min(cands[j].1) as f32) / (cands[i].1.max(cands[j].1) as f32);
+            if (cya - cyb).abs() <= (hh as f32 * 0.08).max(1.5) && sep >= sw * 0.14 && sep <= sw * 0.7 && size >= 0.3 {
+                pairs.push((i, j, score(&cands[i]) + score(&cands[j])));
+            }
+        }
+    }
+    pairs.sort_by(|a, b| b.2.total_cmp(&a.2));
+    if let Some(&(i, j, best)) = pairs.first() {
+        // Eyebrows make a similar pair just above the eyes: take the lower of two close pairs.
+        let cy = |k: usize| (cands[k].0 .1 + cands[k].0 .3) / 2;
+        let below = pairs.iter().find(|p| p.2 >= best * 0.45 && cy(p.0) > cy(i) && cy(p.0) - cy(i) <= (hh / 4).max(2));
+        let (i, j) = below.map_or((i, j), |p| (p.0, p.1));
+        let mut v = vec![cands[i].0, cands[j].0];
+        v.sort_by_key(|b| b.0);
+        return v;
+    }
+    cands.iter().max_by(|a, b| score(a).total_cmp(&score(b))).filter(|b| b.1 >= 2).map(|b| vec![b.0]).unwrap_or_default()
+}
+
+/// The same frame with the eyes closed: each eye (with its whites) is covered by eyelid skin
+/// and drawn as a dark lash line.
+fn shut_eyes(f: &Frame, eyes: &[Boxi]) -> Frame {
+    let mut o = f.clone();
+    for &(x0, y0, x1, y1) in eyes {
+        let (ew, eh) = (x1 - x0, y1 - y0);
+        let (gx, gy) = ((ew / 2).max(1), (eh / 3).max(1));
+        let (bx0, by0, bx1, by1) = (x0 - gx, y0 - gy, x1 + gx, y1 + gy);
+        let mut lid: Vec<u32> = (bx0..bx1).flat_map(|x| [f.get(x, by0 - 1), f.get(x, by1)]).filter(|c| c >> 24 >= 0xC0).collect();
+        lid.sort_by(|a, b| lum(*b).total_cmp(&lum(*a)));
+        let Some(&skin) = lid.get(lid.len() / 3) else { continue };
+        let lash = (x0..x1).flat_map(|x| (y0..y1).map(move |y| (x, y))).map(|(x, y)| f.get(x, y)).min_by(|a, b| lum(*a).total_cmp(&lum(*b))).unwrap_or(0xFF20_1810);
+        for y in by0..by1 {
+            for x in bx0..bx1 {
+                if f.get(x, y) >> 24 >= 0x80 {
+                    o.set(x, y, skin);
+                }
+            }
+        }
+        let ly = y0 + eh * 2 / 3;
+        for x in x0 - gx / 2..x1 + gx / 2 {
+            let end = x == x0 - gx / 2 || x == x1 + gx / 2 - 1;
+            o.set(x, if end && ew >= 3 { ly - 1 } else { ly }, lash);
+        }
+    }
+    o
+}
+
+/// Where the legs part: (first row of the gap between them, its column). None for a dress,
+/// a side view or legs drawn together.
+fn find_crotch(f: &Frame) -> Option<(i32, i32)> {
+    let bottom = (0..f.h).rev().find(|&y| row_span(f, y).is_some())? as i32;
+    let h = f.h as i32;
+    let start = bottom - (h / 20).max(1);
+    let gap_near = |y: i32, near: f32| -> Option<i32> {
+        let runs = row_runs(f, y, 1);
+        let (l, r) = (runs.first()?.0, runs.last()?.1);
+        let span = (r - l + 1) as f32;
+        runs.windows(2)
+            .map(|p| (p[0].1 + p[1].0 + 1) / 2)
+            .filter(|&g| ((g - l) as f32 / span - 0.5).abs() < 0.22 && (g as f32 - near).abs() <= span * 0.25)
+            .min_by(|a, b| (*a as f32 - near).abs().total_cmp(&(*b as f32 - near).abs()))
+    };
+    let mut g = gap_near(start, f.w as f32 / 2.0)?;
+    let mut y = start;
+    while y > h * 40 / 100 {
+        match gap_near(y - 1, g as f32) {
+            Some(n) if (n - g).abs() <= 2 => {
+                g = n;
+                y -= 1;
+            }
+            _ => break,
+        }
+    }
+    // Short legs count too (chubby or chibi figures).
+    (bottom - y >= (h * 7 / 100).max(3)).then_some((y, g))
+}
+
+/// Where the eyes of a standing figure are: the eyes found in the face, else a bit less than
+/// halfway from the top of the head to the neck (the narrowest row under the head). Returns
+/// (head center x from the frame center, half the eye gap, y from the top), in frame px.
+fn eye_spot(f: &Frame) -> (f32, f32, f32) {
+    let eyes = find_eyes(f);
+    if let (Some(a), Some(b)) = (eyes.first(), eyes.last()) {
+        let cx = (a.0 + b.2) as f32 / 2.0 - f.w as f32 / 2.0;
+        let gap = (((b.0 + b.2) - (a.0 + a.2)) as f32 / 4.0).max(1.0);
+        return (cx, gap, (a.1 + a.3) as f32 / 2.0);
+    }
+    let (top, neck) = head_rows(f);
     let ey = top + (neck - top) * 45 / 100;
     let (l, r) = row_span(f, ey).unwrap_or((0, f.w as i32 - 1));
     let cx = (l + r) as f32 / 2.0 + 0.5 - f.w as f32 / 2.0;
@@ -1651,23 +1897,313 @@ fn rig(f: &Frame) -> Option<Rig> {
     (end - shoulder >= 3).then_some(Rig { x_l, x_r, aw, shoulder, end, k })
 }
 
-/// Arms hang free at the sides: most rows of the lower arm have a transparent gap between arm
-/// and body on both sides. Photos with arms in front of the body (hands clasped, in pockets)
-/// cannot have their arms moved without tearing the picture.
-fn separable(f: &Frame, r: &Rig) -> bool {
-    let (from, to) = (r.shoulder + (r.end - r.shoulder) / 3, r.end);
-    let gap = |y: i32, cols: std::ops::Range<i32>| cols.into_iter().any(|x| f.get(x, y) >> 24 < 0x40);
-    let mut ok = 0;
-    for y in from..to {
-        let left = gap(y, r.x_l + r.aw / 2..r.x_l + r.aw * 2);
-        let right = gap(y, r.x_r - r.aw * 2 + 1..r.x_r - r.aw / 2 + 1);
-        if left && right {
-            ok += 1;
-        }
-    }
-    ok * 2 >= (to - from).max(1)
+/// An arm found in a photo: its own pixels (shoulder cap included), the shoulder joint and
+/// the hand, in frame px. Arms are posed by turning the upper arm about the shoulder and the
+/// forearm about the elbow, along the arm's own slant.
+#[derive(Clone)]
+struct Limb {
+    mask: Vec<bool>,
+    w: usize,
+    pivot: (f32, f32),
+    hand: (f32, f32),
+    /// Radius of the shoulder ball around the pivot, left in place so a turned arm stays joined.
+    joint: f32,
 }
 
+impl Limb {
+    fn has(&self, x: i32, y: i32) -> bool {
+        x >= 0 && y >= 0 && (x as usize) < self.w && self.mask.get(y as usize * self.w + x as usize).copied().unwrap_or(false)
+    }
+
+    /// Where along the arm a pixel lies: 0 at the shoulder, 1 at the hand.
+    fn along(&self, x: f32, y: f32) -> f32 {
+        let (dx, dy) = (self.hand.0 - self.pivot.0, self.hand.1 - self.pivot.1);
+        ((x - self.pivot.0) * dx + (y - self.pivot.1) * dy) / (dx * dx + dy * dy).max(1.0)
+    }
+
+    /// Half the arm's real thickness, measured across its axis (a slanting arm is wider row by
+    /// row than it is thick).
+    fn half_thick(&self) -> f32 {
+        let (dx, dy) = (self.hand.0 - self.pivot.0, self.hand.1 - self.pivot.1);
+        let len = (dx * dx + dy * dy).sqrt().max(1.0);
+        let mut d: Vec<f32> = Vec::new();
+        for (i, _) in self.mask.iter().enumerate().filter(|(_, m)| **m) {
+            let (fx, fy) = ((i % self.w) as f32 + 0.5, (i / self.w) as f32 + 0.5);
+            if (0.15..0.95).contains(&self.along(fx, fy)) {
+                d.push(((fx - self.pivot.0) * dy - (fy - self.pivot.1) * dx).abs() / len);
+            }
+        }
+        d.sort_by(f32::total_cmp);
+        d.get(d.len() * 85 / 100).copied().unwrap_or(1.0).max(1.0)
+    }
+
+    /// The same arm on a smaller copy of the picture.
+    fn resized(&self, to: &Frame, kx: f32, ky: f32) -> Limb {
+        if (kx, ky) == (1.0, 1.0) {
+            return self.clone();
+        }
+        let mut mask = vec![false; to.w * to.h];
+        for y in 0..to.h {
+            for x in 0..to.w {
+                let (sx, sy) = (((x as f32 + 0.5) / kx) as i32, ((y as f32 + 0.5) / ky) as i32);
+                mask[y * to.w + x] = self.has(sx, sy) && to.get(x as i32, y as i32) >> 24 >= 0x80;
+            }
+        }
+        // Pixel art outlines the figure and makes soft fingertips solid: take the outline, and
+        // whatever hangs on below the hand, with the arm.
+        let (hx, hy) = (self.hand.0 * kx, self.hand.1 * ky);
+        for pass in 0..3 {
+            let core = mask.clone();
+            let at = |x: i32, y: i32| x >= 0 && y >= 0 && (x as usize) < to.w && (y as usize) < to.h && core[y as usize * to.w + x as usize];
+            for y in 0..to.h as i32 {
+                for x in 0..to.w as i32 {
+                    let below_hand = y as f32 >= hy - 1.0 && y as f32 <= hy + 3.0 && (x as f32 - hx).abs() <= 3.0;
+                    if (pass == 0 || below_hand) && to.get(x, y) >> 24 != 0 && [(1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (-1, 1), (1, -1), (-1, -1)].iter().any(|(dx, dy)| at(x + dx, y + dy)) {
+                        mask[y as usize * to.w + x as usize] = true;
+                    }
+                }
+            }
+        }
+        Limb { mask, w: to.w, pivot: (self.pivot.0 * kx, self.pivot.1 * ky), hand: (self.hand.0 * kx, self.hand.1 * ky), joint: self.joint * kx.min(ky) }
+    }
+
+    fn flipped(&self) -> Limb {
+        let h = self.mask.len() / self.w.max(1);
+        let mut mask = vec![false; self.mask.len()];
+        for y in 0..h {
+            for x in 0..self.w {
+                mask[y * self.w + self.w - 1 - x] = self.mask[y * self.w + x];
+            }
+        }
+        let fx = |x: f32| self.w as f32 - x;
+        Limb { mask, w: self.w, pivot: (fx(self.pivot.0), self.pivot.1), hand: (fx(self.hand.0), self.hand.1), joint: self.joint }
+    }
+}
+
+/// The viewer's-left arm of a standing photo figure, when it hangs apart from the body for a
+/// good stretch (front, back and three-quarter views). None when the arm is not seen on its
+/// own (side views, arms folded or in front of the body).
+fn find_arm(f: &Frame) -> Option<Limb> {
+    let (_, neck) = head_rows(f);
+    let h = f.h as i32;
+    // Arms can reach the crotch on short-legged (chibi) figures.
+    let low = find_crotch(f).map_or(h * 75 / 100, |(cy, _)| cy.max(h * 75 / 100));
+    let body = |y: i32| row_span(f, y as usize).map(|(l, r)| r - l + 1).unwrap_or(0);
+    // The arm run: the outermost piece of a row, narrow and apart from the rest.
+    let arm_run = |y: i32| -> Option<(i32, i32)> {
+        let runs = row_runs(f, y, 1);
+        (runs.len() >= 2 && ((runs[0].1 - runs[0].0 + 1) as f32) <= body(y) as f32 * 0.3).then_some(runs[0])
+    };
+    let need = (h * 4 / 100).max(3);
+    let armpit = (neck as i32 + 1..low - need).find(|&y| (y..y + need).all(|yy| arm_run(yy).is_some()))?;
+    let mut rows = vec![(armpit, arm_run(armpit)?)];
+    for y in armpit + 1..low {
+        let Some(r) = arm_run(y) else { break };
+        let p = rows.last()?.1;
+        if r.0 > p.1 + 1 || r.1 < p.0 - 1 {
+            break;
+        }
+        rows.push((y, r));
+    }
+    let (first, last) = (rows.first()?.0, rows.last()?.0);
+    if last - first < (h * 10 / 100).max(4) {
+        return None;
+    }
+    // A hanging arm reaches down near the hips; a piece ending at the chest is a lapel or tie.
+    let hip = find_crotch(f).map_or(h * 70 / 100, |(cy, _)| cy);
+    if last < neck as i32 + (hip - neck as i32) * 3 / 5 {
+        return None;
+    }
+    let mut widths: Vec<i32> = rows.iter().map(|(_, r)| r.1 - r.0 + 1).collect();
+    widths.sort();
+    let aw = widths[widths.len() / 2].max(1);
+    // The inner edge of the free part of the arm, carried up along its slant: above the armpit
+    // the sleeve lies against the body, so the arm is whatever is outside that line, up to the
+    // shoulder (the first row wide enough to hold the arm).
+    let n = rows.len() as f32;
+    let (my, mx) = (rows.iter().map(|r| r.0 as f32).sum::<f32>() / n, rows.iter().map(|r| r.1 .1 as f32).sum::<f32>() / n);
+    let var = rows.iter().map(|r| (r.0 as f32 - my).powi(2)).sum::<f32>().max(1.0);
+    let slope = (rows.iter().map(|r| (r.0 as f32 - my) * (r.1 .1 as f32 - mx)).sum::<f32>() / var).clamp(-0.6, 0.6);
+    // Never further in than a little past the armpit: the shoulder, not the chest.
+    let limit = rows[0].1 .1 as f32 + aw as f32 * 0.6;
+    // Everything outside the torso's edge (where it shows below the armpit) is arm too: a
+    // slanting arm (A or T pose) only comes free of the body near the elbow.
+    let torso = row_runs(f, armpit, 1).get(1).map_or(0, |r| r.0 - 1);
+    let inner = |y: i32| ((mx + slope * (y as f32 - my)).min(limit).round() as i32).max(torso);
+    let top = (neck as i32 + 1..armpit)
+        .find(|&y| row_span(f, y as usize).is_some_and(|(l, _)| inner(y) - l + 1 >= (aw * 3 / 4).max(2)))
+        .unwrap_or(armpit);
+    let mut mask = vec![false; f.w * f.h];
+    for y in top..armpit {
+        if let Some((l, _)) = row_span(f, y as usize) {
+            for x in l..=inner(y).min(f.w as i32 - 1) {
+                if f.get(x, y) >> 24 >= 0x80 {
+                    mask[y as usize * f.w + x as usize] = true;
+                }
+            }
+        }
+    }
+    for (y, (l, r)) in &rows {
+        for x in *l..=*r {
+            mask[*y as usize * f.w + x as usize] = true;
+        }
+    }
+    let cap: Vec<i32> = (top..top + aw.max(2)).filter_map(|y| row_span(f, y as usize).map(|(l, _)| (l + inner(y)) / 2)).collect();
+    let px = if cap.is_empty() { (rows[0].1 .0 + rows[0].1 .1) as f32 / 2.0 } else { cap.iter().sum::<i32>() as f32 / cap.len() as f32 };
+    let tail = &rows[rows.len().saturating_sub(3)..];
+    let hx = tail.iter().map(|(_, r)| (r.0 + r.1) as f32 / 2.0).sum::<f32>() / tail.len() as f32;
+    let mut l = Limb { mask, w: f.w, pivot: (px + 0.5, top as f32 + aw as f32 * 0.5), hand: (hx + 0.5, last as f32 + 0.5), joint: 0.0 };
+    l.joint = (l.half_thick() * 1.8 + 1.0).min(aw as f32 * 0.9 + 1.0);
+    Some(l)
+}
+
+/// Both arms of a photo figure (viewer's left, right); either may be missing.
+fn find_arms(f: &Frame) -> [Option<Limb>; 2] {
+    let left = find_arm(f);
+    let right = find_arm(&flip_h(f)).map(|l| l.flipped());
+    [left, right]
+}
+
+/// Turns one arm: `a` for the upper arm, `b` for the forearm, in degrees (0 hanging down,
+/// 90 out to its side, 180 straight up, negative across the body). `side` is -1 for the
+/// viewer's-left arm, 1 for the right one.
+fn swing_limb(o: &mut Frame, src: &Frame, l: &Limb, off: (i32, i32), side: f32, (a, b): (f32, f32)) {
+    let (dx, dy) = (l.hand.0 - l.pivot.0, l.hand.1 - l.pivot.1);
+    let len = (dx * dx + dy * dy).sqrt().max(1.0);
+    let rest = (-dx * side.signum() * -1.0).atan2(dy).to_degrees();
+    let (ta, tb) = ((a - rest).to_radians() * -side, (b - rest).to_radians() * -side);
+    let rot = |x: f32, y: f32, t: f32| (x * t.cos() - y * t.sin(), x * t.sin() + y * t.cos());
+    let (px, py) = (l.pivot.0 + off.0 as f32, l.pivot.1 + off.1 as f32);
+    let e0 = (px + dx * 0.5, py + dy * 0.5);
+    let r = rot(e0.0 - px, e0.1 - py, ta);
+    let e = (px + r.0, py + r.1);
+    let h = src.h as i32;
+    // Lift the arm off the body, with its soft (half see-through) edge; the shoulder ball stays.
+    for y in 0..h {
+        for x in 0..src.w as i32 {
+            if (x as f32 + 0.5 - l.pivot.0).hypot(y as f32 + 0.5 - l.pivot.1) < l.joint {
+                continue;
+            }
+            let near = l.has(x, y) || (src.get(x, y) >> 24 < 0x80 && [(1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (-1, 1)].iter().any(|(dx, dy)| l.has(x + dx, y + dy)));
+            if near {
+                o.set(x + off.0, y + off.1, 0);
+            }
+        }
+    }
+    let reach = len + 4.0;
+    for qy in (py - reach * 1.2) as i32..(py + reach * 1.2) as i32 {
+        for qx in (px - reach * 1.2) as i32..(px + reach * 1.2) as i32 {
+            let (fx, fy) = (qx as f32 + 0.5, qy as f32 + 0.5);
+            let fore = rot(fx - e.0, fy - e.1, -tb);
+            let (sx, sy) = (e0.0 + fore.0 - off.0 as f32, e0.1 + fore.1 - off.1 as f32);
+            let mut c = 0;
+            if l.along(sx, sy) >= 0.5 && l.has(sx.floor() as i32, sy.floor() as i32) {
+                c = src.get(sx.floor() as i32, sy.floor() as i32);
+            }
+            if c == 0 {
+                let up = rot(fx - px, fy - py, -ta);
+                let (sx, sy) = (px + up.0 - off.0 as f32, py + up.1 - off.1 as f32);
+                if l.along(sx, sy) < 0.5 && l.has(sx.floor() as i32, sy.floor() as i32) {
+                    c = src.get(sx.floor() as i32, sy.floor() as i32);
+                }
+            }
+            if c != 0 {
+                o.set(qx, qy, c);
+            }
+        }
+    }
+    // Fill any gap left at the shoulder or elbow: paint the arm's bones as thick strokes, only
+    // where nothing was drawn, with the colour found at the same spot along the resting arm.
+    let fr = rot(l.hand.0 + off.0 as f32 - e0.0, l.hand.1 + off.1 as f32 - e0.1, tb);
+    let hand = (e.0 + fr.0, e.1 + fr.1);
+    let rad = l.half_thick();
+    let sample = |t: f32| -> u32 {
+        let t = t.min(0.92);
+        let (sx, sy) = (l.pivot.0 + dx * t, l.pivot.1 + dy * t);
+        for r in 0..=rad.ceil() as i32 + 1 {
+            for (ox, oy) in [(0, 0), (r, 0), (-r, 0), (0, r), (0, -r)] {
+                let (x, y) = (sx as i32 + ox, sy as i32 + oy);
+                if l.has(x, y) && src.get(x, y) >> 24 >= 0xF0 {
+                    return src.get(x, y);
+                }
+            }
+        }
+        0
+    };
+    for (a0, a1, t0) in [((px, py), e, 0.0), (e, hand, 0.5)] {
+        let (sx, sy) = (a1.0 - a0.0, a1.1 - a0.1);
+        let seg = (sx * sx + sy * sy).max(1.0);
+        let (x0, x1) = (a0.0.min(a1.0) - rad - 1.0, a0.0.max(a1.0) + rad + 1.0);
+        let (y0, y1) = (a0.1.min(a1.1) - rad - 1.0, a0.1.max(a1.1) + rad + 1.0);
+        for qy in y0 as i32..=y1 as i32 {
+            for qx in x0 as i32..=x1 as i32 {
+                if o.get(qx, qy) != 0 {
+                    continue;
+                }
+                let (fx, fy) = (qx as f32 + 0.5 - a0.0, qy as f32 + 0.5 - a0.1);
+                let t = ((fx * sx + fy * sy) / seg).clamp(0.0, 1.0);
+                if (fx - sx * t).hypot(fy - sy * t) <= rad {
+                    let c = sample(t0 + t * 0.5);
+                    if c != 0 {
+                        o.set(qx, qy, c);
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Poses the arms found in a photo; `(0, 0)` leaves an arm as it is.
+fn pose_limbs(f: &Frame, arms: &[Option<Limb>; 2], left: (f32, f32), right: (f32, f32)) -> Frame {
+    let len = arms.iter().flatten().map(|l| ((l.hand.0 - l.pivot.0).powi(2) + (l.hand.1 - l.pivot.1).powi(2)).sqrt()).fold(0.0f32, f32::max);
+    let pad = (len * 1.3) as usize + 2;
+    let mut o = Frame::new(f.w + pad * 2, f.h + pad);
+    for y in 0..f.h {
+        o.px[(y + pad) * o.w + pad..(y + pad) * o.w + pad + f.w].copy_from_slice(&f.px[y * f.w..(y + 1) * f.w]);
+    }
+    let off = (pad as i32, pad as i32);
+    for (arm, pose, side) in [(&arms[0], left, -1.0), (&arms[1], right, 1.0)] {
+        if let Some(l) = arm.as_ref().filter(|_| pose != (0.0, 0.0)) {
+            swing_limb(&mut o, f, l, off, side, pose);
+        }
+    }
+    drop_specks(&mut o, 6);
+    trim_sym(trim_top(o))
+}
+
+/// Removes loose bits of at most `max` pixels (crumbs left where an arm was lifted away).
+fn drop_specks(f: &mut Frame, max: usize) {
+    let mut seen = vec![false; f.w * f.h];
+    for start in 0..f.px.len() {
+        if seen[start] || f.px[start] == 0 {
+            continue;
+        }
+        let mut part = vec![start];
+        let mut stack = vec![start];
+        seen[start] = true;
+        while let Some(i) = stack.pop() {
+            let (x, y) = ((i % f.w) as i32, (i / f.w) as i32);
+            for (dx, dy) in [(1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (-1, 1), (1, -1), (-1, -1)] {
+                let (nx, ny) = (x + dx, y + dy);
+                if nx >= 0 && ny >= 0 && (nx as usize) < f.w && (ny as usize) < f.h {
+                    let j = ny as usize * f.w + nx as usize;
+                    if !seen[j] && f.px[j] != 0 {
+                        seen[j] = true;
+                        stack.push(j);
+                        if part.len() <= max {
+                            part.push(j);
+                        }
+                    }
+                }
+            }
+        }
+        if part.len() <= max {
+            for i in part {
+                f.px[i] = 0;
+            }
+        }
+    }
+}
 /// Rotates the viewer's-left arm as two segments (upper arm, forearm). Angles in degrees:
 /// 0 = hanging down, 90 = straight out to the side, 180 = straight up, negative = across the body.
 fn arm(f: &mut Frame, r: &Rig, (a, b): (f32, f32)) {
@@ -1791,6 +2327,97 @@ mod eyes {
 #[cfg(test)]
 mod preview {
     use super::*;
+
+    /// Poses of a photo character, one row per view, with what was found in the standing frame:
+    /// `MPETS_VIEWS=dir/character_x_v0.png MPETS_PREVIEW=dir cargo test photo_rig_sheet -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn photo_rig_sheet() {
+        let dir = std::env::var("MPETS_PREVIEW").expect("MPETS_PREVIEW");
+        let first = std::path::PathBuf::from(std::env::var("MPETS_VIEWS").expect("MPETS_VIEWS"));
+        let views: Vec<RgbaImage> = crate::builder::sheet_views(&first).iter().map(|p| image::open(p).unwrap().to_rgba8()).collect();
+        let keys = [Key::Stand, Key::Blink, Key::Sleep, Key::Walk0, Key::Walk2, Key::Wave0, Key::ArmsUp, Key::Type0, Key::Squat];
+        for style in [Style::Detail, Style::Pixel] {
+            let (cw, chh) = (120usize, 170usize);
+            let mut sheet = RgbaImage::from_pixel((cw * keys.len()) as u32, (chh * views.len()) as u32, image::Rgba([225, 228, 235, 255]));
+            for (row, v) in views.iter().enumerate() {
+                let ch = Character::from_cutout(v, style, 1);
+                let base = ch.shown(Key::Stand);
+                println!("{style:?} view {row}: {}x{} eyes {:?} crotch {:?} rig {:?}", base.w, base.h, find_eyes(base), find_crotch(base), find_arms(base).iter().map(|l| l.as_ref().map(|l| (l.pivot, l.hand))).collect::<Vec<_>>());
+                let pics = ch.pictures(&keys, cw - 6, chh - 6);
+                for (i, (w, h, px)) in pics.iter().enumerate() {
+                    let (ox, oy) = (i * cw + (cw - w) / 2, row * chh + (chh - h) / 2);
+                    for y in 0..*h {
+                        for x in 0..*w {
+                            let p = px[y * w + x];
+                            if p >> 24 >= 0x80 {
+                                sheet.put_pixel((ox + x) as u32, (oy + y) as u32, image::Rgba([(p >> 16) as u8, (p >> 8) as u8, p as u8, 255]));
+                            }
+                        }
+                    }
+                }
+            }
+            sheet.save(format!("{dir}/photo_rig_{style:?}.png")).unwrap();
+            // Standing frames 6x with the rig drawn on: arm boxes red, crotch green, eyes blue.
+            let views_ch: Vec<Character> = views.iter().map(|v| Character::from_cutout(v, style, 1)).collect();
+            let z = 6;
+            let wsum: usize = views_ch.iter().map(|c| c.shown(Key::Stand).w * z + 10).sum();
+            let hmax = views_ch.iter().map(|c| c.shown(Key::Stand).h * z).max().unwrap();
+            let mut dbg = RgbaImage::from_pixel(wsum as u32, hmax as u32, image::Rgba([225, 228, 235, 255]));
+            let mut ox = 0;
+            for c in &views_ch {
+                let f = c.shown(Key::Stand);
+                for y in 0..f.h {
+                    for x in 0..f.w {
+                        let p = f.px[y * f.w + x];
+                        if p >> 24 >= 0x80 {
+                            for dy in 0..z {
+                                for dx in 0..z {
+                                    dbg.put_pixel((ox + x * z + dx) as u32, (y * z + dy) as u32, image::Rgba([(p >> 16) as u8, (p >> 8) as u8, p as u8, 255]));
+                                }
+                            }
+                        }
+                    }
+                }
+                let mut rect = |x0: i32, y0: i32, x1: i32, y1: i32, col: [u8; 4]| {
+                    for x in x0 * z as i32..x1 * z as i32 {
+                        for y in [y0 * z as i32, y1 * z as i32 - 1] {
+                            if x >= 0 && y >= 0 && (y as u32) < dbg.height() {
+                                dbg.put_pixel(ox as u32 + x as u32, y as u32, image::Rgba(col));
+                            }
+                        }
+                    }
+                    for y in y0 * z as i32..y1 * z as i32 {
+                        for x in [x0 * z as i32, x1 * z as i32 - 1] {
+                            if x >= 0 && y >= 0 && (y as u32) < dbg.height() {
+                                dbg.put_pixel(ox as u32 + x as u32, y as u32, image::Rgba(col));
+                            }
+                        }
+                    }
+                };
+                for l in find_arms(f).iter().flatten() {
+                    for y in 0..f.h as i32 {
+                        for x in 0..f.w as i32 {
+                            if l.has(x, y) && (x + y) % 2 == 0 {
+                                rect(x, y, x + 1, y + 1, [255, 0, 0, 255]);
+                            }
+                        }
+                    }
+                    let (px, py, hx, hy) = (l.pivot.0 as i32, l.pivot.1 as i32, l.hand.0 as i32, l.hand.1 as i32);
+                    rect(px - 1, py - 1, px + 1, py + 1, [255, 255, 0, 255]);
+                    rect(hx - 1, hy - 1, hx + 1, hy + 1, [0, 255, 255, 255]);
+                }
+                if let Some((y, x)) = find_crotch(f) {
+                    rect(x, y, x + 1, f.h as i32, [0, 200, 0, 255]);
+                }
+                for e in find_eyes(f) {
+                    rect(e.0, e.1, e.2, e.3, [0, 80, 255, 255]);
+                }
+                ox += f.w * z + 10;
+            }
+            dbg.save(format!("{dir}/photo_rig_dbg_{style:?}.png")).unwrap();
+        }
+    }
 
     /// Every fur colour of every animal, 2D and 3D: `MPETS_PREVIEW=dir cargo test coats_sheet -- --ignored`
     #[test]
@@ -1959,5 +2586,80 @@ mod preview {
             *p = image::Rgba([c[0], c[1], c[2], 255]);
         }
         im
+    }
+}
+
+#[cfg(test)]
+mod photo_rig {
+    use super::*;
+
+    const SKIN: u32 = 0xFFF0_B090;
+    const SUIT: u32 = 0xFF20_2840;
+    const EYE: u32 = 0xFF18_1010;
+
+    /// A standing figure: big head with two eyes, torso `body` wide, arms `arm` wide hanging
+    /// `gap` px from the body below the armpit, legs `legs` long with a gap between them.
+    fn figure(body: i32, arm: i32, gap: i32, legs: i32) -> Frame {
+        let w = (body + 2 * (arm + gap) + 6) as usize;
+        let torso_end = 62;
+        let h = (torso_end + legs) as usize;
+        let mut f = Frame::new(w, h);
+        let cx = w as i32 / 2;
+        let fill = |f: &mut Frame, x0: i32, y0: i32, x1: i32, y1: i32, c: u32| {
+            for y in y0..y1 {
+                for x in x0..x1 {
+                    f.set(x, y, c);
+                }
+            }
+        };
+        for y in 2..32i32 {
+            for x in 0..w as i32 {
+                if (x - cx).pow(2) + (y - 17).pow(2) <= 15 * 15 {
+                    f.set(x, y, SKIN);
+                }
+            }
+        }
+        fill(&mut f, cx - 6, 14, cx - 3, 17, EYE);
+        fill(&mut f, cx + 3, 14, cx + 6, 17, EYE);
+        fill(&mut f, cx - 3, 31, cx + 3, 34, SKIN);
+        let (l, r) = (cx - body / 2, cx + body / 2);
+        fill(&mut f, l, 34, r, torso_end, SUIT);
+        // Shoulders join the arms to the body; lower down the arms hang free.
+        fill(&mut f, l - gap - arm, 36, l, 44, SUIT);
+        fill(&mut f, r, 36, r + gap + arm, 44, SUIT);
+        fill(&mut f, l - gap - arm, 44, l - gap, 58, SUIT);
+        fill(&mut f, r + gap, 44, r + gap + arm, 58, SUIT);
+        fill(&mut f, l - gap - arm, 58, l - gap, 62, SKIN);
+        fill(&mut f, r + gap, 58, r + gap + arm, 62, SKIN);
+        let leg = (body / 2 - 2).max(3);
+        fill(&mut f, cx - 1 - leg, torso_end, cx - 1, h as i32, SUIT);
+        fill(&mut f, cx + 1, torso_end, cx + 1 + leg, h as i32, SUIT);
+        f
+    }
+
+    #[test]
+    fn eyes_arms_and_legs_are_found_on_fat_thin_and_chibi_bodies() {
+        for (name, body, arm, gap, legs) in [("normal", 26, 6, 2, 34), ("fat", 48, 9, 2, 26), ("thin", 12, 4, 2, 40), ("chibi", 30, 6, 2, 12)] {
+            let f = figure(body, arm, gap, legs);
+            let eyes = find_eyes(&f);
+            assert_eq!(eyes.len(), 2, "{name}: eyes {eyes:?}");
+            let arms = find_arms(&f);
+            assert!(arms.iter().all(Option::is_some), "{name}: arms");
+            for l in arms.iter().flatten() {
+                assert!(l.hand.1 > 55.0 && l.pivot.1 < 46.0, "{name}: arm from {:?} to {:?}", l.pivot, l.hand);
+            }
+            let (cy, cx) = find_crotch(&f).unwrap_or_else(|| panic!("{name}: no crotch"));
+            assert!((cy - 62).abs() <= 2 && (cx - f.w as i32 / 2).abs() <= 1, "{name}: crotch {cy},{cx}");
+            // Posed arms stay on the body: nothing floats apart from the figure.
+            let ink = |f: &Frame| f.px.iter().filter(|&&c| c != 0).count();
+            for pose in [(170.0, 178.0), (90.0, 90.0), (90.0, 160.0), (-40.0, -90.0), (30.0, 120.0)] {
+                let up = pose_limbs(&f, &arms, pose, pose);
+                let mut solid = up.clone();
+                drop_specks(&mut solid, ink(&up) / 6);
+                assert_eq!(ink(&solid), ink(&up), "{name}: an arm came off the body at {pose:?}");
+            }
+            let shut = shut_eyes(&f, &eyes);
+            assert!(eyes.iter().all(|e| (e.0..e.2).all(|x| shut.get(x, e.1) != EYE)), "{name}: eyes shut");
+        }
     }
 }

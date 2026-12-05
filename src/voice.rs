@@ -19,15 +19,19 @@ const RATE: u32 = 22050;
 const MAX_SECS: f32 = 6.0;
 
 /// The pet's actions that can get their own voice: sound, label, picture of the pet doing it.
-pub const ACTIONS: [(Sfx, &str, &str, Key); 19] = [
+pub const ACTIONS: [(Sfx, &str, &str, Key); 41] = [
     (Sfx::Meow, "meow", "Kêu, chào", Key::Wave0),
     (Sfx::Happy, "happy", "Vui vẻ, cười", Key::Happy),
     (Sfx::Hum, "hum", "Ngân nga", Key::Tilt),
+    (Sfx::Talk, "talk", "Nói bâng quơ", Key::Nod),
+    (Sfx::Sing, "sing", "Hát", Key::Happy),
     (Sfx::Purr, "petted", "Được vuốt ve", Key::Shy),
-    (Sfx::Sad, "sad", "Buồn, khóc", Key::Sad),
+    (Sfx::Sad, "sad", "Buồn, thở dài", Key::Sad),
+    (Sfx::Sob, "cry", "Khóc", Key::Cry0),
     (Sfx::Startle, "startle", "Giật mình", Key::Alert),
     (Sfx::Hiss, "angry", "Tức giận", Key::Angry),
     (Sfx::Growl, "growl", "Gầm gừ", Key::Shake1),
+    (Sfx::Rant, "quarrel", "Cãi nhau, chửi", Key::Angry),
     (Sfx::Yowl, "fight", "Đánh nhau", Key::Crouch),
     (Sfx::Munch, "eat", "Ăn", Key::Eat0),
     (Sfx::Yawn, "yawn", "Ngáp", Key::Yawn),
@@ -39,6 +43,24 @@ pub const ACTIONS: [(Sfx, &str, &str, Key); 19] = [
     (Sfx::Step, "step", "Bước chân", Key::Walk0),
     (Sfx::Drop, "drop", "Rơi, đặt đồ", Key::Air),
     (Sfx::Coin, "coin", "Nhận xu", Key::ArmsUp),
+    (Sfx::Dig, "dig", "Đào bới", Key::Eat1),
+    (Sfx::Scratch, "scratch", "Cào màn hình", Key::Paw),
+    (Sfx::Shutter, "selfie", "Chụp ảnh", Key::Selfie),
+    (Sfx::Kiss, "kiss", "Hôn, nũng nịu", Key::Shy),
+    (Sfx::Fart, "fart", "Xì hơi", Key::Alert),
+    (Sfx::Burp, "burp", "Ợ no", Key::Happy),
+    (Sfx::Drink, "drink", "Uống nước", Key::Spoon),
+    (Sfx::Clap, "clap", "Vỗ tay, thắng", Key::ArmsUp),
+    (Sfx::Ouch, "ouch", "Kêu đau khi ngã", Key::Shake0),
+    (Sfx::Pant, "pant", "Thở dốc khi tập", Key::Tired),
+    (Sfx::Swish, "rope", "Nhảy dây", Key::Air),
+    (Sfx::Boing, "bounce", "Nhảy cẫng", Key::ArmsUp),
+    (Sfx::Type, "type", "Gõ phím", Key::Type0),
+    (Sfx::Shower, "shower", "Tắm vòi sen", Key::Scrub1),
+    (Sfx::Zip, "dress", "Thay đồ", Key::Pose),
+    (Sfx::Squeak, "squeak", "Chuột đồ chơi", Key::Paw),
+    (Sfx::Dizzy, "dizzy", "Chóng mặt khi bị lắc", Key::Tilt),
+    (Sfx::Vomit, "vomit", "Nôn khi lắc quá lâu", Key::Tired),
 ];
 
 pub fn dir() -> PathBuf {
@@ -222,7 +244,7 @@ impl Recorder {
     }
 }
 
-const COLS: i32 = 4;
+const COLS: i32 = 7;
 const W: i32 = 8 * 2 + COLS * 116 + (COLS - 1) * 6;
 const CARD: (i32, i32) = (116, 66);
 const GRID: (i32, i32) = (8, 62);
