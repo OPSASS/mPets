@@ -54,6 +54,22 @@ pub const ITEMS: &[Item] = &[
     Item { id: "head3", name: "Vương miện", price: 40, slot: Slot::Head, value: 3, icon: &["Y.Y.Y.Y", "YYYYYYY", "YRYYYRY", "YYYYYYY"] },
     Item { id: "head4", name: "Mũ len", price: 20, slot: Slot::Head, value: 4, icon: &["...H...", ".UUUUU.", "UUUUUUU", "HHHHHHH"] },
     Item { id: "face1", name: "Kính râm", price: 18, slot: Slot::Face, value: 1, icon: &["KKKKKKKKK", "KSSKKKSSK", ".KK...KK."] },
+    Item { id: "outfit9", name: "Đồ ngủ", price: 20, slot: Slot::Outfit, value: 9, icon: &[".KpppK.", "KpBppBK", "KppBppK", ".KpppK.", ".KpBpK.", ".KpKpK."] },
+    Item { id: "outfit10", name: "Sơ mi caro", price: 25, slot: Slot::Outfit, value: 10, icon: &[".KRrRK.", "KRrRrRK", "KrRrRrK", "KRrRrRK", ".KSSSK.", ".KSKSK."] },
+    Item { id: "outfit11", name: "Áo phao", price: 35, slot: Slot::Outfit, value: 11, icon: &[".KOOOK.", "KOOOOOK", "KoooooK", "KOOOOOK", "KoooooK", ".KSKSK."] },
+    Item { id: "outfit12", name: "Váy công chúa", price: 50, slot: Slot::Outfit, value: 12, icon: &["..KuK..", ".KuHuK.", "..KuK..", ".KuuuK.", "KuuHuuK", "KuuuuuK", "KKKKKKK"] },
+    Item { id: "hat8", name: "Mũ phù thủy", price: 30, slot: Slot::Hat, value: 8, icon: &[".....Kv", "....KvK", "...KvK.", "..KvvK.", ".KYYYK.", "KvvvvvK"] },
+    Item { id: "hat9", name: "Tai mèo", price: 20, slot: Slot::Hat, value: 9, icon: &["K.....K", "KK...KK", "KPK.KPK", "KKKKKKK"] },
+    Item { id: "hat10", name: "Mũ cao bồi", price: 30, slot: Slot::Hat, value: 10, icon: &["..KbbbK..", "..KbbbK..", "..KhhhK..", "KbbbbbbbK"] },
+    Item { id: "acc6", name: "Ba lô", price: 25, slot: Slot::Acc, value: 6, icon: &[".KbbbK.", "KbKKKbK", "KbbbbbK", "KbhhhbK", "KbbbbbK", ".KKKKK."] },
+    Item { id: "acc7", name: "Đồng hồ", price: 35, slot: Slot::Acc, value: 7, icon: &["..KKK..", ".KYYYK.", "KYHHHYK", "KYHKHYK", "KYHHHYK", ".KYYYK.", "..KKK.."] },
+    Item { id: "head5", name: "Mũ phù thủy", price: 30, slot: Slot::Head, value: 5, icon: &[".....Kv", "....KvK", "...KvK.", "..KvvK.", ".KYYYK.", "KvvvvvK"] },
+    Item { id: "head6", name: "Vòng hoa", price: 25, slot: Slot::Head, value: 6, icon: &[".P...Y.", "PYP.YMY", ".P...Y.", "LLLLLLL"] },
+    Item { id: "head7", name: "Mũ cao bồi", price: 30, slot: Slot::Head, value: 7, icon: &["..KbbbK..", "..KbbbK..", "..KhhhK..", "KbbbbbbbK"] },
+    Item { id: "face2", name: "Kính tròn", price: 15, slot: Slot::Face, value: 2, icon: &[".KKK.KKK.", "K...K...K", "K...K...K", ".KKK.KKK."] },
+    Item { id: "face3", name: "Kính tim", price: 20, slot: Slot::Face, value: 3, icon: &["RR.RR.RR.RR", "RRRRRKRRRRR", ".RRR...RRR.", "..R.....R.."] },
+    Item { id: "neck4", name: "Khăn len", price: 20, slot: Slot::Neck, value: 4, icon: &["RHRHRHRHR", "HRHRHRHRH", "......RH.", "......HR.", "......RH.", "......K.K"] },
+    Item { id: "neck5", name: "Vòng ngọc trai", price: 35, slot: Slot::Neck, value: 5, icon: &["k.......k", "Kk.....kK", ".kK...Kk.", "..kKkKk..", "....P....", "...PPP...", "....P...."] },
 ];
 
 /// The shop item that unlocks option `value` of `slot`, if that option is not free.
@@ -77,6 +93,8 @@ pub struct State {
     pub human: bool,
     pub species: Species,
     pub three_d: bool,
+    /// Photo character: wears the animal accessories (hat, glasses, neckwear) drawn on its photo.
+    pub photo: Option<image::RgbaImage>,
 }
 
 impl State {
@@ -124,7 +142,8 @@ impl State {
     }
 
     fn items(&self) -> Vec<&'static Item> {
-        ITEMS.iter().filter(|i| i.slot.for_people() == self.human).collect()
+        let people = self.human && self.photo.is_none();
+        ITEMS.iter().filter(|i| i.slot.for_people() == people).collect()
     }
 }
 
@@ -179,6 +198,9 @@ fn hit(n: usize, x: i32, y: i32) -> Option<Hit> {
 /// Picture of the pet as it looks with the current clothes.
 fn preview(st: &State, box_w: usize, box_h: usize) -> (usize, usize, Vec<u32>) {
     let keys = [Key::Stand];
+    if let Some(img) = &st.photo {
+        return crate::character::photo_picture(img, st.wear, box_w, box_h);
+    }
     let mut v = if st.human {
         if st.three_d {
             Character::preview_3d(Some(&st.look), Species::Cat, Wear::default(), &keys, box_w, box_h)
@@ -436,7 +458,7 @@ mod tests {
     use super::*;
 
     fn state(human: bool, coins: u32) -> State {
-        State { coins, owned: Vec::new(), look: Look::for_gender(false), wear: Wear::default(), human, species: Species::Cat, three_d: false }
+        State { coins, owned: Vec::new(), look: Look::for_gender(false), wear: Wear::default(), human, species: Species::Cat, three_d: false, photo: None }
     }
 
     #[test]
@@ -492,8 +514,12 @@ mod live {
                 windows_sys::Win32::UI::HiDpi::DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
             );
         }
-        for (name, human) in [("shop_person", true), ("shop_pet", false)] {
-            let mut st = State { coins: 37, owned: vec!["hat6".into(), "neck1".into()], look: Look::for_gender(true), wear: Wear { neck: 1, head: 0, face: 0, coat: 0 }, human, species: Species::Dog, three_d: true };
+        let photo = std::env::var("MPETS_PHOTO").ok().and_then(|p| image::open(p).ok()).map(|i| i.to_rgba8());
+        for (name, human, photo) in [("shop_person", true, None), ("shop_pet", false, None), ("shop_photo", false, photo)] {
+            if name == "shop_photo" && photo.is_none() {
+                continue;
+            }
+            let mut st = State { coins: 37, owned: vec!["hat6".into(), "neck1".into(), "head7".into()], look: Look::for_gender(true), wear: Wear { neck: 1, head: 7, face: 0, coat: 0 }, human, species: Species::Dog, three_d: true, photo };
             st.look.hat = 6;
             let n = st.items().len();
             let h = height(n);

@@ -1,7 +1,11 @@
+mod dress;
+
 use image::RgbaImage;
 
 use crate::look::{Look, Wear};
 use crate::voxel;
+
+pub use dress::{dress_photo, photo_picture};
 
 /// Premultiplied ARGB pixel (the format UpdateLayeredWindow expects). 0 = transparent.
 #[derive(Clone)]
@@ -2510,6 +2514,47 @@ mod preview {
     }
 
     /// Every fur colour of every animal, 2D and 3D: `MPETS_PREVIEW=dir cargo test coats_sheet -- --ignored`
+    /// New clothes and accessories on the flat and 3D person and on 3D animals.
+    #[test]
+    #[ignore]
+    fn wardrobe_sheet() {
+        let dir = std::env::var("MPETS_PREVIEW").expect("MPETS_PREVIEW");
+        let (cw, chh) = (110usize, 150usize);
+        let looks: Vec<Look> = [(9, 0, 0), (10, 8, 6), (11, 10, 7), (12, 9, 0), (0, 8, 7), (3, 10, 6)]
+            .iter()
+            .map(|&(outfit, hat, accessory)| Look { female: outfit == 12, hair: 1, hair_color: 0, outfit, hat, glasses: false, accessory })
+            .collect();
+        let wears = [(4, 5, 2), (5, 6, 3), (4, 7, 2), (0, 5, 3)];
+        let mut cells: Vec<(usize, usize, Vec<u32>)> = Vec::new();
+        for l in &looks {
+            cells.extend(Character::person(1, l).pictures(&[Key::Stand], cw - 6, chh - 6));
+        }
+        for l in &looks {
+            cells.extend(Character::preview_3d(Some(l), voxel::Species::Cat, Wear::default(), &[Key::Stand], cw - 6, chh - 6));
+        }
+        for sp in [voxel::Species::Cat, voxel::Species::Dog, voxel::Species::Rabbit] {
+            for &(neck, head, face) in &wears {
+                cells.extend(Character::preview_3d(None, sp, Wear { neck, head, face, coat: 0 }, &[Key::Stand], cw - 6, chh - 6));
+            }
+        }
+        let cols = 6;
+        let rows = cells.len().div_ceil(cols);
+        let mut sheet = RgbaImage::from_pixel((cw * cols) as u32, (chh * rows) as u32, image::Rgba([225, 228, 235, 255]));
+        for (i, (w, h, px)) in cells.iter().enumerate() {
+            let (ox, oy) = ((i % cols) * cw + (cw - w) / 2, (i / cols) * chh + (chh - h) / 2);
+            for y in 0..*h {
+                for x in 0..*w {
+                    let c = px[y * w + x];
+                    let a = (c >> 24) as f32 / 255.0;
+                    let bg = sheet.get_pixel((ox + x) as u32, (oy + y) as u32).0;
+                    let mix = |s: u32, b: u8| (((c >> s) & 0xFF) as f32 + b as f32 * (1.0 - a)) as u8;
+                    sheet.put_pixel((ox + x) as u32, (oy + y) as u32, image::Rgba([mix(16, bg[0]), mix(8, bg[1]), mix(0, bg[2]), 255]));
+                }
+            }
+        }
+        sheet.save(format!("{dir}/wardrobe.png")).unwrap();
+    }
+
     #[test]
     #[ignore]
     fn coats_sheet() {

@@ -127,6 +127,9 @@ Bật **Nghịch con trỏ chuột** để pet điều khiển luôn con trỏ t
 ## Cửa hàng và giọng nói
 
 - **Cửa hàng trang phục, phụ kiện**: mua mũ, kính, nơ, quần áo cho pet bằng xu kiếm được khi pet làm việc, chơi game hoặc nhận quà mỗi ngày.
+  - Người: thêm đồ ngủ, sơ mi caro, áo phao, váy công chúa, mũ phù thủy, tai mèo, mũ cao bồi, ba lô, đồng hồ.
+  - Thú cưng: thêm mũ phù thủy, vòng hoa, mũ cao bồi, kính tròn, kính tim, khăn len, vòng ngọc trai.
+  - **Nhân vật tạo từ ảnh** cũng mặc được phụ kiện: mũ, kính, đồ đeo cổ được vẽ thẳng lên ảnh. App tự tìm đỉnh đầu (với thú thì đặt mũ giữa hai tai), mắt và cổ. Ảnh xoay nhiều hướng thì mũ và đồ đeo cổ có ở mọi hướng, kính chỉ hiện ở hướng thấy mặt.
 - **Giọng của pet**: ghi âm giọng của bạn hoặc tải file âm thanh cho từng hành động (vui, buồn, ăn, ngủ, chào...). Có hình minh hoạ cho mỗi hành động.
 - **Âm thanh** (tắt sẵn): bật ở Cài đặt → Âm thanh. Tiếng kêu là âm thanh thật, liền mạch khi vuốt ve hay lúc ngủ. Có cả tiếng đào bới, cào màn hình, quét chổi, gõ phím khi làm việc, chụp ảnh selfie, dây nhảy vút qua, chuột đồ chơi kêu chít chít, tiếng nảy khi pet nhảy cẫng lên và thỉnh thoảng... xì hơi.
 - **Giọng người đa cảm xúc**, riêng cho nam và nữ: cười khúc khích, ngân nga, hát, nói bâng quơ, thở dài, khóc nức nở, cãi nhau, ợ sau khi ăn, uống nước, vỗ tay khi thắng, thở dốc khi tập, kêu đau khi ngã, tiếng nước khi tắm. Mọi tiếng đều chỉnh được trong cửa sổ giọng nói tùy chỉnh.

@@ -476,19 +476,31 @@ fn friend_character(cfg: &Config, female: bool, photo: Option<&PathBuf>, three_d
     if cfg.three_d { Character::person_3d(cfg.size, &look) } else { Character::person(cfg.size, &look) }
 }
 
+/// The photo a photo character is shown with in the shop: its front view or its only picture.
+fn photo_source(cfg: &Config, p: &PathBuf) -> Option<image::RgbaImage> {
+    let path = if cfg.photo_3d { builder::sheet_views(p).into_iter().next().unwrap_or_else(|| p.clone()) } else { p.clone() };
+    image::open(path).ok().map(|i| i.to_rgba8())
+}
+
 fn load_character(cfg: &Config) -> Character {
     if is_builtin_person(cfg) {
         return if cfg.three_d { Character::person_3d(cfg.size, &cfg.look) } else { Character::person(cfg.size, &cfg.look) };
     }
     if let Some(p) = &cfg.character {
+        // Accessories bought in the shop are drawn onto the photos (glasses only where a face shows).
         if cfg.photo_3d {
-            let views: Vec<image::RgbaImage> = builder::sheet_views(p).iter().filter_map(|v| image::open(v).ok()).map(|i| i.to_rgba8()).collect();
+            let views: Vec<image::RgbaImage> = builder::sheet_views(p)
+                .iter()
+                .filter_map(|v| image::open(v).ok())
+                .enumerate()
+                .map(|(i, img)| character::dress_photo(&img.to_rgba8(), cfg.wear, i == 0))
+                .collect();
             if views.len() == 4 || views.len() == 8 {
                 return Character::from_views(&views, cfg.style, cfg.size);
             }
         }
         if let Ok(img) = image::open(p) {
-            return Character::from_cutout(&img.to_rgba8(), cfg.style, cfg.size);
+            return Character::from_cutout(&character::dress_photo(&img.to_rgba8(), cfg.wear, true), cfg.style, cfg.size);
         }
     }
     if cfg.three_d { Character::animal_3d(cfg.species, cfg.size, cfg.wear) } else { Character::animal_2d(cfg.species, cfg.size, cfg.wear) }
@@ -886,8 +898,10 @@ impl App {
     /// The clothes shop. Photo characters keep their own clothes.
     fn open_shop(&mut self) {
         let person = is_builtin_person(&self.cfg);
-        if !person && self.cfg.character.is_some() {
-            win::message(self.win.hwnd, "Nhân vật tạo từ ảnh giữ nguyên trang phục của ảnh, nên chưa thay đồ được.");
+        // Photo characters try on accessories drawn over their (front) photo.
+        let photo = if person { None } else { self.cfg.character.as_ref().and_then(|p| photo_source(&self.cfg, p)) };
+        if !person && self.cfg.character.is_some() && photo.is_none() {
+            win::message(self.win.hwnd, "Không mở được ảnh của nhân vật.");
             return;
         }
         let start = shop::State {
@@ -898,6 +912,7 @@ impl App {
             human: person,
             species: self.cfg.species,
             three_d: self.cfg.three_d,
+            photo,
         };
         let end = shop::run(start.clone());
         let changed = end.look != start.look || end.wear != start.wear;

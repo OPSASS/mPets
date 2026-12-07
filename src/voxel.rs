@@ -840,20 +840,21 @@ fn dress(b: &mut Builder, w: Wear) {
     let (body, head) = (0, C_HEAD);
     let (blo, bhi) = bounds(b, body, &|_| true);
     if w.neck > 0 {
-        let x0 = bhi[0] - 1;
-        let color = match w.neck {
-            1 => b'R',
-            2 => b'M',
-            _ => b'B',
-        };
+        let x0 = if w.neck == 4 { bhi[0] - 2 } else { bhi[0] - 1 };
         if w.neck != 2 {
-            // A ring around the front of the body.
+            // A ring around the front of the body: plain, striped (scarf) or beaded (pearls).
             for x in x0..=bhi[0] {
                 for y in blo[1] - 1..=bhi[1] + 1 {
                     for z in blo[2] - 1..=bhi[2] + 1 {
                         let edge = y == blo[1] - 1 || y == bhi[1] + 1 || z == blo[2] - 1 || z == bhi[2] + 1;
-                        if edge {
-                            b.set(body, x, y, z, color);
+                        let color = match w.neck {
+                            1 => Some(b'R'),
+                            4 => Some(if (y + z + x).rem_euclid(2) == 0 { b'R' } else { b'H' }),
+                            5 => ((y + z).rem_euclid(2) == 0 && x == bhi[0]).then_some(b'H'),
+                            _ => Some(b'B'),
+                        };
+                        if let (true, Some(c)) = (edge, color) {
+                            b.set(body, x, y, z, c);
                         }
                     }
                 }
@@ -863,6 +864,15 @@ fn dress(b: &mut Builder, w: Wear) {
         let y = (blo[1] + bhi[1]) / 2;
         match w.neck {
             1 => b.set(body, front, blo[1], 0, b'Y'),
+            4 => {
+                // The scarf end hangs down the chest.
+                b.fill(body, (front, front), (blo[1] - 2, y), (1, 2), b'R');
+                b.paint(body, (front, front), (blo[1] - 1, blo[1] - 1), (1, 2), b'H');
+            }
+            5 => {
+                b.set(body, front, blo[1] - 1, 0, b'H');
+                b.set(body, front + 1, blo[1] - 1, 0, b'P');
+            }
             2 => {
                 for z in -2..=2 {
                     b.set(body, front, y, z, if z == 0 { b'm' } else { b'M' });
@@ -918,7 +928,64 @@ fn dress(b: &mut Builder, w: Wear) {
             b.fill(head, (cx - r + 1, cx + r - 1), (top + 2, top + 2), (-r + 1, r - 1), b'U');
             b.set(head, cx, top + 3, 0, b'H');
         }
+        5 => {
+            // Witch hat: brim, then a cone that bends back.
+            let r = half.min(3);
+            b.fill(head, (cx - r - 1, cx + r + 1), (top + 1, top + 1), (-r - 1, r + 1), b'v');
+            for (y, rr, back) in [(2, 2, 0), (3, 1, 0), (4, 1, 1), (5, 0, 2)] {
+                let rr = rr.min(r);
+                b.fill(head, (cx - rr - back, cx + rr - back), (top + y, top + y), (-rr, rr), if y == 2 { b'Y' } else { b'v' });
+            }
+        }
+        6 => {
+            // Flower crown: blossoms all round the top of the head.
+            let r = half.min(2) + 1;
+            let colors = [b'P', b'Y', b'M', b'H'];
+            let mut i = 0;
+            for x in cx - r..=cx + r {
+                for z in -r..=r {
+                    if x == cx - r || x == cx + r || z == -r || z == r {
+                        let c = if (x + z).rem_euclid(2) == 0 { colors[i % 4] } else { b'L' };
+                        i += 1;
+                        b.set(head, x, top + 1, z, c);
+                    }
+                }
+            }
+        }
+        7 => {
+            // Cowboy hat: wide brim, crown with a dark band.
+            let r = half.min(3);
+            b.fill(head, (cx - r - 2, cx + r + 2), (top + 1, top + 1), (-r - 2, r + 2), b'b');
+            b.fill(head, (cx - r + 1, cx + r - 1), (top + 2, top + 3), (-r + 1, r - 1), b'b');
+            b.paint(head, (cx - r + 1, cx + r - 1), (top + 2, top + 2), (-r + 1, r - 1), b'h');
+        }
         _ => {}
+    }
+    if w.face == 2 || w.face == 3 {
+        // Round glasses (thin dark rims) or heart glasses (pink lenses), over the eyes.
+        let eyes: Vec<[i32; 3]> = b.parts[head].0.iter().filter(|(_, c)| **c == EYE_TOP || **c == EYE_LOW).map(|(k, _)| *k).collect();
+        if let Some(front) = eyes.iter().map(|e| e[0]).max() {
+            let y = eyes.iter().map(|e| e[1]).max().unwrap_or(0);
+            let mut zs: Vec<i32> = eyes.iter().map(|e| e[2]).collect();
+            zs.sort();
+            zs.dedup();
+            for &z in &zs {
+                let s = z.signum();
+                if w.face == 3 {
+                    for (dy, dz) in [(0, 0), (-1, 0), (0, s), (1, s), (1, 0)] {
+                        b.set(head, front + 1, y + dy, z + dz, b'R');
+                    }
+                    b.set(head, front + 1, y + 1, z, b'M');
+                } else {
+                    for (dy, dz) in [(1, 0), (-2, 0), (0, s), (-1, s)] {
+                        b.set(head, front, y + dy, z + dz, b'K');
+                    }
+                }
+            }
+            if zs.len() > 1 {
+                b.set(head, front + (w.face == 3) as i32, y, 0, b'K');
+            }
+        }
     }
     if w.face == 1 {
         let eyes: Vec<[i32; 3]> = b.parts[head].0.iter().filter(|(_, c)| **c == EYE_TOP || **c == EYE_LOW).map(|(k, _)| *k).collect();
@@ -1158,23 +1225,13 @@ const H_THIGH: [usize; 2] = [6, 8];
 const H_SHIN: [usize; 2] = [7, 9];
 
 pub fn person_model(look: &Look) -> Model {
-    let (top, bottom) = match look.outfit {
-        1 => (b'L', b'L'),
-        2 => (b'G', b'S'),
-        3 => (b'H', b'S'),
-        4 => (b'M', b'M'),
-        5 => (b'v', b'v'),
-        6 => (b'y', b'b'),
-        7 => (b'u', b'H'),
-        8 => (b't', b'S'),
-        _ => (b'R', b'U'),
-    };
+    let (top, bottom) = crate::look::outfit_colors(look.outfit);
     let shoe = match look.outfit {
         1 => b'H',
         4 => b'R',
         _ => b'K',
     };
-    let dress = matches!(look.outfit, 4 | 5);
+    let dress = matches!(look.outfit, 4 | 5 | 12);
     let hc = HAIR_COLORS[look.hair_color as usize % HAIR_COLORS.len()].1;
     let mut b = Builder::new();
     let torso = b.part(None, [0.0, 9.0, 0.0]);
@@ -1201,15 +1258,42 @@ pub fn person_model(look: &Look) -> Model {
             b.paint(torso, (-2, 2), (2, 2), (-3, 3), b'w');
             b.paint(torso, (-2, 2), (5, 5), (-3, 3), b'w');
         }
+        9 => {
+            for (y, z) in [(1, -2), (3, 1), (5, -1), (6, 2), (2, 2)] {
+                b.set(torso, 2, y, z, b'B');
+            }
+        }
+        10 => {
+            for y in [1, 4, 7] {
+                b.paint(torso, (-2, 2), (y, y), (-3, 3), b'R');
+            }
+            for z in [-3, 0, 3] {
+                b.paint(torso, (-2, 2), (-1, 7), (z, z), b'R');
+            }
+        }
+        11 => {
+            b.fill(torso, (-3, 3), (1, 7), (-4, 4), top);
+            for y in [2, 5] {
+                b.paint(torso, (-3, 3), (y, y), (-4, 4), b'o');
+            }
+            b.fill(torso, (-2, 2), (8, 8), (-2, 2), top);
+        }
+        12 => {
+            b.paint(torso, (2, 2), (6, 7), (-1, 1), b'H');
+        }
         _ => {}
     }
     if dress {
-        let low = if look.outfit == 4 { -3 } else { -6 };
+        let low = match look.outfit {
+            4 => -3,
+            12 => -8,
+            _ => -6,
+        };
         for y in low..=0 {
             let flare = if y <= low + 1 { 1 } else { 0 };
             b.fill(torso, (-2 - flare, 2 + flare), (y, y), (-3 - flare, 3 + flare), top);
         }
-        let dot = if look.outfit == 4 { b'H' } else { b'M' };
+        let dot = if matches!(look.outfit, 4 | 12) { b'H' } else { b'M' };
         for z in [-2, 2] {
             b.set(torso, 3, low + 1, z, dot);
         }
@@ -1289,6 +1373,28 @@ pub fn person_model(look: &Look) -> Model {
             }
             b.set(head, -1, 14, 0, b'H');
         }
+        8 => {
+            // Witch hat: wide brim, a cone bending back, gold band.
+            b.fill(head, (-7, 6), (10, 10), (-6, 6), b'v');
+            for (y, r, back) in [(11, 3, 0), (12, 2, 0), (13, 2, 1), (14, 1, 2), (15, 0, 3)] {
+                b.fill(head, (-r - 1 - back, r - 1 - back), (y, y), (-r, r), if y == 11 { b'Y' } else { b'v' });
+            }
+        }
+        9 => {
+            // Cat ears headband.
+            for s in [-1, 1] {
+                b.fill(head, (-1, 0), (10, 11), (3 * s, 4 * s).min_max(), b'K');
+                b.set(head, 0, 12, 3 * s, b'K');
+                b.set(head, 1, 10, 3 * s, b'P');
+            }
+        }
+        10 => {
+            // Cowboy hat.
+            b.fill(head, (-7, 6), (10, 10), (-7, 7), b'b');
+            b.fill(head, (-4, 3), (11, 13), (-4, 4), b'b');
+            b.paint(head, (-4, 3), (11, 11), (-4, 4), b'h');
+            b.remove(head, 3, 13, 0);
+        }
         7 => {
             // Flower crown around the hair.
             let colors = [b'P', b'L', b'Y', b'M'];
@@ -1338,6 +1444,14 @@ pub fn person_model(look: &Look) -> Model {
             b.fill(torso, (3, 3), (4, 7), (1, 2), b'B');
             b.paint(torso, (3, 3), (5, 5), (1, 2), b'U');
         }
+        6 => {
+            // Backpack on the back, straps in front.
+            b.fill(torso, (-5, -3), (1, 6), (-2, 2), b'b');
+            b.paint(torso, (-5, -5), (2, 4), (-1, 1), b'h');
+            for z in [-2, 2] {
+                b.paint(torso, (2, 2), (2, 7), (z, z), b'b');
+            }
+        }
         _ => {}
     }
     let sleeve = |b: &mut Builder, p: usize, z: (i32, i32)| {
@@ -1351,6 +1465,10 @@ pub fn person_model(look: &Look) -> Model {
         let fore = b.part(Some(arm), [0.0, -4.0, 0.0]);
         b.fill(fore, (-1, 0), (-3, 0), z, top);
         b.paint(fore, (-1, 0), (-3, -2), z, b'F');
+        if look.accessory == 7 && i == 0 {
+            // Wristwatch on the left arm.
+            b.paint(fore, (-1, 0), (-1, -1), z, b'Y');
+        }
         if look.outfit == 1 {
             b.paint(fore, (-1, 0), (-1, 0), z, b'F');
         }
