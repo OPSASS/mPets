@@ -159,6 +159,10 @@ impl GrabView {
 const SLOT_GEAR: u32 = 32;
 /// Slot of the lead between a person and the animal they walk.
 const SLOT_LEAD: u32 = 33;
+/// Slot of the affection hearts above the pet.
+const SLOT_HEARTS: u32 = 34;
+/// Screen px per dot of the affection hearts.
+const HEARTS_PS: f32 = 2.0;
 /// Longest the pet may carry the real mouse pointer in one go (seconds).
 const CURSOR_GRAB: f32 = pet::CARRY_TIME;
 
@@ -338,6 +342,11 @@ struct App {
     last_sys_idle: f32,
     /// Seconds since the pet last spoke on its own (keeps it from chattering).
     said_t: f32,
+    /// Affection last shown, and until when the hearts stay up after it changed.
+    hearts_seen: f32,
+    hearts_until: f64,
+    /// The hearts are up (the speech bubble sits above them).
+    hearts_up: bool,
 }
 
 /// Bedside hours: inside [sleep, wake) wrapping around midnight.
@@ -588,6 +597,9 @@ impl App {
             intro: first,
             last_sys_idle: 0.0,
             said_t: 0.0,
+            hearts_seen: -100.0,
+            hearts_until: 0.0,
+            hearts_up: false,
         };
         app.tray.set_tip(&format!("MPets - {}", app.cfg.name));
         app.apply_character();
@@ -1937,6 +1949,21 @@ impl App {
         if let Some(v) = self.pet.gear(s) {
             views.push((SLOT_GEAR, v));
         }
+        // Affection hearts above the head: while the pointer is on the pet, and for a few
+        // seconds after affection changes.
+        let aff = self.pet.brain.affection;
+        let now = self.now();
+        if (aff - self.hearts_seen).abs() >= 1.0 {
+            if self.hearts_seen >= 0.0 {
+                self.hearts_until = now + 3.0;
+            }
+            self.hearts_seen = aff;
+        }
+        self.hearts_up = now < self.hearts_until || (self.win.under_cursor() && self.grab_real.is_none());
+        if self.hearts_up {
+            let top = self.pet.y + self.pet.sink_px(s) - self.pet.body_h() - 3.0;
+            views.push((SLOT_HEARTS, scene::hearts_view(aff, self.pet.x, top, HEARTS_PS)));
+        }
         if let Some(f) = &self.friend {
             views.extend(f.props.views().into_iter().filter(|(slot, _)| *slot < POOP_SLOT).map(|(slot, v)| (FRIEND_SLOT + slot, v)));
             if let Some(v) = f.pet.gear(s) {
@@ -2124,7 +2151,8 @@ impl App {
 
         if self.speech.active() {
             let s = self.props.s;
-            let head = (self.pet.x, self.pet.y + self.pet.sink_px(s) - self.pet.body_h() - 4.0);
+            let lift = if self.hearts_up { 8.0 * HEARTS_PS + 3.0 } else { 0.0 };
+            let head = (self.pet.x, self.pet.y + self.pet.sink_px(s) - self.pet.body_h() - 4.0 - lift);
             let area = self
                 .world
                 .monitor_at(self.pet.x as i32, self.pet.y as i32 - 1)

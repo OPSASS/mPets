@@ -906,3 +906,30 @@ fn shaken_hard_it_gets_dizzy_and_shaken_long_it_is_sick() {
         assert_eq!(s.pet.needs.hunger > hunger + 20.0, sick, "{swings} swings: stomach emptied");
     }
 }
+
+#[test]
+fn a_loved_pet_cheers_up_by_the_cursor_and_a_disliked_one_keeps_away() {
+    for (affection, loved) in [(95.0, true), (5.0, false)] {
+        let mut s = Sim::new(false);
+        s.pet.brain.affection = affection;
+        s.pet.needs.mood = 50.0;
+        let (mut hearts, mut away, mut near_t) = (0, 0.0f32, 0.0f32);
+        s.run(120.0, |pet, _, inp, _| {
+            // The pointer keeps hovering just beside the pet.
+            inp.cursor = (pet.x + 30.0, pet.y - 30.0);
+            hearts += pet.particles.iter().filter(|p| p.glyph == Glyph::Heart).count();
+            if pet.mode == Mode::Walk {
+                away += 1.0;
+            }
+            near_t += 0.05;
+        });
+        let _ = near_t;
+        if loved {
+            assert!(hearts > 0, "a loved pet shows hearts by the cursor");
+            assert!(s.pet.needs.mood > 50.0, "and cheers up: {}", s.pet.needs.mood);
+        } else {
+            assert!(s.pet.needs.mood < 50.0, "a disliked pet gets gloomy: {}", s.pet.needs.mood);
+            assert!(away > 0.0, "and walks away from the cursor");
+        }
+    }
+}

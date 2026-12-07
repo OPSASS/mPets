@@ -583,6 +583,38 @@ art!(gamepad, || {
     c.done()
 });
 
+const HEART: [&str; 8] = [".KKK.KKK.", "KxxxKxxxK", "KxxxxxxxK", "KxxxxxxxK", ".KxxxxxK.", "..KxxxK..", "...KxK...", "....K...."];
+
+// Affection bar: five hearts, `i` half hearts filled (0..=10).
+arts!(heart_bar, 11, |i| {
+    let mut c = Canvas::new(5 * 10 - 1, 8);
+    for k in 0..5 {
+        for (y, row) in HEART.iter().enumerate() {
+            for (x, ch) in row.bytes().enumerate() {
+                let filled = k * 2 + if x <= 4 { 1 } else { 2 } <= i;
+                let ink = match ch {
+                    b'K' => b'K',
+                    b'x' if filled && (x, y) == (2, 2) => b'H',
+                    b'x' if filled => b'R',
+                    b'x' => b'G',
+                    _ => continue,
+                };
+                c.put((k * 10 + x) as i32, y as i32, ink);
+            }
+        }
+    }
+    c.done()
+});
+
+/// The affection bar (0..100) as a view whose bottom center sits at (x, y), `ps` screen px per dot.
+pub fn hearts_view(affection: f32, x: f32, y: f32, ps: f32) -> View {
+    let half = ((affection / 10.0).round() as usize).min(10);
+    let mut v = View::single(heart_bar(half), 7_000 + half as u32, x, y);
+    v.layer = Layer::Front;
+    v.ps = ps;
+    v
+}
+
 /// Left part of the dream bubble kept empty for a picture of the dreamer: center x, bottom y,
 /// box size, in dots.
 pub const DREAM_SELF: (i32, i32, i32) = (9, 13, 11);
@@ -1125,5 +1157,16 @@ mod preview {
             let _ = name;
         }
         sheet.save(format!("{dir}/scenes.png")).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod hearts {
+    #[test]
+    fn the_bar_fills_by_half_hearts() {
+        let filled = |i: usize| super::heart_bar(i).iter().map(|r| r.bytes().filter(|&c| c == b'R' || c == b'H').count()).sum::<usize>();
+        assert_eq!(filled(0), 0);
+        assert!((1..=10).all(|i| filled(i) > filled(i - 1)));
+        assert_eq!(filled(10), filled(2) * 5);
     }
 }

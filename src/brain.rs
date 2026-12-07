@@ -79,9 +79,11 @@ pub enum Behavior {
     Beauty,
     /// Lets one rip, then looks around as if nothing happened.
     Fart,
+    /// Keeps its distance from a user it does not like.
+    Avoid,
 }
 
-const COUNT: usize = Behavior::Fart as usize + 1;
+const COUNT: usize = Behavior::Avoid as usize + 1;
 
 impl Behavior {
     fn active(self) -> bool {
@@ -355,9 +357,19 @@ impl Brain {
     }
 
     /// Chance (0..1) that the pet reacts to the user right now; aloof pets sometimes ignore them.
+    /// How fond of the user the pet is: about 0.3 (cold) to 2 (devoted), 1 at medium affection.
+    pub fn fondness(&self) -> f32 {
+        0.3 + self.affection / 60.0
+    }
+
+    /// Changes affection by `d`, kept within 0..100.
+    pub fn like(&mut self, d: f32) {
+        self.affection = (self.affection + d).clamp(0.0, 100.0);
+    }
+
     pub fn responsive(&self) -> f32 {
         let base = if self.personality == Personality::Aloof { 0.55 } else { 0.95 };
-        base * (1.0 - self.emo.anger * 0.5)
+        base * (1.0 - self.emo.anger * 0.5) * (0.5 + self.affection / 100.0).min(1.0)
     }
 
     /// Extra fright from startling events (shy pets jump more).

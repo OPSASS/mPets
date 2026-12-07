@@ -44,6 +44,10 @@ pub enum Topic {
     BathTime,
     /// Dizzy after being shaken.
     Dizzy,
+    /// Keeping away from a user it does not like.
+    Cold,
+    /// Very fond of the user.
+    Fond,
     /// Sick after being shaken too long.
     Sick,
     Lonely,
@@ -534,6 +538,8 @@ fn lines(t: Topic) -> &'static [&'static str] {
         Waiting => &["{U} ơi...", "{Me} ngồi đây chờ {u} nha."],
         Bored => &["Chán quá đi...", "Hôm nay {u} bận lắm à?", "Haiz..."],
         BathTime => &["Người {me} có mùi rồi, {me} đi tắm đây!", "Đi tắm thôi, bẩn quá rồi!", "{Me} đi tắm chút nha {u}!"],
+        Cold => &["Đừng lại gần {me}...", "{Me} không muốn chơi với {u} đâu.", "Hừm... {u} chỉ toàn làm {me} buồn.", "Để {me} yên một lát đi..."],
+        Fond => &["{Me} thương {u} nhất trên đời!", "Có {u} ở đây {me} vui lắm!", "{U} là người tốt nhất của {me} đó!", "Ở cạnh {u} hoài cũng được!"],
         Dizzy => &["Chóng mặt quá... trời đất quay vòng vòng...", "Ơ... sao có tới ba {u} vậy?", "Đừng lắc {me} nữa mà...", "Ui da... {me} xỉu mất..."],
         Sick => &["Ọe... {u} lắc {me} tới nôn luôn rồi...", "Ư... {me} mệt quá, đừng lắc nữa...", "Ọe... bụng {me} trống rỗng rồi..."],
         Fart => &["Ơ... không phải {me} đâu nha!", "Hì hì... xin lỗi {u}...", "Ai vừa... à không có gì!", "Ăn hơi no quá..."],

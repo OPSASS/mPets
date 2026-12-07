@@ -26,7 +26,7 @@ Khi bạn để yên, pet tự sống cuộc đời của nó:
 - **Đi lại tự do khắp màn hình** (bật sẵn): pet đi theo mọi hướng, kể cả đường chéo và đường cong. Tắt đi thì pet chỉ đi trên các mép cửa sổ và thanh taskbar như một con vật thật.
 - Ngáp, vươn vai, vẫy chào, nhìn theo bạn, mang quà tới tặng (bấm để nhận).
 - Ngủ trong ổ hoặc trên giường, có bong bóng giấc mơ: mèo mơ thấy cá, người mơ được giàu có, mơ cãi nhau, mơ tiệc tùng hay mơ đang yêu.
-- Đói thì đi xin ăn, đói lả thì ngồi một góc với quần áo rách rưới (còn lại pet luôn sạch sẽ). Thấy người có mùi là pet người tự đi tắm. Bị bỏ mặc lâu thì buồn và có thể khóc. Bạn quay lại là pet mừng rỡ chạy tới. Nhấn giữ rồi lắc pet qua lại thì pet chóng mặt, sao bay quanh đầu; lắc quá lâu là pet nôn. Khi ngủ, bong bóng mơ hiện phía đầu và trong mơ là chính nhân vật của bạn.
+- Đói thì đi xin ăn, đói lả thì ngồi một góc với quần áo rách rưới (còn lại pet luôn sạch sẽ). Thấy người có mùi là pet người tự đi tắm. Bị bỏ mặc lâu thì buồn và có thể khóc. Bạn quay lại là pet mừng rỡ chạy tới. Nhấn giữ rồi lắc pet qua lại thì pet chóng mặt, sao bay quanh đầu; lắc quá lâu là pet nôn. Khi ngủ, bong bóng mơ hiện phía đầu và trong mơ là chính nhân vật của bạn. Pet có **độ thiện cảm** với bạn, hiện bằng thanh 5 trái tim trên đầu khi rê chuột vào pet hoặc khi thiện cảm thay đổi. Cho ăn, vuốt ve, chơi, khen làm thiện cảm tăng. Trêu chọc, mắng, lắc, ném mạnh hay bỏ mặc lâu làm thiện cảm giảm. Thiện cảm cao thì pet vui vẻ, hay lại gần, thả tim và nũng nịu. Thiện cảm thấp thì pet buồn bã, ít nghe lời và né tránh bạn.
 
 ### Người
 

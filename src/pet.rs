@@ -276,6 +276,10 @@ const LONELY: Seq = &[(Key::Sad, 2.0), (Key::SitBlink, 0.6), (Key::Sad, 1.6), (K
 const CRY: Seq = &[(Key::Cry0, 0.45), (Key::Cry1, 0.45)];
 const REUNION: Seq = &[(Key::Alert, 0.5), (Key::Cry1, 0.6), (Key::Happy, 0.4), (Key::ArmsUp, 0.4), (Key::Happy, 0.4)];
 /// Startled by its own fart, glances round, then plays innocent.
+/// Affection below which the pet turns cold and keeps away; above `FOND` it dotes on the user.
+const COLD: f32 = 30.0;
+const FOND: f32 = 75.0;
+
 /// Back-and-forth swings while carried before the pet gets dizzy, and before it is sick.
 const SHAKE_DIZZY: f32 = 6.0;
 const SHAKE_SICK: f32 = 16.0;
@@ -551,6 +555,8 @@ pub struct Pet {
     shake_run: [f32; 2],
     /// Stars circle the head while this runs.
     dizzy_t: f32,
+    /// Wait before the next show of fondness (or coldness) near the cursor.
+    fond_cd: f32,
     /// After a shaking: 1 dizzy, 2 sick, played once it is back on its feet.
     sick: u8,
     step_t: f32,
@@ -703,6 +709,7 @@ impl Pet {
             shake_sign: [0.0; 2],
             shake_run: [0.0; 2],
             dizzy_t: 0.0,
+            fond_cd: 10.0,
             sick: 0,
             step_t: 0.0,
             waking: false,
@@ -1680,6 +1687,42 @@ impl Pet {
         }
         self.needs.hunger = (self.needs.hunger + 25.0).min(100.0);
         self.needs.mood = (self.needs.mood - 10.0).max(0.0);
+        self.brain.like(-6.0);
+    }
+
+    /// Affection colours the mood: a well-loved pet cheers up and now and then shows it near
+    /// the cursor, a neglected or mistreated one slowly sinks into gloom and keeps away.
+    fn fond_step(&mut self, dt: f32, cursor: (f32, f32), rng: &mut Rng) {
+        let a = self.brain.affection;
+        let m = &mut self.needs.mood;
+        if a >= FOND {
+            *m = (*m + 0.05 * dt).clamp(40.0, 100.0);
+        } else if a < COLD {
+            *m = (*m - 0.08 * dt).clamp(0.0, 65.0);
+        }
+        self.fond_cd -= dt;
+        if self.fond_cd > 0.0 || !matches!(self.mode, Mode::Idle | Mode::Sit | Mode::Loaf) || self.activity != Activity::None {
+            return;
+        }
+        let near = (cursor.0 - self.x).abs() < self.body_h * 1.5 && (cursor.1 - self.y).abs() < self.body_h * 2.0;
+        if a >= FOND && near {
+            self.fond_cd = rng.range(15.0, 30.0);
+            self.facing = if cursor.0 > self.x { 1.0 } else { -1.0 };
+            self.hearts(2, rng);
+            self.voice();
+            if self.human && rng.chance(0.4) {
+                self.say(Topic::Fond);
+            }
+            self.set_mode(Mode::Happy, 1.5);
+        } else if a < COLD && near {
+            self.fond_cd = rng.range(8.0, 16.0);
+            self.facing = if cursor.0 > self.x { -1.0 } else { 1.0 };
+            self.spawn(Glyph::Tear, 3.0, -2.0, 0.0, 6.0, 1.0);
+            self.set_mode(Mode::Walk, rng.range(1.2, 2.2));
+            self.pace = 1.3;
+        } else {
+            self.fond_cd = 2.0;
+        }
     }
 
     /// Shakes wear off; a shaken pet reels with stars round its head, or is sick once it is
@@ -1697,6 +1740,7 @@ impl Pet {
                 self.throw_up();
             } else {
                 self.sfx(Sfx::Dizzy);
+                self.brain.like(-3.0);
             }
             if self.human {
                 self.say(if sick { Topic::Sick } else { Topic::Dizzy });
@@ -1754,6 +1798,9 @@ impl Pet {
             let lim = 2600.0;
             self.fall(vx.clamp(-lim, lim), vy.clamp(-lim, lim));
             self.scared = vx.abs() + vy.abs() > 600.0;
+            if self.scared {
+                self.brain.like(-1.0);
+            }
             if vx.abs() > 50.0 {
                 self.facing = vx.signum();
             }
@@ -2218,6 +2265,7 @@ impl Pet {
         };
         let cursor_speed = moved / dt.max(0.001);
         self.last_cursor = inp.cursor;
+        self.fond_step(dt, inp.cursor, rng);
         if moved < 2.0 {
             self.still_t += dt;
         } else {
@@ -4242,6 +4290,7 @@ impl Pet {
 
         use Behavior as B;
         let lonely = if self.user_idle > LONELY_AFTER { 1.0 } else { 0.0 };
+        let fond = self.brain.fondness();
         let mut o: Vec<(B, f32)> = vec![
             (B::Idle, 1.0),
             (B::Wander, 1.4),
@@ -4252,11 +4301,12 @@ impl Pet {
             (B::Jump, 0.6),
             (B::Climb, 0.4),
             (B::WatchCursor, 0.3),
-            (B::Approach, 0.15 + lonely * 0.3),
-            (B::Greet, 0.2),
+            (B::Approach, (0.15 + lonely * 0.3) * fond),
+            (B::Greet, 0.2 * fond),
             (B::Stare, 0.1),
-            (B::Gift, 0.05 + lonely * 0.05),
+            (B::Gift, (0.05 + lonely * 0.05) * fond),
             (B::Fart, 0.04),
+            (B::Avoid, ((COLD - self.brain.affection) / COLD).max(0.0) * 1.2),
         ];
         if self.human {
             let broke = if self.needs.coins < FOOD_PRICE * 2 { 0.6 } else { 0.0 };
@@ -4393,6 +4443,18 @@ impl Pet {
             B::LieOnCursor => self.start_play(PlayKind::LieOnCursor, props, mis),
             B::WatchCursor => self.start_play(PlayKind::WatchCursor, props, mis),
             B::Approach => self.start_play(PlayKind::Approach, props, mis),
+            B::Avoid => {
+                // Turns its back on the cursor and walks off, sulking.
+                self.facing = if self.last_cursor.0 > self.x { -1.0 } else { 1.0 };
+                self.spawn(Glyph::Dots, -2.0, -8.0, 0.0, -2.0, 1.2);
+                if self.human && rng.chance(0.4) {
+                    self.say(Topic::Cold);
+                } else if rng.chance(0.3) {
+                    self.sfx(Sfx::Sad);
+                }
+                self.set_mode(Mode::Walk, rng.range(1.5, 3.0));
+                self.pace = 1.2;
+            }
             B::Gift => self.start_play(PlayKind::Gift, props, mis),
             B::ChaseCursor => {
                 self.chase_cd = 3.0;
