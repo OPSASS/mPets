@@ -14,7 +14,7 @@ Mọi thứ đều nằm trong menu: **chuột phải vào pet**.
 
 - **Người**: nam hoặc nữ, nhiều kiểu tóc, màu tóc, trang phục và phụ kiện.
 - **Thú cưng**: mèo, chó, thỏ, thằn lằn, gián. Mèo, chó, thỏ có nhiều màu lông.
-- **Tạo từ ảnh**: dùng ảnh thú cưng hoặc ảnh người thật của bạn. App tự tách nền và cho nhân vật cử động. Có hướng dẫn từng bước và câu lệnh mẫu để nhờ ChatGPT hoặc Gemini vẽ nhân vật theo kiểu **chibi** hoặc **thật** (tỉ lệ như người, vật thật), kể cả ảnh nhiều góc nhìn cho bản 3D. Ảnh 8 góc nhìn được tự nhận ra, kể cả khi bạn nhập ở thẻ 2D. App tự tìm tay, chân và mắt trên ảnh để nhân vật vẫy tay, giơ tay, bước đi và chớp mắt; câu lệnh mẫu đã kèm quy ước dáng đứng (tay buông hở khỏi thân, hai chân hơi dang, mắt mở) để ảnh tạo ra ghép hoạt ảnh chuẩn.
+- **Tạo từ ảnh**: dùng ảnh thú cưng hoặc ảnh người thật của bạn. App tự tách nền và cho nhân vật cử động. Có hướng dẫn từng bước và câu lệnh mẫu để nhờ ChatGPT hoặc Gemini vẽ nhân vật theo kiểu **chibi** hoặc **thật** (tỉ lệ như người, vật thật), kể cả ảnh nhiều góc nhìn cho bản 3D. Ảnh 8 góc nhìn được tự nhận ra, kể cả khi bạn nhập ở thẻ 2D. App tự tìm tay, chân và mắt trên ảnh để nhân vật vẫy tay, giơ tay, bước đi và chớp mắt. Câu lệnh mẫu đã kèm quy ước dáng đứng (tay buông hở khỏi thân, hai chân hơi dang, mắt mở) để ảnh tạo ra ghép hoạt ảnh chuẩn.
 - **2D hoặc 3D**: bật **Hiển thị 3D** để pet quay đủ mọi hướng. Lăn chuột trên pet để xoay.
 - **Tính cách**: lười biếng, năng động, tinh nghịch, nhút nhát, bám người, kiêu kỳ. Tính cách ảnh hưởng tới việc pet thích làm gì và phản ứng ra sao.
 
@@ -26,7 +26,7 @@ Khi bạn để yên, pet tự sống cuộc đời của nó:
 - **Đi lại tự do khắp màn hình** (bật sẵn): pet đi theo mọi hướng, kể cả đường chéo và đường cong. Tắt đi thì pet chỉ đi trên các mép cửa sổ và thanh taskbar như một con vật thật.
 - Ngáp, vươn vai, vẫy chào, nhìn theo bạn, mang quà tới tặng (bấm để nhận).
 - Ngủ trong ổ hoặc trên giường, có bong bóng giấc mơ: mèo mơ thấy cá, người mơ được giàu có, mơ cãi nhau, mơ tiệc tùng hay mơ đang yêu.
-- Đói thì đi xin ăn, đói lả thì ngồi một góc với quần áo rách rưới (còn lại pet luôn sạch sẽ). Thấy người có mùi là pet người tự đi tắm. Bị bỏ mặc lâu thì buồn và có thể khóc. Bạn quay lại là pet mừng rỡ chạy tới. Nhấn giữ rồi lắc pet qua lại thì pet chóng mặt, sao bay quanh đầu; lắc quá lâu là pet nôn. Khi ngủ, bong bóng mơ hiện phía đầu và trong mơ là chính nhân vật của bạn. Pet có **độ thiện cảm** với bạn, hiện bằng thanh 5 trái tim trên đầu khi rê chuột vào pet hoặc khi thiện cảm thay đổi. Cho ăn, vuốt ve, chơi, khen làm thiện cảm tăng. Trêu chọc, mắng, lắc, ném mạnh hay bỏ mặc lâu làm thiện cảm giảm. Thiện cảm cao thì pet vui vẻ, hay lại gần, thả tim và nũng nịu. Thiện cảm thấp thì pet buồn bã, ít nghe lời và né tránh bạn.
+- Đói thì đi xin ăn, đói lả thì ngồi một góc với quần áo rách rưới (còn lại pet luôn sạch sẽ). Thấy người có mùi là pet người tự đi tắm. Bị bỏ mặc lâu thì buồn và có thể khóc. Bạn quay lại là pet mừng rỡ chạy tới. Nhấn giữ rồi lắc pet qua lại thì pet chóng mặt, sao bay quanh đầu. Lắc quá lâu là pet nôn. Khi ngủ, bong bóng mơ hiện phía đầu và trong mơ là chính nhân vật của bạn. Pet có **độ thiện cảm** với bạn, hiện bằng vòng **Thân thiết** khi bấm chuột phải vào pet. Cho ăn, vuốt ve, chơi, khen làm thiện cảm tăng. Trêu chọc, mắng, lắc, ném mạnh hay bỏ mặc lâu làm thiện cảm giảm. Thiện cảm cao thì pet vui vẻ, hay lại gần, thả tim và nũng nịu. Thiện cảm thấp thì pet buồn bã, ít nghe lời và né tránh bạn.
 
 ### Người
 
@@ -68,13 +68,39 @@ Khi bạn để yên, pet tự sống cuộc đời của nó:
 
 ## Hai pet chơi với nhau
 
-Vào **Thêm bạn cho pet** để có thêm một người bạn:
+Vào Cài đặt → **Bạn đồng hành** để có thêm một người bạn:
 
 - **Hai con vật**: chào nhau, rượt đuổi, cùng chơi đồ chơi, chơi laze (một con cầm bút chiếu, con kia đi bắt), và thỉnh thoảng đánh nhau. Mèo còn cong lưng xù lông kêu gào.
 - **Hai người bạn gái**: cùng đi mua sắm rồi xách túi về, cùng làm đẹp, chụp hình, và đôi khi cãi nhau rồi giận dỗi bỏ đi.
 - **Bạn khác giới**: thành người yêu của pet. Hai người đi dạo cạnh nhau, ôm nhau, có cãi nhau thì cũng làm lành ngay.
 - **Người và con vật**: thỉnh thoảng người dắt con vật đi dạo bằng dây.
 - Người bạn có thể là nhân vật có sẵn (nam hoặc nữ) hoặc **tạo từ ảnh** của bạn.
+
+## Tâm trạng và biểu cảm
+
+- Bấm chuột phải vào pet: bốn vòng chỉ số quanh pet là **No**, **Sạch**, **Vui** và **Thân thiết**. Mỗi vòng có icon riêng chạy theo chỉ số.
+- Thỉnh thoảng pet tự hiện biểu cảm trên đầu theo tâm trạng: vui, cười lớn, yêu, ngầu, buồn, khóc, giận, buồn ngủ, đói, mệt.
+- Bạn chọn biểu cảm cho pet bằng bong bóng mặt cười khi bấm chuột phải vào pet, hoặc ở menu khay → **Biểu cảm**.
+
+## Chơi qua mạng LAN
+
+Pet trên các máy cùng mạng nội bộ (wifi nhà, văn phòng) chơi với nhau, tối đa 10 pet một phòng. Mở menu khay → **Chơi qua mạng LAN**:
+
+- Bấm chuột phải vào pet: dưới các bong bóng có thanh phòng. Bấm nút **+** để tạo phòng, app cho bạn mã PIN 6 số. Máy khác gõ mã PIN vào ô rồi bấm nút mũi tên (hoặc Enter) là vào phòng, app tự tìm phòng trong mạng. Không tìm thấy thì gõ IP + PIN, vd `192.168.1.5 123456`.
+- Khi đang ở trong phòng, thanh này hiện mã PIN và IP (chủ phòng) hoặc tên phòng, kèm nút mở menu phòng và nút rời phòng.
+- Vào phòng xong, bạn chọn **Pet tự di chuyển** hoặc **Tự điều khiển pet**. Khi tự điều khiển, pet đứng yên chờ lệnh, bạn ra lệnh bằng các bong bóng khi bấm chuột phải vào pet.
+- **Nhắn tin**: bấm bong bóng trò chuyện của pet rồi gõ, tin nhắn gửi cho cả phòng. Muốn nhắn riêng thì chọn tên pet trong menu phòng → **Nhắn tin**.
+- **Biểu cảm**: bong bóng mặt cười khi bấm chuột phải vào pet. Biểu cảm hiện trên pet của bạn và của cả phòng.
+- Với từng pet trong phòng: **Gửi biểu cảm**, **Vuốt ve**, **Thả tim**, **Điều khiển** (cho ăn, tắm, đi ngủ, ném bóng, ngồi, nằm, khen), **Oẳn tù tì**, và **Sang chơi máy này**: pet của bạn sang màn hình máy kia khoảng 2 phút, có hiện tên, rồi tự về. Chủ phòng còn **Mời ra khỏi phòng** được.
+- **Rạp phim**: dán link YouTube, TikTok... vào ô trò chuyện rồi gửi. Một rạp phim có rèm và sân khấu hiện giữa màn hình, video phát ngay trong rạp trên mọi máy của phòng sau 4 giây. Bấm nút × trên rạp để tắt. Link không phải trang video thì máy nhận được hỏi trước khi mở. Không ở trong phòng thì rạp chỉ mở trên máy bạn.
+- Mỗi pet thấy tình trạng của các pet khác (no, sạch, vui, thân, đang làm gì) ngay trong menu.
+
+**Bảo mật**:
+
+- Chỉ máy tạo phòng mở cổng, và chỉ nhận máy trong mạng nội bộ.
+- Mã PIN không bao giờ được gửi đi: máy vào phòng chỉ chứng minh mình biết PIN. Nhập sai 5 lần thì địa chỉ đó bị khóa 1 phút. Chủ phòng có thể mời một pet ra khỏi phòng.
+- Lệnh từ máy khác chỉ làm được những việc trong danh sách trên, không đụng tới cài đặt hay tệp của bạn.
+- Dữ liệu trong phòng không được mã hóa, nên đừng nhắn thông tin nhạy cảm. Chỉ dùng ở mạng bạn tin tưởng.
 
 ## Trò chuyện
 
@@ -87,7 +113,7 @@ Pet nói bằng bong bóng thoại trên đầu, bạn trả lời bằng bong b
 
 ## Pet nghịch ngợm
 
-Bật **Nghịch app** để pet nghịch màn hình. Tất cả chỉ là hình vẽ đè lên trên: app thật của bạn không bị ảnh hưởng, và mọi thứ tự trở lại bình thường.
+Bật **Nghịch cửa sổ app** (Cài đặt → Di chuyển và nghịch ngợm) để pet nghịch màn hình. Tất cả chỉ là hình vẽ đè lên trên: app thật của bạn không bị ảnh hưởng, và mọi thứ tự trở lại bình thường.
 
 - Đẩy, tha, hất tung chữ và biểu tượng, cào xước, nằm đè lên.
 - Gặm một góc cửa sổ, gặm hoặc ném nút bấm và ô nhập liệu, gặm mất một đoạn chữ, xáo trộn chữ.
@@ -108,7 +134,7 @@ Cỡ pet, mức tự sinh hoạt, mức nói chuyện, giờ đi ngủ và giờ
 
 ## Cập nhật
 
-App tự kiểm tra bản mới mỗi ngày (tắt được ở Cài đặt → Cập nhật). Có bản mới thì bạn được báo, chọn **Cập nhật ngay** là app tự tải, kiểm tra và khởi động lại. App không gửi đi bất kỳ thông tin nào của bạn.
+App tự kiểm tra bản mới mỗi ngày (tắt được ở Cài đặt → Ứng dụng → Cập nhật). Có bản mới thì bạn được báo, chọn **Cập nhật ngay** là app tự tải, kiểm tra và khởi động lại. App không gửi đi bất kỳ thông tin nào của bạn, ngoài phòng LAN do bạn tự mở hoặc tự vào.
 
 ## License
 

@@ -4,16 +4,21 @@ mod about;
 mod brain;
 mod bubble;
 mod builder;
+mod cinema;
 mod character;
 mod import;
+mod lan;
 mod config;
 mod games;
 mod look;
 mod mischief;
+mod nametag;
+mod net;
 mod needs;
 mod night;
 mod pet;
 mod props;
+mod room;
 mod rng;
 mod scene;
 mod setup;
@@ -46,7 +51,7 @@ use night::Night;
 use pet::{Activity, Input, Mode, Outing, Pet, Social, State};
 use props::{Props, POOP_SLOT, SLOT_GIFT, STINK_TIME};
 use rng::Rng;
-use scene::{Exercise, Layer, SLOT_LAMP};
+use scene::{Emote, Exercise, Layer, SLOT_LAMP};
 use setup::Profile;
 use sound::{Sfx, Sound};
 use speech::{InputAction, Speech};
@@ -159,10 +164,10 @@ impl GrabView {
 const SLOT_GEAR: u32 = 32;
 /// Slot of the lead between a person and the animal they walk.
 const SLOT_LEAD: u32 = 33;
-/// Slot of the affection hearts above the pet.
-const SLOT_HEARTS: u32 = 34;
-/// Screen px per dot of the affection hearts.
-const HEARTS_PS: f32 = 2.0;
+/// Slot of the emote bubble above the pet.
+const SLOT_EMOTE: u32 = 35;
+/// Screen px per dot of the emote bubble.
+const EMOTE_PS: f32 = 2.0;
 /// Longest the pet may carry the real mouse pointer in one go (seconds).
 const CURSOR_GRAB: f32 = pet::CARRY_TIME;
 
@@ -252,6 +257,7 @@ mod cmd {
     pub const BACK: u32 = 100;
     pub const GROUP_GAMES: u32 = 104;
     pub const GROUP_CARE: u32 = 101;
+    pub const GROUP_EMOTE: u32 = 102;
     pub const GROUP_POSE: u32 = 103;
     pub const GROUP_PLAY: u32 = 105;
     pub const GROUP_EXERCISE: u32 = 106;
@@ -271,6 +277,14 @@ mod cmd {
     pub const UPDATE_CHECK: u32 = 130;
     pub const UPDATE_AUTO: u32 = 131;
     pub const UPDATE_INSTALL: u32 = 132;
+    pub const EMOTE0: u32 = 280;
+    pub const EMOTE_LAST: u32 = 292;
+    pub const LAN0: u32 = 300;
+}
+
+/// Menu entries for every emote.
+fn emote_items() -> Vec<Item<'static>> {
+    Emote::ALL.iter().enumerate().map(|(i, e)| Item::Cmd(cmd::EMOTE0 + i as u32, e.name(), false)).collect()
 }
 
 struct App {
@@ -343,10 +357,12 @@ struct App {
     /// Seconds since the pet last spoke on its own (keeps it from chattering).
     said_t: f32,
     /// Affection last shown, and until when the hearts stay up after it changed.
-    hearts_seen: f32,
-    hearts_until: f64,
     /// The hearts are up (the speech bubble sits above them).
-    hearts_up: bool,
+    /// Emote bubble above the head and when it disappears.
+    emote: Option<(Emote, f64)>,
+    /// Next time the pet may show how it feels on its own.
+    emote_next: f64,
+    net: net::Net,
 }
 
 /// Bedside hours: inside [sleep, wake) wrapping around midnight.
@@ -597,9 +613,9 @@ impl App {
             intro: first,
             last_sys_idle: 0.0,
             said_t: 0.0,
-            hearts_seen: -100.0,
-            hearts_until: 0.0,
-            hearts_up: false,
+            emote: None,
+            emote_next: 20.0,
+            net: net::Net::default(),
         };
         app.tray.set_tip(&format!("MPets - {}", app.cfg.name));
         app.apply_character();
@@ -646,6 +662,11 @@ impl App {
             }
             Companion::Person { female, photo, three_d } => friend_character(&self.cfg, *female, photo.as_ref(), *three_d),
         };
+        self.install_friend(kind, ch);
+    }
+
+    /// Shows `ch` as the second pet (reusing the current one when it is the same kind).
+    fn install_friend(&mut self, kind: Companion, ch: Character) {
         let (w, h) = ch.window_size();
         let mut f = match self.friend.take() {
             Some(f) if f.kind == kind => f,
@@ -1211,16 +1232,28 @@ impl App {
             }
             _ => {}
         }
+        if let Some(cin) = self.net.cinema.as_ref().filter(|cin| cin.hwnd() == ev.hwnd) {
+            if ev.kind == EvKind::LUp && cin.on_close(c.0, c.1) {
+                self.net.cinema = None;
+            }
+            return;
+        }
         if self.speech.is_pet_bubble(ev.hwnd) {
             // Only people talk; animals just meow.
-            if ev.kind == EvKind::LUp && self.pet.human {
+            if ev.kind == EvKind::LUp && (self.pet.human || self.net.lan.is_some()) {
                 self.speech.open_input();
             }
             return;
         }
         if self.speech.input_hwnd() == Some(ev.hwnd) {
-            if let Some(InputAction::Send(text)) = self.speech.input_event(ev.kind) {
-                self.chat(text);
+            match self.speech.input_event(ev.kind) {
+                Some(InputAction::Send(text)) => {
+                    if !self.play_link(&text) && !self.lan_send(&text) {
+                        self.chat(text);
+                    }
+                }
+                Some(InputAction::Close) => self.net.chat_to = None,
+                None => {}
             }
             return;
         }
@@ -1267,9 +1300,21 @@ impl App {
             }
             EvKind::RUp if on_pet => self.open_bubble(),
             EvKind::LUp if on_bubble => {
+                let typed = self.bubble.as_ref().map(|b| b.text.clone()).unwrap_or_default();
                 let chosen = self.bubble.as_mut().and_then(|b| b.click(c));
-                if let Some(id) = chosen {
-                    self.act(id);
+                match chosen {
+                    Some(net::LAN_QUICK) => self.quick_join(&typed),
+                    Some(id) => self.act(id),
+                    None => {}
+                }
+            }
+            EvKind::Char(_) if on_bubble => {
+                let typed = self.bubble.as_ref().map(|b| b.text.clone()).unwrap_or_default();
+                if self.bubble.as_mut().and_then(|b| b.key(ev.kind)) == Some(net::LAN_QUICK) {
+                    if let Some(b) = &mut self.bubble {
+                        b.close();
+                    }
+                    self.quick_join(&typed);
                 }
             }
             EvKind::RUp | EvKind::Deactivate | EvKind::Escape if on_bubble => {
@@ -1281,6 +1326,7 @@ impl App {
             EvKind::TrayClick => self.summon_to_cursor(),
             EvKind::TaskbarCreated => self.tray.add(),
             EvKind::Wake => {
+                self.lan_tick(0.0);
                 self.check_import();
                 self.check_update();
             }
@@ -1647,11 +1693,13 @@ impl App {
 
     fn tick(&mut self, dt: f32) {
         self.update_tick(dt);
+        self.lan_tick(dt);
         // A fullscreen app (game, video) is in front: hide everything and idle.
         self.fs_t -= dt;
         if self.fs_t <= 0.0 {
             self.fs_t = 1.0;
-            let fs = world::fullscreen_app_active(self.win.hwnd as usize);
+            // While our pet visits another computer it is hidden here the same way.
+            let fs = world::fullscreen_app_active(self.win.hwnd as usize) || self.net.away.is_some();
             let h = win::local_hour();
             self.late = !(6..23).contains(&h);
             if let Some(path) = std::env::var_os("MPETS_LOG") {
@@ -1740,7 +1788,7 @@ impl App {
         // Free-roam: the work area to wander in, and a floor line at each pet's height for its toys.
         let area = self.world.monitor_at(self.pet.x as i32, self.pet.y as i32 - 1).map_or(self.world.virt, |m| m.work);
         let area = [area.left as f32, area.top as f32, area.right as f32, area.bottom as f32];
-        self.pet.roam = self.cfg.roam;
+        self.pet.roam = self.cfg.roam && !self.pet.manual;
         self.pet.roam_area = area;
         self.props.floor = self.cfg.roam.then_some((self.pet.y, area[0], area[2]));
         if let Some(f) = &mut self.friend {
@@ -1949,20 +1997,12 @@ impl App {
         if let Some(v) = self.pet.gear(s) {
             views.push((SLOT_GEAR, v));
         }
-        // Affection hearts above the head: while the pointer is on the pet, and for a few
-        // seconds after affection changes.
-        let aff = self.pet.brain.affection;
         let now = self.now();
-        if (aff - self.hearts_seen).abs() >= 1.0 {
-            if self.hearts_seen >= 0.0 {
-                self.hearts_until = now + 3.0;
-            }
-            self.hearts_seen = aff;
-        }
-        self.hearts_up = now < self.hearts_until || (self.win.under_cursor() && self.grab_real.is_none());
-        if self.hearts_up {
-            let top = self.pet.y + self.pet.sink_px(s) - self.pet.body_h() - 3.0;
-            views.push((SLOT_HEARTS, scene::hearts_view(aff, self.pet.x, top, HEARTS_PS)));
+        let top = self.pet.y + self.pet.sink_px(s) - self.pet.body_h() - 3.0;
+        self.mood_emote(now);
+        if let Some((e, _)) = self.emote {
+            let side = self.pet.facing * (self.ch.body_px().0 * 0.35);
+            views.push((SLOT_EMOTE, scene::emote_view(e, self.pet.x + side, top, EMOTE_PS)));
         }
         if let Some(f) = &self.friend {
             views.extend(f.props.views().into_iter().filter(|(slot, _)| *slot < POOP_SLOT).map(|(slot, v)| (FRIEND_SLOT + slot, v)));
@@ -2151,7 +2191,7 @@ impl App {
 
         if self.speech.active() {
             let s = self.props.s;
-            let lift = if self.hearts_up { 8.0 * HEARTS_PS + 3.0 } else { 0.0 };
+            let lift = if self.emote.is_some() { 19.0 * EMOTE_PS + 2.0 } else { 0.0 };
             let head = (self.pet.x, self.pet.y + self.pet.sink_px(s) - self.pet.body_h() - 4.0 - lift);
             let area = self
                 .world
@@ -2248,6 +2288,43 @@ impl App {
         });
     }
 
+    /// Shows an emote bubble above the pet for a few seconds.
+    fn show_emote(&mut self, e: Emote) {
+        let now = self.now();
+        self.emote = Some((e, now + 3.0));
+        self.emote_next = self.emote_next.max(now + 15.0);
+    }
+
+    /// Now and then the pet shows how it feels; also clears an emote whose time is up.
+    fn mood_emote(&mut self, now: f64) {
+        if self.emote.is_some_and(|(_, until)| now >= until) {
+            self.emote = None;
+        }
+        if self.emote.is_some() || now < self.emote_next || !self.pet.visible() {
+            return;
+        }
+        self.emote_next = now + self.rng.range(25.0, 55.0) as f64;
+        let (p, n) = (&self.pet, &self.pet.needs);
+        let aff = p.brain.affection;
+        let e = match p.state() {
+            State::Sleeping => Some(Emote::Sleepy),
+            State::Crying => Some(Emote::Cry),
+            State::Sad => Some(Emote::Sad),
+            _ if p.unwell() => Some(Emote::Sick),
+            _ if n.angry() => Some(Emote::Angry),
+            _ if n.hunger > 70.0 => Some(Emote::Hungry),
+            _ if p.brain.energy < 15.0 => Some(Emote::Sleepy),
+            _ if n.mood < 30.0 || aff < 25.0 => Some(Emote::Sad),
+            State::Playing | State::Gaming => Some(Emote::Laugh),
+            _ if aff > 80.0 && self.rng.chance(0.5) => Some(if self.rng.chance(0.5) { Emote::Love } else { Emote::Heart }),
+            _ if n.mood > 75.0 => Some(if self.rng.chance(0.3) { Emote::Cool } else { Emote::Happy }),
+            _ => None,
+        };
+        if let Some(e) = e {
+            self.emote = Some((e, now + 2.5));
+        }
+    }
+
     fn status_text(&self) -> String {
         let n = &self.pet.needs;
         let b = &self.pet.brain;
@@ -2287,11 +2364,12 @@ impl App {
                 },
                 item(cmd::TALK, Icon::Rows(bubble::ICON_TALK), true, 0xFF5A_A9E6),
                 item(cmd::GROUP_POSE, mini(Key::Sit), true, 0xFF7C_E38B),
+                item(cmd::GROUP_EMOTE, Icon::Rows(scene::emote_rows(Emote::Happy)), true, 0xFFFF_D25A),
                 item(cmd::SHOP, Icon::Rows(shop::ICON), true, 0xFFFF_D25A),
                 item(cmd::SETTINGS, Icon::Rows(bubble::ICON_GEAR), true, 0xFF9A_A0A6),
             ]
             .into_iter()
-            .filter(|i| i.id != cmd::TALK || p.human)
+            .filter(|i| i.id != cmd::TALK || p.human || self.net.lan.is_some())
             .collect(),
             Some(cmd::GROUP_CARE) => {
                 let can_pay = !p.human || p.needs.coins >= FOOD_PRICE;
@@ -2333,6 +2411,15 @@ impl App {
                 v.push(back());
                 v
             }
+            Some(cmd::GROUP_EMOTE) => {
+                let mut v: Vec<BubbleItem> = Emote::ALL
+                    .iter()
+                    .enumerate()
+                    .map(|(i, e)| item(cmd::EMOTE0 + i as u32, Icon::Rows(scene::emote_rows(*e)), true, 0xFFFF_D25A))
+                    .collect();
+                v.push(back());
+                v
+            }
             Some(cmd::GROUP_GAMES) => vec![
                 item(cmd::GAME_BADMINTON, Icon::Rows(games::ICON_RACKET), true, 0xFF7C_E38B),
                 item(cmd::GAME_BLOCKS, Icon::Rows(games::ICON_BLOCKS), true, 0xFFB7_7BE8),
@@ -2369,14 +2456,16 @@ impl App {
         let k = self.win.dpi_scale();
         let items = self.bubble_items(group);
         let n = &self.pet.needs;
-        let stat = |value: f32, color: u32| bubble::Stat { value: value / 100.0, color };
+        let stat = |value: f32, color: u32, icon| bubble::Stat { value: value / 100.0, color, icon };
         let stats = vec![
-            stat(100.0 - n.hunger, 0xFFF4_A259),
-            stat(100.0 - n.dirt, 0xFF5A_A9E6),
-            stat(n.mood, 0xFFFF_7EB6),
+            stat(100.0 - n.hunger, 0xFFF4_A259, bubble::STAT_FOOD),
+            stat(100.0 - n.dirt, 0xFF5A_A9E6, bubble::STAT_CLEAN),
+            stat(n.mood, 0xFFFF_7EB6, bubble::STAT_MOOD),
+            stat(self.pet.brain.affection, 0xFFFF_4D6D, bubble::STAT_LOVE),
         ];
         let (bw, bh) = self.ch.body_px();
-        self.bubble = Some(BubbleMenu::open(items, stats, center, (bw, bh), area, k));
+        let bar = group.is_none().then(|| self.lan_bar());
+        self.bubble = Some(BubbleMenu::open(items, stats, bar, center, (bw, bh), area, k));
     }
 
     /// Runs a pet action chosen from the bubble menu or the tray menu.
@@ -2421,8 +2510,8 @@ impl App {
                     self.pet.start_beauty(props, mis);
                 }
             }
-            cmd::TALK if self.pet.human => {
-                if !self.speech.pet_talking() {
+            cmd::TALK if self.pet.human || self.net.lan.is_some() => {
+                if !self.speech.pet_talking() && self.net.lan.is_none() {
                     let line = self.talker.line(Topic::Greet, &mut self.rng);
                     self.pet_says(line);
                 }
@@ -2477,7 +2566,7 @@ impl App {
                     self.pet.end_activity(props, mis);
                 }
             }
-            cmd::GROUP_CARE | cmd::GROUP_POSE | cmd::GROUP_GAMES | cmd::GROUP_PLAY | cmd::GROUP_EXERCISE => {
+            cmd::GROUP_CARE | cmd::GROUP_EMOTE | cmd::GROUP_POSE | cmd::GROUP_GAMES | cmd::GROUP_PLAY | cmd::GROUP_EXERCISE => {
                 self.show_bubble_level(Some(id))
             }
             cmd::BACK => self.show_bubble_level(None),
@@ -2485,6 +2574,12 @@ impl App {
             cmd::LIE => self.pet.command_pose(Mode::Lie, props, mis),
             cmd::SETTINGS => self.settings_menu(),
             cmd::SHOP => self.open_shop(),
+            c @ cmd::LAN0..=net::LAN_LAST => self.lan_command(c),
+            c @ cmd::EMOTE0..=cmd::EMOTE_LAST => {
+                if let Some(e) = Emote::from_index((c - cmd::EMOTE0) as usize) {
+                    self.emote_chosen(e);
+                }
+            }
             _ => self.setting(id),
         }
     }
@@ -2505,10 +2600,10 @@ impl App {
         let sound = vec![
             Item::Cmd(cmd::SOUND_TOGGLE, "Bật âm thanh", self.cfg.sound),
             Item::Sep,
-            Item::Cmd(cmd::VOL0, "Âm lượng nhỏ", vol <= 25),
-            Item::Cmd(cmd::VOL0 + 1, "Âm lượng vừa", vol > 25 && vol <= 50),
-            Item::Cmd(cmd::VOL0 + 2, "Âm lượng to", vol > 50 && vol <= 75),
-            Item::Cmd(cmd::VOL0 + 3, "Âm lượng rất to", vol > 75),
+            Item::Cmd(cmd::VOL0, "Nhỏ", vol <= 25),
+            Item::Cmd(cmd::VOL0 + 1, "Vừa", vol > 25 && vol <= 50),
+            Item::Cmd(cmd::VOL0 + 2, "To", vol > 50 && vol <= 75),
+            Item::Cmd(cmd::VOL0 + 3, "Rất to", vol > 75),
         ];
         let c = &self.cfg;
         let talk = ["Tắt", "Ít", "Vừa", "Nhiều"]
@@ -2516,7 +2611,7 @@ impl App {
             .enumerate()
             .map(|(i, t)| Item::Cmd(cmd::TALK0 + i as u32, t, c.talk == i as u32))
             .collect();
-        let auto = ["Ít (điềm tĩnh)", "Vừa", "Nhiều (hiếu động)"]
+        let auto = ["Ít", "Vừa", "Nhiều"]
             .iter()
             .enumerate()
             .map(|(i, t)| Item::Cmd(cmd::AUTO0 + i as u32, t, c.autonomy == i as u32))
@@ -2526,7 +2621,7 @@ impl App {
             .enumerate()
             .map(|(i, t)| Item::Cmd(cmd::SAD0 + i as u32, t, c.sadness == i as u32))
             .collect();
-        let mut sleep = vec![Item::Cmd(cmd::SLEEP_OFF, "Ngủ khi mệt (không theo giờ)", c.sleep_hour.is_none())];
+        let mut sleep = vec![Item::Cmd(cmd::SLEEP_OFF, "Ngủ khi mệt", c.sleep_hour.is_none())];
         for (i, (h, t)) in [(21, "Ngủ lúc 21 giờ"), (22, "Ngủ lúc 22 giờ"), (23, "Ngủ lúc 23 giờ"), (0, "Ngủ lúc 0 giờ")].iter().enumerate() {
             sleep.push(Item::Cmd(cmd::SLEEP0 + i as u32, t, c.sleep_hour == Some(*h)));
         }
@@ -2534,51 +2629,16 @@ impl App {
         for (i, (h, t)) in [(6, "Thức lúc 6 giờ"), (7, "Thức lúc 7 giờ"), (8, "Thức lúc 8 giờ"), (9, "Thức lúc 9 giờ")].iter().enumerate() {
             sleep.push(Item::Cmd(cmd::WAKE0 + i as u32, t, c.wake_hour == *h));
         }
-        let mut v = vec![
-            Item::Cmd(cmd::SUMMON, "Gọi pet tới đây", false),
-            Item::Cmd(cmd::PROFILE, "Hồ sơ pet (tên, ngoại hình, xưng hô)...", false),
-            Item::Cmd(cmd::SHOP, "Cửa hàng trang phục, phụ kiện...", false),
-            Item::Cmd(cmd::VOICE, "Giọng của pet (ghi âm, tải file)...", false),
-            Item::Sep,
-            Item::Sub("Trò chuyện", talk),
-            Item::Sub("Mức tự sinh hoạt", auto),
-            Item::Sub("Buồn khi bị bỏ mặc", sad),
-            Item::Sub("Giờ ngủ", sleep),
-            Item::Cmd(cmd::AUTO_OUTFIT, "Tự thay trang phục", c.auto_outfit),
-            Item::Cmd(cmd::DRESS, "Thay trang phục ngẫu nhiên", false),
-            Item::Sep,
-            Item::Cmd(cmd::ROAM, "Đi lại tự do khắp màn hình", self.cfg.roam),
-            Item::Cmd(cmd::CHASE, "Đuổi theo chuột", self.cfg.chase),
-            Item::Cmd(cmd::STEAL, "Nghịch con trỏ chuột", self.cfg.steal),
-            Item::Cmd(cmd::MISCHIEF_TOGGLE, "Nghịch app", self.cfg.mischief),
-            Item::Cmd(cmd::NIGHT_TOGGLE, "Làm tối màn hình khi ngủ", self.cfg.night),
-            Item::Sub("Tính cách", personalities),
-            Item::Sub("Âm thanh", sound),
-            Item::Sep,
-            Item::Cmd(cmd::SIZE0, "Cỡ nhỏ", s == 0),
-            Item::Cmd(cmd::SIZE0 + 1, "Cỡ vừa", s == 1),
-            Item::Cmd(cmd::SIZE0 + 2, "Cỡ lớn", s == 2),
-            Item::Cmd(cmd::VIEW_3D, "Hiển thị 3D (lăn chuột trên pet để xoay)", self.cfg.three_d),
+        let sizes = vec![Item::Cmd(cmd::SIZE0, "Nhỏ", s == 0), Item::Cmd(cmd::SIZE0 + 1, "Vừa", s == 1), Item::Cmd(cmd::SIZE0 + 2, "Lớn", s == 2)];
+        let mut look = vec![
+            Item::Cmd(cmd::PROFILE, "Hồ sơ pet", false),
             Item::Sep,
             Item::Sub("Thú cưng", Species::ALL.iter().enumerate().map(|(i, sp)| Item::Cmd(cmd::SPECIES0 + i as u32, sp.name(), !custom && self.cfg.species == *sp)).collect()),
-            Item::Sub("Thêm bạn cho pet", {
-                let mut v = vec![Item::Cmd(cmd::FRIEND_NONE, "Không có", self.cfg.friend.is_none())];
-                v.extend(Species::ALL.iter().enumerate().map(|(i, sp)| Item::Cmd(cmd::FRIEND0 + i as u32, sp.name(), self.cfg.friend == Some(Companion::Animal(*sp)))));
-                let person = |f: bool, ph: bool| matches!(&self.cfg.friend, Some(Companion::Person { female, photo, .. }) if *female == f && photo.is_some() == ph);
-                v.extend([
-                    Item::Sep,
-                    Item::Cmd(cmd::FRIEND_MAN, "Người - nam", person(false, false)),
-                    Item::Cmd(cmd::FRIEND_WOMAN, "Người - nữ", person(true, false)),
-                    Item::Cmd(cmd::FRIEND_PHOTO_MAN, "Người từ ảnh - nam...", person(false, true)),
-                    Item::Cmd(cmd::FRIEND_PHOTO_WOMAN, "Người từ ảnh - nữ...", person(true, true)),
-                ]);
-                v
-            }),
             Item::Cmd(cmd::DEFAULT_PERSON, "Người", person),
-            Item::Cmd(cmd::IMPORT, if busy { "Đang dựng nhân vật..." } else { "Tạo nhân vật bằng AI / từ ảnh..." }, photo),
+            Item::Cmd(cmd::IMPORT, if busy { "Đang dựng nhân vật" } else { "Tạo nhân vật từ ảnh" }, photo),
         ];
         if photo {
-            v.extend([
+            look.extend([
                 Item::Sep,
                 Item::Cmd(cmd::STYLE_PIXEL, "Kiểu pixel", self.cfg.style == Style::Pixel),
                 Item::Cmd(cmd::STYLE_DETAIL, "Kiểu chi tiết", self.cfg.style == Style::Detail),
@@ -2586,20 +2646,72 @@ impl App {
                 Item::Cmd(cmd::KIND_HUMAN, "Ảnh là người", self.cfg.human),
             ]);
         }
-        v.extend([
-            Item::Sep,
+        look.extend([Item::Sep, Item::Sub("Kích cỡ", sizes), Item::Cmd(cmd::VIEW_3D, "Hiển thị 3D", self.cfg.three_d)]);
+        let outfit = vec![
+            Item::Cmd(cmd::SHOP, "Cửa hàng", false),
+            Item::Cmd(cmd::DRESS, "Thay đồ ngẫu nhiên", false),
+            Item::Cmd(cmd::AUTO_OUTFIT, "Tự thay trang phục", c.auto_outfit),
+        ];
+        let friend = {
+            let mut v = vec![Item::Cmd(cmd::FRIEND_NONE, "Không có", self.cfg.friend.is_none())];
+            v.extend(Species::ALL.iter().enumerate().map(|(i, sp)| Item::Cmd(cmd::FRIEND0 + i as u32, sp.name(), self.cfg.friend == Some(Companion::Animal(*sp)))));
+            let person = |f: bool, ph: bool| matches!(&self.cfg.friend, Some(Companion::Person { female, photo, .. }) if *female == f && photo.is_some() == ph);
+            v.extend([
+                Item::Sep,
+                Item::Cmd(cmd::FRIEND_MAN, "Người nam", person(false, false)),
+                Item::Cmd(cmd::FRIEND_WOMAN, "Người nữ", person(true, false)),
+                Item::Cmd(cmd::FRIEND_PHOTO_MAN, "Người nam từ ảnh", person(false, true)),
+                Item::Cmd(cmd::FRIEND_PHOTO_WOMAN, "Người nữ từ ảnh", person(true, true)),
+            ]);
+            v
+        };
+        let habits = vec![
+            Item::Sub("Tính cách", personalities),
+            Item::Sub("Trò chuyện", talk),
+            Item::Sub("Tự sinh hoạt", auto),
+            Item::Sub("Buồn khi bị bỏ mặc", sad),
+            Item::Sub("Giờ ngủ", sleep),
+        ];
+        let roam = vec![
+            Item::Cmd(cmd::ROAM, "Đi khắp màn hình", self.cfg.roam),
+            Item::Cmd(cmd::CHASE, "Đuổi theo chuột", self.cfg.chase),
+            Item::Cmd(cmd::STEAL, "Nghịch con trỏ chuột", self.cfg.steal),
+            Item::Cmd(cmd::MISCHIEF_TOGGLE, "Nghịch cửa sổ app", self.cfg.mischief),
+            Item::Cmd(cmd::NIGHT_TOGGLE, "Làm tối màn hình khi ngủ", self.cfg.night),
+        ];
+        let mut sound = sound;
+        sound.extend([Item::Sep, Item::Cmd(cmd::VOICE, "Giọng của pet", false)]);
+        let app = vec![
             Item::Sub("Cập nhật", self.update_items()),
             Item::Cmd(cmd::AUTOSTART, "Khởi động cùng Windows", self.cfg.autostart),
-            Item::Cmd(cmd::ABOUT, "Giới thiệu · Buy me a coffee...", false),
+            Item::Cmd(cmd::ABOUT, "Giới thiệu", false),
+        ];
+        let v = vec![
+            Item::Cmd(cmd::SUMMON, "Gọi pet tới đây", false),
+            Item::Sep,
+            Item::Sub("Nhân vật", look),
+            Item::Sub("Trang phục", outfit),
+            Item::Sub("Bạn đồng hành", friend),
+            Item::Sep,
+            Item::Sub("Tính cách và thói quen", habits),
+            Item::Sub("Di chuyển và nghịch ngợm", roam),
+            Item::Sub("Âm thanh", sound),
+            Item::Sep,
+            Item::Sub("Ứng dụng", app),
             Item::Cmd(cmd::EXIT, "Thoát", false),
-        ]);
+        ];
         v
     }
 
     fn settings_menu(&mut self) {
-        let items = self.settings_items();
+        let mut items = vec![Item::Sub("Chơi qua mạng LAN", self.lan_items()), Item::Sep];
+        items.extend(self.settings_items());
         let id = win::popup_menu(self.win.hwnd, &items);
-        self.setting(id);
+        if (cmd::LAN0..=net::LAN_LAST).contains(&id) {
+            self.lan_command(id);
+        } else {
+            self.setting(id);
+        }
     }
 
     fn tray_menu(&mut self) {
@@ -2609,7 +2721,7 @@ impl App {
         let human = self.pet.human;
         let a = self.pet.activity;
         let mut items = vec![
-            Item::Info(format!("{} ({})", self.cfg.name, if self.pet.human { if self.cfg.female { "nữ" } else { "nam" } } else { "thú cưng" })),
+            Item::Info(format!("{} - {}", self.cfg.name, if self.pet.human { if self.cfg.female { "nữ" } else { "nam" } } else { "thú cưng" })),
             Item::Info(self.status_text()),
             Item::Info(format!("Tính cách: {} · Trạng thái: {}", self.pet.brain.personality.name(), state_name(self.pet.state()))),
             Item::Sep,
@@ -2630,9 +2742,11 @@ impl App {
         }
         items.extend([
             Item::Cmd(cmd::THROW_BALL, "Ném bóng", false),
+            Item::Sub("Biểu cảm", emote_items()),
+            Item::Sub("Chơi qua mạng LAN", self.lan_items()),
             Item::Sep,
             Item::Sub("Cài đặt", self.settings_items()),
-            Item::Cmd(cmd::ABOUT, "Giới thiệu · Buy me a coffee...", false),
+            Item::Cmd(cmd::ABOUT, "Giới thiệu", false),
         ]);
         let id = win::popup_menu(self.win.hwnd, &items);
         if id != 0 {
@@ -2839,14 +2953,14 @@ impl App {
         let mut v = Vec::new();
         match &self.updater.found {
             Some(r) => {
-                v.push(Item::Info(format!("Có bản mới: {} (đang dùng v{})", r.version, env!("CARGO_PKG_VERSION"))));
-                let label = if self.updater.installing { "Đang tải bản mới..." } else { "Cập nhật ngay" };
+                v.push(Item::Info(format!("Có bản mới {}, đang dùng v{}", r.version, env!("CARGO_PKG_VERSION"))));
+                let label = if self.updater.installing { "Đang tải bản mới" } else { "Cập nhật ngay" };
                 v.push(Item::Cmd(cmd::UPDATE_INSTALL, label, false));
             }
             None => v.push(Item::Info(format!("Phiên bản hiện tại: v{}", env!("CARGO_PKG_VERSION")))),
         }
         let checking = self.updater.busy() && !self.updater.installing;
-        v.push(Item::Cmd(cmd::UPDATE_CHECK, if checking { "Đang kiểm tra..." } else { "Kiểm tra cập nhật" }, false));
+        v.push(Item::Cmd(cmd::UPDATE_CHECK, if checking { "Đang kiểm tra" } else { "Kiểm tra cập nhật" }, false));
         v.push(Item::Cmd(cmd::UPDATE_AUTO, "Tự kiểm tra mỗi ngày", self.cfg.update_check));
         v
     }

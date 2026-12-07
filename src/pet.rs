@@ -576,6 +576,8 @@ pub struct Pet {
     pub want_dress: bool,
     /// 0 calm, 1 normal, 2 lively.
     pub autonomy: u32,
+    /// The user steers the pet: it stays put and only does what it is told.
+    pub manual: bool,
     /// 0 never sad when left alone, 1 sad only, 2 may cry.
     pub sadness: u32,
     talk_t: f32,
@@ -723,6 +725,7 @@ impl Pet {
             auto_outfit: false,
             want_dress: false,
             autonomy: 1,
+            manual: false,
             sadness: 2,
             talk_t: 0.0,
             think_t: 0.0,
@@ -1177,6 +1180,11 @@ impl Pet {
     }
 
     /// High-level state, for logs and for the app (night mode, sounds).
+    /// Dizzy from shaking or about to throw up.
+    pub fn unwell(&self) -> bool {
+        self.dizzy_t > 0.0 || self.sick > 0
+    }
+
     pub fn state(&self) -> State {
         if self.mode == Mode::Act {
             match self.feel_anim {
@@ -1349,12 +1357,14 @@ impl Pet {
         }
     }
 
-    fn hearts(&mut self, n: usize, rng: &mut Rng) {
-        for i in 0..n {
-            let x = rng.range(-8.0, 4.0);
-            let vx = rng.range(-4.0, 4.0);
-            self.spawn(Glyph::Heart, x, -4.0 - i as f32 * 3.0, vx, -14.0, 1.2);
+    /// A single heart at most, and none while one is still floating, so love stays subtle.
+    fn hearts(&mut self, _n: usize, rng: &mut Rng) {
+        if self.particles.iter().any(|p| p.glyph == Glyph::Heart) {
+            return;
         }
+        let x = rng.range(-8.0, 4.0);
+        let vx = rng.range(-4.0, 4.0);
+        self.spawn(Glyph::Heart, x, -4.0, vx, -14.0, 1.2);
     }
 
     fn sparkles(&mut self, rng: &mut Rng) {
@@ -1698,7 +1708,7 @@ impl Pet {
         if a >= FOND {
             *m = (*m + 0.05 * dt).clamp(40.0, 100.0);
         } else if a < COLD {
-            *m = (*m - 0.08 * dt).clamp(0.0, 65.0);
+            *m = (*m - 0.12 * dt).clamp(0.0, 65.0);
         }
         self.fond_cd -= dt;
         if self.fond_cd > 0.0 || !matches!(self.mode, Mode::Idle | Mode::Sit | Mode::Loaf) || self.activity != Activity::None {
@@ -1714,7 +1724,7 @@ impl Pet {
                 self.say(Topic::Fond);
             }
             self.set_mode(Mode::Happy, 1.5);
-        } else if a < COLD && near {
+        } else if a < COLD && near && !self.manual {
             self.fond_cd = rng.range(8.0, 16.0);
             self.facing = if cursor.0 > self.x { -1.0 } else { 1.0 };
             self.spawn(Glyph::Tear, 3.0, -2.0, 0.0, 6.0, 1.0);
@@ -2452,6 +2462,7 @@ impl Pet {
         let near = (cx - self.x).abs() < 280.0 && (cy - (self.y - self.body_h / 2.0)).abs() < 220.0;
         // Angry: hunt the cursor to snatch (a copy of) it
         if self.steal_enabled
+            && !self.manual
             && self.needs.angry()
             && self.steal_cd <= 0.0
             && self.cursor_cd <= 0.0
@@ -2465,6 +2476,7 @@ impl Pet {
         }
         // A fast cursor nearby startles the pet, then it gives chase
         else if self.chase_enabled
+            && !self.manual
             && near
             && cursor_speed > 1400.0
             && self.chase_cd <= 0.0
@@ -2692,10 +2704,12 @@ impl Pet {
     fn emit_hearts(&mut self, dt: f32, rng: &mut Rng) {
         self.emit -= dt;
         if self.emit <= 0.0 {
-            self.emit = 0.45;
-            let x = rng.range(-8.0, 3.0);
-            let vx = rng.range(-4.0, 4.0);
-            self.spawn(Glyph::Heart, x, -4.0, vx, -12.0, 1.3);
+            self.emit = 1.6;
+            if !self.particles.iter().any(|p| p.glyph == Glyph::Heart) {
+                let x = rng.range(-8.0, 3.0);
+                let vx = rng.range(-4.0, 4.0);
+                self.spawn(Glyph::Heart, x, -4.0, vx, -12.0, 1.3);
+            }
         }
     }
 
@@ -4211,6 +4225,18 @@ impl Pet {
         }
         if self.needs.begging() && self.beg_cd <= 0.0 {
             self.set_mode(Mode::Beg, rng.range(10.0, 16.0));
+            return;
+        }
+        if self.manual {
+            let r = rng.f32();
+            let (m, t) = if r < 0.55 {
+                (Mode::Idle, rng.range(2.0, 5.0))
+            } else if r < 0.85 || self.human {
+                (Mode::Sit, rng.range(3.0, 8.0))
+            } else {
+                (Mode::Loaf, rng.range(4.0, 10.0))
+            };
+            self.set_mode(m, t);
             return;
         }
         // A person who feels grubby goes for a bath without being asked.

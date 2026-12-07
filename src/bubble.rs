@@ -2,8 +2,10 @@ use std::f32::consts::PI;
 
 use windows_sys::Win32::Foundation::RECT;
 
+use windows_sys::Win32::Graphics::Gdi::HFONT;
+
 use crate::character::{blit_rows, rows_size};
-use crate::win::{PetWindow, WinKind};
+use crate::win::{self, EvKind, PetWindow, WinKind};
 
 pub const ICON_BATH: &[&str] = &[".B..B..B...", "..B..B..B..", "KKKKKKKKKKK", "KWWWWWWWWWK", ".KWWWWWWWK.", "..KK...KK.."];
 pub const ICON_GEAR: &[&str] = &[
@@ -40,6 +42,29 @@ pub struct Stat {
     /// 0..1
     pub value: f32,
     pub color: u32,
+    /// Small picture riding on the tip of the filled part, telling which stat this is.
+    pub icon: &'static [&'static str],
+}
+
+/// Stat icons: food, cleanliness, mood, affection.
+pub const STAT_FOOD: &[&str] = &["..KKK.K", ".KOOOKK", "KOHOOOK", ".KOOOKK", "..KKK.K"];
+pub const STAT_CLEAN: &[&str] = &["...K...", "..KBK..", ".KBBBK.", "KBHBBBK", "KBHBBBK", ".KBBBK.", "..KKK.."];
+pub const STAT_MOOD: &[&str] = &[".KKKKK.", "KYYYYYK", "KYKYKYK", "KYYYYYK", "KYKKKYK", "KYYYYYK", ".KKKKK."];
+pub const STAT_LOVE: &[&str] = &[".KK.KK.", "KRRKRRK", "KRHRRRK", "KRRRRRK", ".KRRRK.", "..KRK..", "...K..."];
+
+/// Room bar icons: create, join, room menu, leave.
+pub const ICON_CREATE: &[&str] = &["...KKK...", "...KHK...", "...KHK...", "KKKKHKKKK", "KHHHHHHHK", "KKKKHKKKK", "...KHK...", "...KHK...", "...KKK..."];
+pub const ICON_JOIN: &[&str] = &["....K....", "....KK...", "KKKKKHK..", "KHHHHHHK.", "KHHHHHHHK", "KHHHHHHK.", "KKKKKHK..", "....KK...", "....K...."];
+pub const ICON_ROOM: &[&str] = &["KKKKKKKKK", "KHHHHHHHK", "KKKKKKKKK", ".........", "KKKKKKKKK", "KHHHHHHHK", "KKKKKKKKK", ".........", "KKKKKKKKK", "KHHHHHHHK", "KKKKKKKKK"];
+pub const ICON_LEAVE: &[&str] = &["KK.....KK", "KHK...KHK", ".KHK.KHK.", "..KHKHK..", "...KHK...", "..KHKHK..", ".KHK.KHK.", "KHK...KHK", "KK.....KK"];
+
+/// A strip under the bubbles: an optional text field (or a line of info) and icon buttons.
+pub struct Bar {
+    /// Typing field with this hint, or None for a read-only info line.
+    pub hint: Option<&'static str>,
+    pub info: String,
+    /// (id, icon, color)
+    pub buttons: Vec<(u32, &'static [&'static str], u32)>,
 }
 
 pub struct BubbleItem {
@@ -63,6 +88,7 @@ pub struct BubbleMenu {
     win: PetWindow,
     items: Vec<Laid>,
     stats: Vec<Stat>,
+    stat_icons: Vec<(usize, usize, Vec<u32>)>,
     /// Radius of the innermost stat arc, arc thickness, gap between arcs.
     bars: (f32, f32, f32),
     /// Menu center in window coordinates.
@@ -74,6 +100,16 @@ pub struct BubbleMenu {
     closing: Option<f32>,
     hovered: Option<usize>,
     dirty: bool,
+    bar: Option<Bar>,
+    /// Bar rectangle (window coordinates), text field rectangle and button centers.
+    bar_rect: (f32, f32, f32, f32),
+    field: (f32, f32, f32, f32),
+    bar_buttons: Vec<(f32, f32)>,
+    bar_icons: Vec<(usize, usize, Vec<u32>)>,
+    hovered_bar: Option<usize>,
+    /// Text typed in the bar's field.
+    pub text: String,
+    font: HFONT,
 }
 
 const OPEN_TIME: f32 = 0.28;
@@ -83,15 +119,22 @@ const ARC_TO: f32 = 360.0;
 const STAGGER: f32 = 0.03;
 const CLOSE_TIME: f32 = 0.14;
 
+impl Drop for BubbleMenu {
+    fn drop(&mut self) {
+        win::delete_font(self.font);
+    }
+}
+
 impl BubbleMenu {
     /// `center`: pet center on screen; `pet`: pet size; `area`: work area to stay inside.
-    pub fn open(items: Vec<BubbleItem>, stats: Vec<Stat>, center: (f32, f32), pet: (f32, f32), area: RECT, k: f32) -> Self {
+    pub fn open(items: Vec<BubbleItem>, stats: Vec<Stat>, bar: Option<Bar>, center: (f32, f32), pet: (f32, f32), area: RECT, k: f32) -> Self {
         let n = items.len().max(1);
         let rb = 26.0 * k;
         // Center-to-center distance between neighbouring bubbles.
         let spacing = 2.0 * rb + 14.0 * k;
         let margin = rb + 12.0 * k;
-        let (thick, gap) = (5.0 * k, 3.0 * k);
+        // Wide enough gaps for the icon badges riding on the arcs.
+        let (thick, gap) = (6.0 * k, 10.0 * k);
         let r0 = 0.5 * (pet.0 * 0.9).max(pet.1) + 7.0 * k;
         let r_last = r0 + (stats.len().max(1) - 1) as f32 * (thick + gap);
         let inner = r_last + thick / 2.0 + rb + 10.0 * k;
@@ -180,11 +223,25 @@ impl BubbleMenu {
             y0 = y0.min(l.dy - pad);
             y1 = y1.max(l.dy + pad);
         }
-        let arc_out = r_last + thick;
+        let arc_out = r_last + 9.0 * k;
         x0 = x0.min(-arc_out - 2.0);
         x1 = x1.max(arc_out + 2.0);
         y0 = y0.min(-arc_out - 2.0);
         y1 = y1.max(thick * 2.0);
+        // The bar goes under everything, or over everything when the screen edge is too close.
+        let (bh, bpad) = (30.0 * k, 4.0 * k);
+        let nb = bar.as_ref().map_or(0, |b| b.buttons.len()) as f32;
+        let bw = (150.0 * k + nb * (bh + bpad)).max(if bar.as_ref().is_some_and(|b| b.hint.is_none()) { 200.0 * k + nb * (bh + bpad) } else { 0.0 });
+        let mut bar_rect = (0.0, 0.0, 0.0, 0.0);
+        if bar.is_some() {
+            let below = y1.max(pet.1 / 2.0) + 6.0 * k;
+            let by = if center.1 + below + bh + 4.0 < area.bottom as f32 { below } else { y0 - bh - 6.0 * k };
+            bar_rect = (-bw / 2.0, by, bw, bh);
+            x0 = x0.min(-bw / 2.0 - 4.0);
+            x1 = x1.max(bw / 2.0 + 4.0);
+            y0 = y0.min(by - 4.0);
+            y1 = y1.max(by + bh + 6.0);
+        }
         let (w, h) = ((x1 - x0).ceil() as i32, (y1 - y0).ceil() as i32);
         let mut left = (center.0 + x0).round() as i32;
         let mut top = (center.1 + y0).round() as i32;
@@ -195,9 +252,25 @@ impl BubbleMenu {
 
         let mut win = PetWindow::create(WinKind::Menu);
         win.resize(w, h);
+        let bar_rect = (bar_rect.0 + cx, bar_rect.1 + cy, bar_rect.2, bar_rect.3);
+        let mut bar_buttons = Vec::new();
+        let mut field = (0.0, 0.0, 0.0, 0.0);
+        if let Some(b) = &bar {
+            let r = bh / 2.0 - 3.0 * k;
+            let mut bx = bar_rect.0 + bar_rect.2 - bpad - r;
+            for _ in &b.buttons {
+                bar_buttons.push((bx, bar_rect.1 + bh / 2.0));
+                bx -= 2.0 * r + bpad;
+            }
+            bar_buttons.reverse();
+            let left = bar_rect.0 + bpad + 2.0 * k;
+            field = (left, bar_rect.1 + 4.0 * k, bx + r - left, bh - 8.0 * k);
+        }
+        let bar_icons = bar.as_ref().map_or(Vec::new(), |b| b.buttons.iter().map(|(_, ic, _)| icon_pixels(&Icon::Rows(ic), (16.0 * k) as usize)).collect());
         let mut m = BubbleMenu {
             win,
             items: laid,
+            stat_icons: stats.iter().map(|st| icon_pixels(&Icon::Rows(st.icon), 7 * (1.6 * k).round().max(2.0) as usize)).collect(),
             stats,
             bars: (r0, thick, gap),
             cx,
@@ -208,6 +281,14 @@ impl BubbleMenu {
             closing: None,
             hovered: None,
             dirty: true,
+            bar,
+            bar_rect,
+            field,
+            bar_buttons,
+            bar_icons,
+            hovered_bar: None,
+            text: String::new(),
+            font: win::font((13.0 * k) as i32, false),
         };
         m.render();
         m.win.present(left, top);
@@ -266,6 +347,7 @@ impl BubbleMenu {
             *c += dt;
         }
         self.hovered = if self.closing.is_none() { self.hit(cursor) } else { None };
+        self.hovered_bar = if self.closing.is_none() { self.bar_hit(cursor) } else { None };
         for (i, l) in self.items.iter_mut().enumerate() {
             let target = if Some(i) == self.hovered && l.item.enabled { 1.0 } else { 0.0 };
             let step = dt * 8.0;
@@ -274,8 +356,58 @@ impl BubbleMenu {
         self.dirty = true;
     }
 
+    fn bar_hit(&self, cursor: (f32, f32)) -> Option<usize> {
+        let (ox, oy) = self.origin();
+        let (x, y) = (cursor.0 - ox, cursor.1 - oy);
+        let r = self.bar_rect.3 / 2.0;
+        self.bar_buttons.iter().position(|(bx, by)| (x - bx).powi(2) + (y - by).powi(2) < r * r)
+    }
+
+    fn on_bar(&self, cursor: (f32, f32)) -> bool {
+        let (ox, oy) = self.origin();
+        let (x, y) = (cursor.0 - ox, cursor.1 - oy);
+        let (bx, by, bw, bh) = self.bar_rect;
+        self.bar.is_some() && x >= bx && x < bx + bw && y >= by && y < by + bh
+    }
+
+    /// A key typed while the menu has focus: edits the bar's field; Enter gives its first button.
+    pub fn key(&mut self, kind: EvKind) -> Option<u32> {
+        if !self.bar.as_ref().is_some_and(|b| b.hint.is_some()) {
+            return None;
+        }
+        self.dirty = true;
+        match kind {
+            EvKind::Char(0x0D) => return self.bar.as_ref().and_then(|b| b.buttons.first()).map(|b| b.0),
+            EvKind::Char(0x08) => {
+                self.text.pop();
+            }
+            EvKind::Char(0x16) => {
+                if let Some(t) = win::clipboard_text() {
+                    self.text.extend(t.chars().filter(|c| c.is_ascii_digit() || ".: ".contains(*c)).take(40usize.saturating_sub(self.text.len())));
+                }
+            }
+            EvKind::Char(c) => {
+                if let Some(ch) = char::from_u32(c as u32).filter(|ch| ch.is_ascii_digit() || ".: ".contains(*ch)) {
+                    if self.text.len() < 40 {
+                        self.text.push(ch);
+                    }
+                }
+            }
+            _ => {}
+        }
+        None
+    }
+
     /// Click inside the menu: returns the chosen item id, or None (closes on empty area).
     pub fn click(&mut self, cursor: (f32, f32)) -> Option<u32> {
+        if let Some(i) = self.bar_hit(cursor) {
+            let id = self.bar.as_ref().map(|b| b.buttons[i].0);
+            self.close();
+            return id;
+        }
+        if self.on_bar(cursor) {
+            return None;
+        }
         let hit = self.hit(cursor);
         self.close();
         let i = hit?;
@@ -326,6 +458,18 @@ impl BubbleMenu {
                     arc(buf, w, h, cx, cy, r, thick, a0, a0 + (a1 - a0) * v, st.color, status_alpha);
                 }
             }
+            // Icon badges on the tips, drawn after all arcs so none is cut by a neighbour.
+            for (i, st) in self.stats.iter().enumerate() {
+                let r = r0 + i as f32 * (thick + gap);
+                let a = a0 + (a1 - a0) * (st.value * fill).clamp(0.0, 1.0);
+                let (x, y) = (cx + a.cos() * r, cy + a.sin() * r);
+                let br = 8.5 * k;
+                disc(buf, w, h, x + k, y + 1.5 * k, br, 0xFF00_0000, 0.25 * status_alpha);
+                disc(buf, w, h, x, y, br, st.color, status_alpha);
+                disc(buf, w, h, x, y, br - 1.5 * k, 0xFFFF_FFFF, status_alpha);
+                let (iw, ih, ipx) = &self.stat_icons[i];
+                blit_scaled(buf, w, h, ipx, *iw, *ih, x, y, 1.0, status_alpha);
+            }
         }
         for (x, y, scale, p, i) in items {
             if scale <= 0.01 {
@@ -340,6 +484,51 @@ impl BubbleMenu {
             disc(buf, w, h, x, y, r - 3.0 * k, fill, alpha);
             let (iw, ih, ipx) = (&l.icon.0, &l.icon.1, &l.icon.2);
             blit_scaled(buf, w, h, ipx, *iw, *ih, x, y, scale, if l.item.enabled { 1.0 } else { 0.45 });
+        }
+        self.render_bar(status_alpha);
+    }
+
+    fn render_bar(&mut self, alpha: f32) {
+        let Some(bar) = &self.bar else { return };
+        if alpha <= 0.0 {
+            return;
+        }
+        let (w, h) = (self.win.w as usize, self.win.h as usize);
+        let k = self.k;
+        let (bx, by, bw, bh) = self.bar_rect;
+        let r = bh / 2.0;
+        let buf = self.win.buffer();
+        pill(buf, w, h, bx + 2.0 * k, by + 3.0 * k, bw, bh, 0xFF00_0000, 0.25 * alpha);
+        pill(buf, w, h, bx, by, bw, bh, 0xFF2B_2233, alpha);
+        pill(buf, w, h, bx + 2.0 * k, by + 2.0 * k, bw - 4.0 * k, bh - 4.0 * k, 0xFFFF_FFFF, alpha);
+        let (fx, fy, fw, fh) = self.field;
+        if bar.hint.is_some() {
+            pill(buf, w, h, fx, fy, fw, fh, 0xFFE8_EEF6, alpha);
+        }
+        let rb = r - 3.0 * k;
+        for (i, (cx, cy)) in self.bar_buttons.iter().enumerate() {
+            let hot = self.hovered_bar == Some(i);
+            let color = bar.buttons[i].2;
+            disc(buf, w, h, *cx, *cy, rb + if hot { 1.5 * k } else { 0.0 }, color, alpha);
+            let (iw, ih, ipx) = &self.bar_icons[i];
+            blit_scaled(buf, w, h, ipx, *iw, *ih, *cx, *cy, 1.0, alpha);
+        }
+        let (text, color) = match bar.hint {
+            Some(hint) if self.text.is_empty() => (hint.to_string(), 0x9A90A6),
+            Some(_) => (format!("{}{}", self.text, if (self.t * 2.0) as i32 % 2 == 0 { "|" } else { "" }), 0x2B2233),
+            None => (bar.info.clone(), 0x2B2233),
+        };
+        let (_, th) = win::measure_text(self.win.dc(), self.font, &text, 2000);
+        let tx = (fx + 8.0 * k) as i32;
+        let ty = (fy + (fh - th as f32) / 2.0) as i32;
+        let clip = RECT { left: tx, top: ty, right: (fx + fw - 4.0 * k) as i32, bottom: ty + th + 1 };
+        win::draw_text(self.win.dc(), self.font, &text, clip, color);
+        // GDI clears the alpha of the pixels it draws: the field area is opaque.
+        let buf = self.win.buffer();
+        for y in clip.top.max(0)..clip.bottom.min(h as i32) {
+            for x in clip.left.max(0)..clip.right.min(w as i32) {
+                buf[y as usize * w + x as usize] |= 0xFF00_0000;
+            }
         }
     }
 }
@@ -408,6 +597,25 @@ fn blend(dst: &mut u32, color: u32, a: f32) {
     };
     let da = ((*dst >> 24) & 0xFF) as f32 * inv + 255.0 * a;
     *dst = ((da.min(255.0)) as u32) << 24 | ch(16) << 16 | ch(8) << 8 | ch(0);
+}
+
+/// Antialiased rounded strip (fully rounded ends).
+#[allow(clippy::too_many_arguments)]
+fn pill(buf: &mut [u32], w: usize, h: usize, x: f32, y: f32, pw: f32, ph: f32, color: u32, alpha: f32) {
+    let r = ph / 2.0;
+    let (x0, x1) = ((x.floor() as i32).max(0), ((x + pw).ceil() as i32).min(w as i32 - 1));
+    let (y0, y1) = ((y.floor() as i32).max(0), ((y + ph).ceil() as i32).min(h as i32 - 1));
+    for py in y0..=y1 {
+        for px in x0..=x1 {
+            let (fx, fy) = (px as f32 + 0.5, py as f32 + 0.5);
+            let cx = fx.clamp(x + r, x + pw - r);
+            let d = ((fx - cx).powi(2) + (fy - (y + r)).powi(2)).sqrt();
+            let cov = (r - d + 0.5).clamp(0.0, 1.0);
+            if cov > 0.0 {
+                blend(&mut buf[py as usize * w + px as usize], color, cov * alpha);
+            }
+        }
+    }
 }
 
 /// Antialiased filled circle.
@@ -500,11 +708,13 @@ mod preview {
                 its.push(BubbleItem { id: i.id, icon, enabled: i.enabled, color: i.color });
             }
             let stats = vec![
-                Stat { value: 0.55, color: 0xFFF4_A259 },
-                Stat { value: 0.9, color: 0xFF5A_A9E6 },
-                Stat { value: 0.3, color: 0xFFFF_7EB6 },
+                Stat { value: 0.55, color: 0xFFF4_A259, icon: STAT_FOOD },
+                Stat { value: 0.9, color: 0xFF5A_A9E6, icon: STAT_CLEAN },
+                Stat { value: 0.3, color: 0xFFFF_7EB6, icon: STAT_MOOD },
+                Stat { value: 0.7, color: 0xFFFF_4D6D, icon: STAT_LOVE },
             ];
-            let mut m = BubbleMenu::open(its, stats, center, (96.0, 68.0), area, 1.25);
+            let bar = Bar { hint: Some("Mã PIN hoặc IP + PIN"), info: String::new(), buttons: vec![(1, ICON_JOIN, 0xFF5A_A9E6), (2, ICON_CREATE, 0xFF3F_9E52)] };
+            let mut m = BubbleMenu::open(its, stats, Some(bar), center, (96.0, 68.0), area, 1.25);
             m.t = 5.0;
             m.items[1].hover = 1.0;
             m.render();

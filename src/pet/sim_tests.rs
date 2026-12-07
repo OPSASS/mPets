@@ -933,3 +933,16 @@ fn a_loved_pet_cheers_up_by_the_cursor_and_a_disliked_one_keeps_away() {
         }
     }
 }
+
+#[test]
+fn a_steered_pet_stays_put_until_told() {
+    for human in [false, true] {
+        let mut s = Sim::new(human);
+        s.pet.manual = true;
+        s.run(3.0, |_, _, _, _| {});
+        let x0 = s.pet.x;
+        let mut moved = 0.0f32;
+        s.run(90.0, |pet, _, _, _| moved = moved.max((pet.x - x0).abs()));
+        assert!(moved < 40.0, "human {human}: wandered {moved} px");
+    }
+}

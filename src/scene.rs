@@ -583,33 +583,183 @@ art!(gamepad, || {
     c.done()
 });
 
-const HEART: [&str; 8] = [".KKK.KKK.", "KxxxKxxxK", "KxxxxxxxK", "KxxxxxxxK", ".KxxxxxK.", "..KxxxK..", "...KxK...", "....K...."];
+/// Feelings the pet can show in a small bubble above its head (also sent between pets).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Emote {
+    Happy,
+    Laugh,
+    Love,
+    Shy,
+    Cool,
+    Surprised,
+    Sad,
+    Cry,
+    Angry,
+    Sleepy,
+    Hungry,
+    Sick,
+    Heart,
+}
 
-// Affection bar: five hearts, `i` half hearts filled (0..=10).
-arts!(heart_bar, 11, |i| {
-    let mut c = Canvas::new(5 * 10 - 1, 8);
-    for k in 0..5 {
-        for (y, row) in HEART.iter().enumerate() {
-            for (x, ch) in row.bytes().enumerate() {
-                let filled = k * 2 + if x <= 4 { 1 } else { 2 } <= i;
-                let ink = match ch {
-                    b'K' => b'K',
-                    b'x' if filled && (x, y) == (2, 2) => b'H',
-                    b'x' if filled => b'R',
-                    b'x' => b'G',
-                    _ => continue,
-                };
-                c.put((k * 10 + x) as i32, y as i32, ink);
+impl Emote {
+    pub const ALL: [Emote; 13] = [
+        Emote::Happy,
+        Emote::Laugh,
+        Emote::Love,
+        Emote::Shy,
+        Emote::Cool,
+        Emote::Surprised,
+        Emote::Sad,
+        Emote::Cry,
+        Emote::Angry,
+        Emote::Sleepy,
+        Emote::Hungry,
+        Emote::Sick,
+        Emote::Heart,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Emote::Happy => "Vui vẻ",
+            Emote::Laugh => "Cười lớn",
+            Emote::Love => "Yêu quá",
+            Emote::Shy => "Ngại ngùng",
+            Emote::Cool => "Ngầu",
+            Emote::Surprised => "Ngạc nhiên",
+            Emote::Sad => "Buồn",
+            Emote::Cry => "Khóc",
+            Emote::Angry => "Giận",
+            Emote::Sleepy => "Buồn ngủ",
+            Emote::Hungry => "Đói",
+            Emote::Sick => "Mệt",
+            Emote::Heart => "Trái tim",
+        }
+    }
+
+    pub fn index(self) -> usize {
+        Emote::ALL.iter().position(|e| *e == self).unwrap_or(0)
+    }
+
+    pub fn from_index(i: usize) -> Option<Emote> {
+        Emote::ALL.get(i).copied()
+    }
+}
+
+/// Filled disc of radius `r` around (8, 8) with a one-dot black outline just outside it.
+fn round(c: &mut Canvas, r: f32, fill: u8) {
+    let inside = |x: i32, y: i32| ((x as f32 - 8.0).powi(2) + (y as f32 - 8.0).powi(2)).sqrt() <= r - 1.0;
+    for y in 0..17 {
+        for x in 0..17 {
+            if inside(x, y) {
+                c.put(x, y, fill);
+            } else if [(1, 0), (-1, 0), (0, 1), (0, -1)].iter().any(|(dx, dy)| inside(x + dx, y + dy)) {
+                c.put(x, y, b'K');
             }
         }
+    }
+}
+
+// Emote bubbles: a white bubble with a round face (or a big heart) inside, tail at the bottom.
+arts!(emote_art, 13, |i| {
+    let e = Emote::ALL[i];
+    let mut c = Canvas::new(17, 19);
+    round(&mut c, 8.4, b'H');
+    c.rect(7, 16, 10, 17, b'H').put(6, 16, b'K').put(10, 16, b'K');
+    c.rect(7, 17, 9, 18, b'K').put(8, 18, b'K');
+    if e == Emote::Heart {
+        c.blit(4, 4, &[".KKK.KKK.", "KRRRKRRRK", "KRHRRRRRK", "KRRRRRRRK", ".KRRRRRK.", "..KRRRK..", "...KRK...", "....K...."]);
+        return c.done();
+    }
+    let skin = match e {
+        Emote::Angry => b'R',
+        Emote::Sick => b'L',
+        _ => b'Y',
+    };
+    round(&mut c, 5.6, skin);
+    let (l, r) = (5, 10);
+    match e {
+        Emote::Happy => {
+            c.blit(l, 6, &["K", "K"]);
+            c.blit(r + 1, 6, &["K", "K"]);
+            c.blit(5, 10, &["K.....K", ".KKKKK."]);
+        }
+        Emote::Laugh => {
+            c.blit(l - 1, 6, &[".K.", "K.K"]);
+            c.blit(r, 6, &[".K.", "K.K"]);
+            c.blit(5, 9, &["KKKKKKK", ".KRRRK.", "..KKK.."]);
+        }
+        Emote::Love => {
+            c.blit(l - 1, 5, &["R.R", "RRR", ".R."]);
+            c.blit(r, 5, &["R.R", "RRR", ".R."]);
+            c.blit(6, 10, &["K...K", ".KKK."]);
+        }
+        Emote::Shy => {
+            c.blit(l - 1, 6, &["K.K", ".K."]);
+            c.blit(r, 6, &["K.K", ".K."]);
+            c.rect(4, 9, 6, 10, b'P').rect(11, 9, 13, 10, b'P');
+            c.blit(7, 10, &["KKK"]);
+        }
+        Emote::Cool => {
+            c.blit(3, 5, &["KKKKKKKKKKK", ".KHKKKKHKK.", "..KK...KK.."]);
+            c.blit(6, 10, &["....K", "KKKK."]);
+        }
+        Emote::Surprised => {
+            c.blit(l, 5, &["K", "K"]);
+            c.blit(r + 1, 5, &["K", "K"]);
+            c.blit(7, 9, &[".K.", "K.K", ".K."]);
+        }
+        Emote::Sad => {
+            c.blit(l - 1, 5, &["K..", ".K."]);
+            c.blit(r, 5, &["..K", ".K."]);
+            c.blit(l, 7, &["K"]);
+            c.blit(r + 1, 7, &["K"]);
+            c.blit(5, 10, &[".KKKKK.", "K.....K"]);
+        }
+        Emote::Cry => {
+            c.blit(l - 1, 6, &["KKK"]);
+            c.blit(r, 6, &["KKK"]);
+            c.blit(l - 1, 7, &["B", "B", "B", "B"]);
+            c.blit(r + 2, 7, &["B", "B", "B", "B"]);
+            c.blit(6, 9, &[".KKK.", "K...K"]);
+        }
+        Emote::Angry => {
+            c.blit(l - 1, 5, &["K..", ".KK"]);
+            c.blit(r, 5, &["..K", "KK."]);
+            c.blit(l, 7, &["K"]);
+            c.blit(r + 1, 7, &["K"]);
+            c.blit(5, 10, &[".KKKKK.", "K.....K"]);
+            c.blit(12, 1, &["R.R", "...", "R.R"]);
+        }
+        Emote::Sleepy => {
+            c.blit(l - 1, 7, &["KKK"]);
+            c.blit(r, 7, &["KKK"]);
+            c.blit(7, 10, &["KK"]);
+            c.blit(11, 0, &["BBBB", "..B.", ".B..", "BBBB"]);
+        }
+        Emote::Hungry => {
+            c.blit(l, 5, &["K", "K"]);
+            c.blit(r + 1, 5, &["K", "K"]);
+            c.blit(5, 9, &["KKKKKKK", ".KPPK..", "..KK.B.", ".....B."]);
+        }
+        Emote::Sick => {
+            c.blit(l - 1, 6, &["KKK"]);
+            c.blit(r, 6, &["KKK"]);
+            c.blit(5, 9, &[".K.K.K.", "K.K.K.K"]);
+            c.blit(13, 4, &["B", "B"]);
+        }
+        Emote::Heart => {}
     }
     c.done()
 });
 
-/// The affection bar (0..100) as a view whose bottom center sits at (x, y), `ps` screen px per dot.
-pub fn hearts_view(affection: f32, x: f32, y: f32, ps: f32) -> View {
-    let half = ((affection / 10.0).round() as usize).min(10);
-    let mut v = View::single(heart_bar(half), 7_000 + half as u32, x, y);
+/// Pixel rows of an emote bubble (also used as a menu icon).
+pub fn emote_rows(e: Emote) -> &'static [&'static str] {
+    emote_art(e.index())
+}
+
+/// An emote bubble whose bottom center sits at (x, y), `ps` screen px per dot.
+pub fn emote_view(e: Emote, x: f32, y: f32, ps: f32) -> View {
+    let mut v = View::single(emote_art(e.index()), 7_100 + e.index() as u32, x, y);
     v.layer = Layer::Front;
     v.ps = ps;
     v
@@ -1161,12 +1311,15 @@ mod preview {
 }
 
 #[cfg(test)]
-mod hearts {
+mod emotes {
     #[test]
-    fn the_bar_fills_by_half_hearts() {
-        let filled = |i: usize| super::heart_bar(i).iter().map(|r| r.bytes().filter(|&c| c == b'R' || c == b'H').count()).sum::<usize>();
-        assert_eq!(filled(0), 0);
-        assert!((1..=10).all(|i| filled(i) > filled(i - 1)));
-        assert_eq!(filled(10), filled(2) * 5);
+    fn every_emote_has_its_own_picture() {
+        use super::Emote;
+        let arts: Vec<_> = Emote::ALL.iter().map(|e| super::emote_art(e.index())).collect();
+        for (i, a) in arts.iter().enumerate() {
+            assert!(a.iter().all(|r| r.len() == 17));
+            assert!(arts[..i].iter().all(|b| b != a));
+            assert_eq!(Emote::from_index(i), Some(Emote::ALL[i]));
+        }
     }
 }

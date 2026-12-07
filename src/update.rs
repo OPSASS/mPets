@@ -174,7 +174,7 @@ fn fetch_latest() -> Result<Option<Release>, String> {
     Ok(is_newer(&rel.version, env!("CARGO_PKG_VERSION")).then_some(rel))
 }
 
-fn sha256(data: &[u8]) -> Option<[u8; 32]> {
+pub(crate) fn sha256(data: &[u8]) -> Option<[u8; 32]> {
     let mut out = [0u8; 32];
     // SAFETY: the SHA-256 pseudo-handle needs no setup; input and output buffers are valid.
     let st = unsafe { BCryptHash(BCRYPT_SHA256_ALG_HANDLE, std::ptr::null(), 0, data.as_ptr(), data.len() as u32, out.as_mut_ptr(), 32) };

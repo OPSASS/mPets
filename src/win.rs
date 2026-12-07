@@ -948,6 +948,40 @@ pub fn message(owner: HWND, text: &str) {
     unsafe { MessageBoxW(owner, t.as_ptr(), c.as_ptr(), MB_OK | MB_ICONINFORMATION) };
 }
 
+/// Visible top-level windows of a process.
+pub fn windows_of(pid: u32) -> Vec<usize> {
+    unsafe extern "system" fn cb(h: HWND, lp: LPARAM) -> BOOL {
+        // SAFETY: `lp` is the (pid, list) pair owned by `windows_of` for the duration of the call.
+        let (pid, out) = unsafe { &mut *(lp as *mut (u32, Vec<usize>)) };
+        let mut p = 0u32;
+        unsafe { GetWindowThreadProcessId(h, &mut p) };
+        if p == *pid && unsafe { IsWindowVisible(h) } != 0 && unsafe { GetWindow(h, GW_OWNER) }.is_null() {
+            out.push(h as usize);
+        }
+        1
+    }
+    let mut ctx = (pid, Vec::new());
+    unsafe { EnumWindows(Some(cb), &mut ctx as *mut (u32, Vec<usize>) as LPARAM) };
+    ctx.1
+}
+
+/// Moves a window and keeps it above normal windows.
+pub fn place_topmost(hwnd: usize, x: i32, y: i32, w: i32, h: i32) {
+    unsafe { SetWindowPos(hwnd as HWND, HWND_TOPMOST, x, y, w, h, SWP_NOACTIVATE) };
+}
+
+/// Asks a window to close.
+pub fn close_window(hwnd: usize) {
+    unsafe { PostMessageW(hwnd as HWND, WM_CLOSE, 0, 0) };
+}
+
+/// Yes/No question; true when the user picks Yes.
+pub fn ask(owner: HWND, text: &str) -> bool {
+    let t = wide(text);
+    let c = wide("MPets");
+    unsafe { MessageBoxW(owner, t.as_ptr(), c.as_ptr(), MB_YESNO | MB_ICONQUESTION) == IDYES }
+}
+
 /// Wakes the main loop from another thread.
 pub fn post_wake(hwnd: usize) {
     unsafe { PostMessageW(hwnd as HWND, WM_WAKE, 0, 0) };
