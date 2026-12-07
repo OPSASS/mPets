@@ -1,7 +1,8 @@
 use super::*;
 use crate::bubble::{self, Bar};
 use crate::lan::{self, Event, Finder, Lan, Member, ORDER_HEART, ORDER_PET};
-use crate::cinema::Cinema;
+use crate::cinema::{Cinema, Invite, Out};
+use crate::pad::{Pad, PadKey, PadOut};
 use crate::nametag::NameTag;
 
 /// Menu ids for the LAN menu: `LAN0 + member * PER + action`; member 0 means everyone.
@@ -18,13 +19,31 @@ const A_EMOTE: u32 = 20;
 pub(crate) const LAN_ROOM: u32 = 760;
 const LAN_LEAVE: u32 = 761;
 const LAN_HOME: u32 = 763;
-const LAN_AUTO: u32 = 764;
-const LAN_MANUAL: u32 = 765;
 pub(crate) const LAN_CREATE: u32 = 766;
 pub(crate) const LAN_QUICK: u32 = 767;
 const LAN_MENU: u32 = 768;
+/// Toggles steering the pet by hand (also outside a room).
+pub(crate) const LAN_STEER: u32 = 769;
 pub(crate) const LAN_LAST: u32 = 769;
 
+/// Steering another pet: walk left, walk right (each lasts a moment, resent while held), jump, sit.
+const ORDER_LEFT: lan::Order = 1100;
+const ORDER_RIGHT: lan::Order = 1101;
+const ORDER_JUMP: lan::Order = 1102;
+const ORDER_DOWN: lan::Order = 1103;
+/// Steps of a pet steered from another computer: up, down (the other steering orders above
+/// keep their old meaning so older builds still understand them).
+const ORDER_NORTH: lan::Order = 1104;
+const ORDER_SOUTH: lan::Order = 1105;
+/// Pixels a pet moves per steering order from another computer (sent every 0.2 s).
+const REMOTE_STEP: f32 = 40.0;
+const A_STEER: u32 = 34;
+/// Pranks on that pet's user: A_PRANK + i.
+const A_PRANK: u32 = 35;
+/// Orders `ORDER_PRANK + i` make the other pet play prank `i` on its own user.
+const ORDER_PRANK: lan::Order = 1200;
+const PRANKS: [&str; 3] = ["nghịch chuột", "phá màn hình", "đuổi chuột"];
+const PRANK_LABELS: [&str; 3] = ["Nghịch chuột", "Phá màn hình", "Đuổi chuột"];
 /// Orders `ORDER_EMOTE + i` show emote `i` on the other pet.
 const ORDER_EMOTE: lan::Order = 2000;
 /// What other users may make our pet do; nothing else is ever run from the network.
@@ -61,11 +80,21 @@ pub(crate) struct Net {
     /// Our pet is over at this member's screen until this time.
     pub away: Option<(u8, f64)>,
     /// A video to open at this time.
-    movie: Option<(String, f64)>,
+    pub invite: Option<Invite>,
     /// Rate limit for affection coming in over the network.
     heart_t: f64,
     /// Member ids at the last update, to tell who came and went.
     seen: Vec<u8>,
+    /// The pet the interaction bubbles act on.
+    pub target: u8,
+    /// PIN typed to join the current room (guests are not told the PIN by the host).
+    pub room_pin: Option<String>,
+    /// Until then our pet may grab the real cursor even when that is off (a prank from the room).
+    pub prank_until: f64,
+    /// Steering pad beside the pet in manual mode.
+    pub pad: Option<Pad>,
+    /// Pad steering another member's pet, and when the held arrow was last sent.
+    pub remote_pad: Option<(u8, Pad, f64)>,
     /// Listens for rooms on the network while the pet menu offers to join one.
     finder: Option<(Finder, f64)>,
     /// Quick join with a PIN only: the PIN, rooms already tried, give-up time, last error.
@@ -92,6 +121,17 @@ fn rps_result(a: usize, b: usize) -> i32 {
         0 => 0,
         2 => 1,
         _ => -1,
+    }
+}
+
+/// The steering order for an arrow of the gamepad.
+fn move_order(key: PadKey) -> Option<lan::Order> {
+    match key {
+        PadKey::Left => Some(ORDER_LEFT),
+        PadKey::Right => Some(ORDER_RIGHT),
+        PadKey::Up => Some(ORDER_NORTH),
+        PadKey::Down => Some(ORDER_SOUTH),
+        _ => None,
     }
 }
 
@@ -193,6 +233,7 @@ impl App {
                 Err(e) => win::message(self.win.hwnd, &format!("Không mở được phòng: {e}")),
             },
             room::Choice::Join { addr, pin } => {
+                self.net.room_pin = Some(pin.clone());
                 self.net.lan = Some(Lan::join(addr, &pin, self.lan_member(), wake));
                 self.pet_says("Đang vào phòng...".into());
             }
@@ -216,12 +257,8 @@ impl App {
     /// Processes room events and timers; runs every tick, even while the pet is away.
     pub(crate) fn lan_tick(&mut self, dt: f32) {
         let now = self.now();
-        if let Some((url, at)) = &self.net.movie {
-            if now >= *at {
-                let url = url.clone();
-                self.net.movie = None;
-                self.open_cinema(&url);
-            }
+        if self.net.invite.as_ref().is_some_and(|i| now > i.until) {
+            self.net.invite = None;
         }
         if self.net.away.is_some_and(|(_, until)| now > until + 10.0) {
             self.come_home();
@@ -235,7 +272,7 @@ impl App {
             v.tag.place(f.pet.x, f.pet.y - f.pet.body_h() - 6.0);
         }
         self.quick_join_tick(now);
-        if self.net.cinema.as_mut().is_some_and(|c| !c.tick()) {
+        if self.net.cinema.as_mut().is_some_and(|c| !c.tick(dt)) {
             self.net.cinema = None;
         }
         let Some(lan) = &mut self.net.lan else { return };
@@ -311,16 +348,17 @@ impl App {
             }
             Event::Chat { from, text, all } => {
                 let who = self.lan_name(from);
-                self.pet_says(if all { format!("{who} nhắn cả phòng: {text}") } else { format!("{who}: {text}") });
+                let _ = all;
+                self.pet_says(format!("{who}: {text}"));
             }
             Event::Order { from, order } => self.remote_order(from, order, now),
             Event::Movie { from, url, delay_ms } => {
+                // Each computer decides: a note with a tick to watch and a cross to skip.
                 let who = self.lan_name(from);
-                let ok = trusted_video(&url) || win::ask(self.win.hwnd, &format!("{who} muốn cả phòng cùng xem:\n{url}\n\nMở link này?"));
-                if ok {
-                    self.net.movie = Some((url, now + delay_ms as f64 / 1000.0));
-                    self.pet_says(format!("{who} mời xem phim, sắp chiếu!"));
-                }
+                let area = self.world.monitor_at(self.pet.x as i32, self.pet.y as i32 - 1).map_or(self.world.virt, |m| m.work);
+                let head = (self.pet.x, self.pet.y - self.pet.body_h());
+                self.net.invite = Some(Invite::new(&who, &url, delay_ms == 1, trusted_video(&url), head, area, self.win.dpi_scale(), now + 60.0));
+                self.show_emote(Emote::Surprised);
             }
             Event::Game { from, text } => self.remote_game(from, &text),
             Event::Visit { from, look } => {
@@ -356,6 +394,21 @@ impl App {
     fn remote_order(&mut self, from: u8, order: lan::Order, now: f64) {
         let who = self.net.lan.as_ref().map(|l| l.name_of(from)).unwrap_or_default();
         match order {
+            o if (ORDER_PRANK..ORDER_PRANK + PRANKS.len() as u16).contains(&o) => {
+                let i = o - ORDER_PRANK;
+                if i == 0 {
+                    self.net.prank_until = now + 40.0;
+                }
+                self.pet.prank(i as u8, &mut self.props, &mut self.mis);
+                self.show_emote(Emote::Laugh);
+                self.pet_says(format!("{who} xúi mình {} nè, hihi!", PRANKS[i as usize]));
+            }
+            ORDER_LEFT => self.pet.steer_step(-1.0, 0.0, REMOTE_STEP),
+            ORDER_RIGHT => self.pet.steer_step(1.0, 0.0, REMOTE_STEP),
+            ORDER_NORTH => self.pet.steer_step(0.0, -1.0, REMOTE_STEP),
+            ORDER_SOUTH => self.pet.steer_step(0.0, 1.0, REMOTE_STEP),
+            ORDER_JUMP => self.pet.steer_jump(),
+            ORDER_DOWN => self.pet.steer_down(),
             ORDER_PET => {
                 self.pet.set_happy(2.0);
                 self.show_emote(Emote::Love);
@@ -463,7 +516,13 @@ impl App {
         self.pet.manual = on;
         if on {
             self.pet.command_pose(Mode::Sit, &mut self.props, &mut self.mis);
-            self.pet_says("Mình đứng yên chờ lệnh nhé.".into());
+            let mut pad = Pad::new(self.win.dpi_scale());
+            let side = self.ch.body_px().0 / 2.0 + pad.width() / 2.0 + 10.0 * self.win.dpi_scale();
+            self.drop_pad(&mut pad, self.pet.x + side);
+            self.net.pad = Some(pad);
+            self.pet_says("Bấm nút trên tay cầm, hoặc bấm vào nó rồi dùng phím mũi tên nhé.".into());
+        } else {
+            self.net.pad = None;
         }
     }
 
@@ -471,25 +530,188 @@ impl App {
     /// room, its PIN and IP (host) or name, the room menu and leave.
     pub(crate) fn lan_bar(&mut self) -> Bar {
         let now = self.now();
+        // Auto / steer-by-hand switch, lit while steering.
+        let steer = (LAN_STEER, bubble::ICON_PAD, if self.pet.manual { 0xFFFF_B703 } else { 0xFFC8_C8CC });
         match &self.net.lan {
             None => {
                 if self.net.finder.as_ref().is_none_or(|(_, until)| now > *until) {
                     self.net.finder = Some((Finder::start(), now + 120.0));
                 }
                 Bar {
-                    hint: Some("Mã PIN hoặc IP + PIN"),
+                    hint: Some("Nhập mã PIN"),
                     info: String::new(),
+                    tap: None,
                     buttons: vec![(LAN_QUICK, bubble::ICON_JOIN, 0xFF5A_A9E6), (LAN_CREATE, bubble::ICON_CREATE, 0xFF3F_9E52)],
                 }
             }
-            Some(lan) if lan.me == 0 => Bar { hint: None, info: "Đang vào phòng".into(), buttons: vec![(LAN_LEAVE, bubble::ICON_LEAVE, 0xFFFF_4D6D)] },
+            Some(lan) if lan.me == 0 => Bar { hint: None, info: "Đang vào phòng".into(), tap: None, buttons: vec![(LAN_LEAVE, bubble::ICON_LEAVE, 0xFFFF_4D6D)] },
             Some(lan) => {
-                let info = match &lan.pin {
-                    Some(pin) => format!("PIN {pin}   IP {}   {}/{}", self.net.ip.as_deref().unwrap_or("?"), lan.members.len(), lan::MAX_PETS),
-                    None => format!("Phòng của {}   {}/{}", lan.room_name(), lan.members.len(), lan::MAX_PETS),
-                };
-                Bar { hint: None, info, buttons: vec![(LAN_MENU, bubble::ICON_ROOM, 0xFF8E_6BD9), (LAN_LEAVE, bubble::ICON_LEAVE, 0xFFFF_4D6D)] }
+                // The PIN box keeps showing the room's PIN; clicking it opens the room menu.
+                let pin = lan.pin.clone().or_else(|| self.net.room_pin.clone()).unwrap_or_default();
+                let info = format!("PIN {pin}   {}/{}", lan.members.len(), lan::MAX_PETS);
+                Bar { hint: None, info, tap: Some(LAN_MENU), buttons: vec![steer, (LAN_LEAVE, bubble::ICON_LEAVE, 0xFFFF_4D6D)] }
             }
+        }
+    }
+
+    /// Drops the gamepad from the top of the screen, beside `x`.
+    fn drop_pad(&self, pad: &mut Pad, x: f32) {
+        let area = self.world.monitor_at(self.pet.x as i32, self.pet.y as i32 - 1).map_or(self.world.virt, |m| m.work);
+        let half = pad.width() / 2.0;
+        pad.drop_at(x.clamp(area.left as f32 + half, area.right as f32 - half), area.top as f32);
+    }
+
+    /// Lets the gamepads fall, and keeps the pet walking while an arrow is held.
+    pub(crate) fn steer_tick(&mut self, dt: f32) {
+        let now = self.now();
+        if self.net.remote_pad.is_some() && self.net.lan.as_ref().is_none_or(|l| l.me == 0) {
+            self.net.remote_pad = None;
+        }
+        if !self.pet.manual {
+            self.net.pad = None;
+        }
+        let floor = self.world.monitor_at(self.pet.x as i32, self.pet.y as i32 - 1).map_or(self.world.virt, |m| m.work).bottom as f32;
+        let world = &self.world;
+        let land = |x: f32, b0: f32, b1: f32| world.find_landing(x, b0, b1).map(|s| s.y as f32);
+        if let Some((to, pad, sent)) = &mut self.net.remote_pad {
+            pad.step(dt, land, floor);
+            let order = pad.pressed().and_then(move_order);
+            if let (Some(o), Some(lan)) = (order.filter(|_| now - *sent > 0.2), &self.net.lan) {
+                lan.order(*to, o);
+                *sent = now;
+            }
+        }
+        if let Some(pad) = &mut self.net.pad {
+            pad.step(dt, land, floor);
+            if let Some((dx, dy)) = pad.pressed().and_then(PadKey::dir) {
+                self.pet.steer_step(dx, dy, 24.0);
+            }
+        }
+    }
+
+    /// A gamepad needs smooth frames while it falls or is dragged.
+    pub(crate) fn pads_busy(&self) -> bool {
+        self.net.pad.as_ref().is_some_and(|p| p.busy()) || self.net.remote_pad.as_ref().is_some_and(|p| p.1.busy())
+    }
+
+    pub(crate) fn pad_dragging(&self) -> bool {
+        self.net.pad.as_ref().is_some_and(|p| p.dragging()) || self.net.remote_pad.as_ref().is_some_and(|p| p.1.dragging())
+    }
+
+    /// Opens the trash bin lid under a dragged gamepad; true when it was let go into the bin.
+    fn pad_bin(&mut self, out: PadOut) -> bool {
+        match out {
+            PadOut::Drag(x, y) => {
+                let open = self.props.bin_hit(x, y);
+                if let Some(b) = &mut self.props.bin {
+                    b.open = open;
+                }
+                false
+            }
+            PadOut::Drop(x, y) => {
+                if let Some(b) = &mut self.props.bin {
+                    b.open = false;
+                }
+                let binned = self.props.bin_hit(x, y);
+                if binned {
+                    self.sound.play(Sfx::Drop);
+                }
+                binned
+            }
+            _ => false,
+        }
+    }
+
+    /// Picks which pet of the room the interaction bubbles act on: asks by name when there are
+    /// several. False when nobody was picked.
+    pub(crate) fn pick_friend(&mut self) -> bool {
+        let Some(lan) = self.net.lan.as_ref().filter(|l| l.me != 0) else { return false };
+        let others: Vec<(u8, String)> = lan.members.iter().filter(|m| m.id != lan.me).map(|m| (m.id, m.name.clone())).collect();
+        let to = match others.len() {
+            0 => {
+                self.pet_says("Phòng chưa có ai khác.".into());
+                return false;
+            }
+            1 => others[0].0,
+            _ => {
+                let mut items = vec![Item::Info("Tương tác với ai?".into()), Item::Sep];
+                items.extend(others.iter().map(|(id, name)| Item::Cmd(*id as u32, name.as_str(), self.net.target == *id)));
+                match win::popup_menu(self.win.hwnd, &items) {
+                    0 => return false,
+                    id => id as u8,
+                }
+            }
+        };
+        self.net.target = to;
+        true
+    }
+
+    /// Bubbles for the picked pet: pet, heart, feed, bath, bed, ball, steer, pranks, visit, chat.
+    pub(crate) fn friend_items(&self) -> Vec<bubble::BubbleItem> {
+        let base = LAN0 + self.net.target as u32 * PER;
+        let item = |a: u32, icon: &'static [&'static str], color: u32| bubble::BubbleItem { id: base + a, icon: Icon::Rows(icon), enabled: true, color };
+        let control = |c: u32| A_CONTROL + REMOTE.iter().position(|r| r.0 == c).unwrap_or(0) as u32;
+        vec![
+            item(A_PET, bubble::ICON_CARE, 0xFFFF_7EB6),
+            item(A_HEART, scene::emote_rows(Emote::Heart), 0xFFFF_4D6D),
+            item(control(cmd::FEED), props::BOWL_FULL, 0xFFF4_A259),
+            item(control(cmd::BATH), bubble::ICON_BATH, 0xFF5A_A9E6),
+            item(control(cmd::SLEEP), bubble::ICON_BED, 0xFF9A_7BD0),
+            item(control(cmd::THROW_BALL), props::BALL, 0xFFFF_B703),
+            item(A_STEER, bubble::ICON_PAD, 0xFF7C_E38B),
+            item(A_PRANK, bubble::ICON_CURSOR, 0xFF5A_A9E6),
+            item(A_PRANK + 1, bubble::ICON_SCRATCH, 0xFFFF_4D6D),
+            item(A_PRANK + 2, bubble::ICON_PAW, 0xFFF4_A259),
+            item(A_VISIT, bubble::ICON_JOIN, 0xFF3F_9E52),
+            item(A_CHAT, bubble::ICON_TALK, 0xFF5A_A9E6),
+        ]
+    }
+
+    /// The line under the interaction bubbles: who they act on; clicking it picks another pet.
+    pub(crate) fn friend_bar(&self) -> Option<Bar> {
+        let lan = self.net.lan.as_ref()?;
+        let many = lan.members.len() > 2;
+        Some(Bar { hint: None, info: format!("Với: {}", lan.name_of(self.net.target)), tap: many.then_some(cmd::GROUP_FRIEND), buttons: Vec::new() })
+    }
+
+    /// Mouse or keys on the gamepad that steers another member's pet.
+    pub(crate) fn remote_pad_event(&mut self, kind: EvKind, c: (f32, f32)) {
+        let Some((to, pad, sent)) = &mut self.net.remote_pad else { return };
+        let out = pad.event(kind, c);
+        let order = match out {
+            PadOut::Press(PadKey::Jump) => Some(ORDER_JUMP),
+            PadOut::Press(PadKey::Sit) => Some(ORDER_DOWN),
+            PadOut::Press(key) => move_order(key),
+            _ => None,
+        };
+        if let (Some(o), Some(lan)) = (order, &self.net.lan) {
+            lan.order(*to, o);
+            *sent = self.start.elapsed().as_secs_f64();
+        }
+        if out == PadOut::Release(PadKey::Menu) || self.pad_bin(out) {
+            self.net.remote_pad = None;
+        }
+    }
+
+    /// Mouse or keys on our own gamepad.
+    pub(crate) fn pad_event(&mut self, kind: EvKind, c: (f32, f32)) {
+        let Some(pad) = &mut self.net.pad else { return };
+        let out = pad.event(kind, c);
+        match out {
+            PadOut::Press(PadKey::Jump) => self.pet.steer_jump(),
+            PadOut::Press(PadKey::Sit) => self.pet.steer_down(),
+            PadOut::Press(key) => {
+                if let Some((dx, dy)) = key.dir() {
+                    self.pet.steer_step(dx, dy, 24.0);
+                }
+            }
+            PadOut::Release(PadKey::Menu) => self.open_bubble(),
+            _ => {}
+        }
+        // Put away in the bin: the pet lives on its own again.
+        if self.pad_bin(out) {
+            self.set_manual(false);
+            self.pet_says("Cất tay cầm rồi, mình tự đi chơi nha.".into());
         }
     }
 
@@ -516,6 +738,7 @@ impl App {
             self.pet_says("Nhập mã PIN 6 số của phòng nhé.".into());
             return;
         };
+        self.net.room_pin = Some(pin.clone());
         if let Some(addr) = parts.iter().find_map(|p| lan::parse_addr(p)) {
             self.net.lan = Some(Lan::join(addr, &pin, self.lan_member(), self.win.hwnd as usize));
             self.pet_says("Đang vào phòng...".into());
@@ -587,9 +810,11 @@ impl App {
                 Item::Sub("Gửi biểu cảm", emotes(id)),
                 Item::Cmd(base + A_PET, "Vuốt ve", false),
                 Item::Cmd(base + A_HEART, "Thả tim", false),
+                Item::Cmd(base + A_STEER, "Di chuyển pet này", false),
+                Item::Sub("Phá hoại", PRANK_LABELS.iter().enumerate().map(|(i, t)| Item::Cmd(base + A_PRANK + i as u32, t, false)).collect()),
                 Item::Sub("Điều khiển", REMOTE.iter().enumerate().map(|(i, (_, t))| Item::Cmd(base + A_CONTROL + i as u32, t, false)).collect()),
                 Item::Sub("Oẳn tù tì", RPS.iter().enumerate().map(|(i, t)| Item::Cmd(base + A_RPS + i as u32, t, false)).collect()),
-                Item::Cmd(base + A_VISIT, "Sang chơi máy này", false),
+                Item::Cmd(base + A_VISIT, "Sang chơi với pet này", false),
             ]);
             if lan.hosting {
                 sub.extend([Item::Sep, Item::Cmd(base + A_KICK, "Mời ra khỏi phòng", false)]);
@@ -599,8 +824,7 @@ impl App {
         if lan.members.len() <= 1 {
             v.push(Item::Info("Chưa có ai khác trong phòng".into()));
         }
-        let manual = self.pet.manual;
-        v.extend([Item::Sep, Item::Cmd(LAN_AUTO, "Pet tự di chuyển", !manual), Item::Cmd(LAN_MANUAL, "Tự điều khiển pet", manual)]);
+
         if self.net.away.is_some() {
             v.push(Item::Cmd(LAN_HOME, "Gọi pet về", false));
         }
@@ -618,7 +842,7 @@ impl App {
             LAN_ROOM => return self.lan_connect(),
             LAN_LEAVE => return self.lan_leave(Some("Đã rời phòng.".into())),
             LAN_HOME => return self.come_home(),
-            LAN_AUTO => return self.set_manual(false),
+            LAN_STEER => return self.set_manual(!self.pet.manual),
             LAN_CREATE => return self.lan_create(),
             LAN_MENU => {
                 let id = {
@@ -630,7 +854,6 @@ impl App {
                 }
                 return;
             }
-            LAN_MANUAL => return self.set_manual(true),
             _ => {}
         }
         let Some(lan) = &self.net.lan else { return };
@@ -659,6 +882,21 @@ impl App {
                 lan.game(to, &format!("rps|{}", a - A_RPS));
                 self.pet_says(format!("Oẳn tù tì với {who}... ra {}!", RPS[(a - A_RPS) as usize]));
             }
+            A_STEER => {
+                let k = self.win.dpi_scale();
+                let mut pad = Pad::new(k);
+                let area = self.world.monitor_at(self.pet.x as i32, self.pet.y as i32 - 1).map_or(self.world.virt, |m| m.work);
+                let x = area.left as f32 + pad.width() / 2.0 + 16.0 * k;
+                self.drop_pad(&mut pad, x);
+                self.net.remote_pad = Some((to, pad, 0.0));
+                self.pet_says(format!("Tay cầm cho pet của {who} rơi xuống rồi, nút giữa hoặc thùng rác để cất."));
+            }
+            a if (A_PRANK..A_PRANK + PRANKS.len() as u32).contains(&a) => {
+                let i = (a - A_PRANK) as usize;
+                lan.order(to, ORDER_PRANK + i as u16);
+                self.show_emote(Emote::Cool);
+                self.pet_says(format!("Đã xúi pet của {who} {}!", PRANKS[i]));
+            }
             A_KICK => {
                 lan.kick(to);
                 self.pet_says(format!("Đã mời {who} ra khỏi phòng."));
@@ -686,13 +924,50 @@ impl App {
             return false;
         }
         self.speech.user_said(url);
-        match self.net.lan.as_ref().filter(|l| l.me != 0) {
-            Some(lan) => {
-                lan.movie(url, 4000);
-                self.net.movie = Some((url.to_string(), self.now() + 4.0));
-                self.pet_says("Mời cả phòng xem phim, 4 giây nữa chiếu!".into());
+        // The movie field's delay carries 1 when the sender switches from a video already playing.
+        let change = self.net.cinema.is_some() as u32;
+        if let Some(lan) = self.net.lan.as_ref().filter(|l| l.me != 0) {
+            lan.movie(url, change);
+        }
+        self.open_cinema(url);
+        true
+    }
+
+    /// Mouse on the theater, the record player, or a video invitation.
+    pub(crate) fn cinema_event(&mut self, hwnd: usize, kind: EvKind, c: (f32, f32)) -> bool {
+        if let Some(inv) = self.net.invite.as_ref().filter(|i| i.hwnd() == hwnd) {
+            if kind == EvKind::LUp {
+                match inv.click(c) {
+                    Some(true) => {
+                        let url = inv.url.clone();
+                        self.net.invite = None;
+                        self.open_cinema(&url);
+                    }
+                    Some(false) => self.net.invite = None,
+                    None => {}
+                }
             }
-            None => self.open_cinema(url),
+            return true;
+        }
+        let Some(cin) = self.net.cinema.as_mut().filter(|cin| cin.owns(hwnd)) else { return false };
+        match cin.event(kind, c) {
+            Out::Nothing => {}
+            Out::Closed => self.net.cinema = None,
+            Out::Drag(x, y) => {
+                let open = self.props.bin_hit(x, y);
+                if let Some(b) = &mut self.props.bin {
+                    b.open = open;
+                }
+            }
+            Out::Drop(x, y) => {
+                if self.props.bin_hit(x, y) {
+                    self.net.cinema = None;
+                    self.sound.play(Sfx::Drop);
+                }
+                if let Some(b) = &mut self.props.bin {
+                    b.open = false;
+                }
+            }
         }
         true
     }
@@ -723,7 +998,7 @@ impl App {
         let to = self.net.chat_to.unwrap_or(0);
         lan.chat(to, text);
         let who = if to == 0 { "cả phòng".to_string() } else { lan.name_of(to) };
-        self.speech.user_said(&format!("Gửi {who}: {text}"));
+        self.speech.user_said(&if to == 0 { text.to_string() } else { format!("Gửi {who}: {text}") });
         true
     }
 }
@@ -757,5 +1032,6 @@ mod tests {
         assert!(top < LAN_ROOM);
         assert!(A_EMOTE + (Emote::ALL.len() as u32) < PER);
         assert!(A_CONTROL + (REMOTE.len() as u32) <= A_EMOTE);
+        assert!(A_EMOTE + (Emote::ALL.len() as u32) <= A_STEER && A_STEER < PER);
     }
 }

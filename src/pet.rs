@@ -962,6 +962,119 @@ impl Pet {
         }
     }
 
+    fn steerable(&self) -> bool {
+        self.ground.is_some() && self.activity == Activity::None && (self.calm() || matches!(self.mode, Mode::Happy | Mode::Sleep))
+    }
+
+    /// A prank another user in the room asked for: 0 snatch the cursor, 1 mess with the screen,
+    /// 2 chase the cursor.
+    pub fn prank(&mut self, kind: u8, props: &mut Props, mis: &mut Mischief) {
+        if self.ground.is_none() || matches!(self.mode, Mode::Drag | Mode::Air | Mode::Hidden) {
+            return;
+        }
+        self.touched();
+        self.end_activity(props, mis);
+        match kind {
+            0 => {
+                self.cursor_cd = 0.0;
+                self.start_play(PlayKind::CarryCursor, props, mis);
+            }
+            1 => {
+                self.mischief_cd = 30.0;
+                self.want_scan = true;
+                self.set_mode(Mode::Sit, 1.0);
+            }
+            _ => {
+                self.cursor_cd = 0.0;
+                self.chase_cd = 3.0;
+                self.set_mode(Mode::Chase, 5.0);
+            }
+        }
+    }
+
+    /// Manual mode: walks this way while the user holds the arrow button.
+    pub fn steer_walk(&mut self, dir: f32) {
+        if !self.steerable() {
+            return;
+        }
+        self.touched();
+        self.facing = dir.signum();
+        if self.mode == Mode::Walk {
+            self.timer = 0.3;
+        } else {
+            self.set_mode(Mode::Walk, 0.3);
+        }
+        self.pace = 1.3;
+    }
+
+    /// Steering in any direction: while steered by hand the pet moves freely over the screen,
+    /// `reach` px per call. Without free movement, up jumps and sideways walks.
+    pub fn steer_step(&mut self, dx: f32, dy: f32, reach: f32) {
+        if !self.roam {
+            if dx != 0.0 {
+                self.steer_walk(dx);
+            } else if dy < 0.0 {
+                self.steer_jump();
+            }
+            return;
+        }
+        if !self.steerable() {
+            return;
+        }
+        self.touched();
+        let [l, t, r, b] = self.roam_area;
+        let tx = (self.x + dx * reach).clamp(l + self.half_w, (r - self.half_w).max(l + self.half_w));
+        let ty = (self.y + dy * reach).clamp(t + self.body_h, b.max(t + self.body_h));
+        let dist = (tx - self.x).hypot(ty - self.y);
+        if dist < 2.0 {
+            return;
+        }
+        if dx != 0.0 {
+            self.facing = dx.signum();
+        }
+        let mid = ((self.x + tx) / 2.0, (self.y + ty) / 2.0);
+        self.path = Some(RoamPath { a: (self.x, self.y), c: mid, b: (tx, ty), t: 0.0, len: dist });
+        self.pace = 1.3;
+        if self.mode != Mode::Walk {
+            self.set_mode(Mode::Walk, 60.0);
+        }
+    }
+
+    /// Back to normal gravity after free steering (lands on the nearest surface below).
+    pub fn let_go(&mut self) {
+        if !self.roam && self.ground.is_some_and(|g| g.hwnd == 0) && matches!(self.mode, Mode::Idle | Mode::Sit | Mode::Lie | Mode::Loaf | Mode::Walk) {
+            self.path = None;
+            self.roam_yaw = None;
+            self.fall(0.0, 0.0);
+        }
+    }
+
+    /// Manual mode: a jump, forward when walking. With free movement there is no gravity,
+    /// so it hops for joy in place.
+    pub fn steer_jump(&mut self) {
+        if !self.steerable() {
+            return;
+        }
+        self.touched();
+        if self.roam {
+            self.path = None;
+            self.set_mode(Mode::Happy, 1.0);
+            return;
+        }
+        let vx = if self.mode == Mode::Walk { self.facing * 180.0 } else { 0.0 };
+        self.fall(vx, -480.0);
+    }
+
+    /// Manual mode: sits, then lies down on the next press.
+    pub fn steer_down(&mut self) {
+        if !self.steerable() {
+            return;
+        }
+        self.touched();
+        let m = if self.mode == Mode::Sit { Mode::Lie } else { Mode::Sit };
+        self.set_mode(m, 30.0);
+    }
+
     /// The menu just opened: the pet sits and waits.
     pub fn attend(&mut self) {
         self.touched();
@@ -2548,7 +2661,7 @@ impl Pet {
             }
             Mode::Loaf | Mode::Lie => {
                 if self.timer <= 0.0 {
-                    if rng.chance(0.4) {
+                    if rng.chance(0.4) && !self.manual {
                         self.set_mode(Mode::Sleep, rng.range(10.0, 30.0));
                     } else {
                         self.decide(world, props, mis, rng);

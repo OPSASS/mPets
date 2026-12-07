@@ -14,6 +14,7 @@ mod look;
 mod mischief;
 mod nametag;
 mod net;
+mod pad;
 mod needs;
 mod night;
 mod pet;
@@ -261,6 +262,8 @@ mod cmd {
     pub const GROUP_POSE: u32 = 103;
     pub const GROUP_PLAY: u32 = 105;
     pub const GROUP_EXERCISE: u32 = 106;
+    /// Things to do with another pet in the LAN room.
+    pub const GROUP_FRIEND: u32 = 109;
     pub const SUMMON: u32 = 20;
     pub const CHASE: u32 = 21;
     pub const STEAL: u32 = 22;
@@ -1166,6 +1169,12 @@ impl App {
             iv = iv.min(0.1);
         }
         iv = iv.min(self.speech.interval());
+        if self.net.cinema.as_ref().is_some_and(|c| c.animating()) {
+            iv = iv.min(1.0 / 20.0);
+        }
+        if self.pads_busy() {
+            iv = iv.min(1.0 / 60.0);
+        }
         iv
     }
 
@@ -1232,10 +1241,15 @@ impl App {
             }
             _ => {}
         }
-        if let Some(cin) = self.net.cinema.as_ref().filter(|cin| cin.hwnd() == ev.hwnd) {
-            if ev.kind == EvKind::LUp && cin.on_close(c.0, c.1) {
-                self.net.cinema = None;
-            }
+        if self.net.remote_pad.as_ref().is_some_and(|p| p.1.hwnd() == ev.hwnd) {
+            self.remote_pad_event(ev.kind, c);
+            return;
+        }
+        if self.net.pad.as_ref().is_some_and(|p| p.hwnd() == ev.hwnd) {
+            self.pad_event(ev.kind, c);
+            return;
+        }
+        if self.cinema_event(ev.hwnd, ev.kind, c) {
             return;
         }
         if self.speech.is_pet_bubble(ev.hwnd) {
@@ -1596,7 +1610,7 @@ impl App {
             self.grab_block = false;
             return;
         };
-        if !self.cfg.steal || self.grab_block {
+        if !(self.cfg.steal || self.now() < self.net.prank_until) || self.grab_block {
             return;
         }
         let busy = win::mouse_busy();
@@ -1694,6 +1708,7 @@ impl App {
     fn tick(&mut self, dt: f32) {
         self.update_tick(dt);
         self.lan_tick(dt);
+        self.steer_tick(dt);
         // A fullscreen app (game, video) is in front: hide everything and idle.
         self.fs_t -= dt;
         if self.fs_t <= 0.0 {
@@ -1760,7 +1775,8 @@ impl App {
             }
         }
 
-        if self.props.poops.is_empty() && self.drag_poop.is_none() && self.drag_item.is_none() && self.drag_ball.is_none() {
+        let dragging_player = self.net.cinema.as_ref().is_some_and(|c| c.dragging()) || self.pad_dragging();
+        if self.props.poops.is_empty() && self.drag_poop.is_none() && self.drag_item.is_none() && self.drag_ball.is_none() && !dragging_player {
             self.props.bin = None;
         } else if self.props.bin.is_none() {
             let (px, py) = (self.pet.x as i32, self.pet.y as i32 - 1);
@@ -1788,7 +1804,12 @@ impl App {
         // Free-roam: the work area to wander in, and a floor line at each pet's height for its toys.
         let area = self.world.monitor_at(self.pet.x as i32, self.pet.y as i32 - 1).map_or(self.world.virt, |m| m.work);
         let area = [area.left as f32, area.top as f32, area.right as f32, area.bottom as f32];
-        self.pet.roam = self.cfg.roam && !self.pet.manual;
+        // Steered by hand the pet moves over the whole screen, up and down too.
+        let was_roam = self.pet.roam;
+        self.pet.roam = self.cfg.roam || self.pet.manual;
+        if was_roam && !self.pet.roam {
+            self.pet.let_go();
+        }
         self.pet.roam_area = area;
         self.props.floor = self.cfg.roam.then_some((self.pet.y, area[0], area[2]));
         if let Some(f) = &mut self.friend {
@@ -2365,11 +2386,13 @@ impl App {
                 item(cmd::TALK, Icon::Rows(bubble::ICON_TALK), true, 0xFF5A_A9E6),
                 item(cmd::GROUP_POSE, mini(Key::Sit), true, 0xFF7C_E38B),
                 item(cmd::GROUP_EMOTE, Icon::Rows(scene::emote_rows(Emote::Happy)), true, 0xFFFF_D25A),
+                item(cmd::GROUP_FRIEND, Icon::Rows(bubble::ICON_FRIENDS), true, 0xFF8E_6BD9),
                 item(cmd::SHOP, Icon::Rows(shop::ICON), true, 0xFFFF_D25A),
                 item(cmd::SETTINGS, Icon::Rows(bubble::ICON_GEAR), true, 0xFF9A_A0A6),
             ]
             .into_iter()
             .filter(|i| i.id != cmd::TALK || p.human || self.net.lan.is_some())
+            .filter(|i| i.id != cmd::GROUP_FRIEND || self.net.lan.as_ref().is_some_and(|l| l.me != 0 && l.members.len() > 1))
             .collect(),
             Some(cmd::GROUP_CARE) => {
                 let can_pay = !p.human || p.needs.coins >= FOOD_PRICE;
@@ -2408,6 +2431,11 @@ impl App {
                     .enumerate()
                     .map(|(i, _)| item(cmd::EX0 + i as u32, Icon::Rows(bubble::ICON_EXERCISE[i]), true, 0xFF7C_E38B))
                     .collect();
+                v.push(back());
+                v
+            }
+            Some(cmd::GROUP_FRIEND) => {
+                let mut v = self.friend_items();
                 v.push(back());
                 v
             }
@@ -2464,7 +2492,11 @@ impl App {
             stat(self.pet.brain.affection, 0xFFFF_4D6D, bubble::STAT_LOVE),
         ];
         let (bw, bh) = self.ch.body_px();
-        let bar = group.is_none().then(|| self.lan_bar());
+        let bar = match group {
+            None => Some(self.lan_bar()),
+            Some(cmd::GROUP_FRIEND) => self.friend_bar(),
+            _ => None,
+        };
         self.bubble = Some(BubbleMenu::open(items, stats, bar, center, (bw, bh), area, k));
     }
 
@@ -2564,6 +2596,11 @@ impl App {
             cmd::BALL => {
                 if self.pet.activity == Activity::Ball {
                     self.pet.end_activity(props, mis);
+                }
+            }
+            cmd::GROUP_FRIEND => {
+                if self.pick_friend() {
+                    self.show_bubble_level(Some(id));
                 }
             }
             cmd::GROUP_CARE | cmd::GROUP_EMOTE | cmd::GROUP_POSE | cmd::GROUP_GAMES | cmd::GROUP_PLAY | cmd::GROUP_EXERCISE => {

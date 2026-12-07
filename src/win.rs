@@ -970,6 +970,11 @@ pub fn place_topmost(hwnd: usize, x: i32, y: i32, w: i32, h: i32) {
     unsafe { SetWindowPos(hwnd as HWND, HWND_TOPMOST, x, y, w, h, SWP_NOACTIVATE) };
 }
 
+/// Shows (without taking focus) or hides a window.
+pub fn show_window(hwnd: usize, show: bool) {
+    unsafe { ShowWindow(hwnd as HWND, if show { SW_SHOWNOACTIVATE } else { SW_HIDE }) };
+}
+
 /// Asks a window to close.
 pub fn close_window(hwnd: usize) {
     unsafe { PostMessageW(hwnd as HWND, WM_CLOSE, 0, 0) };

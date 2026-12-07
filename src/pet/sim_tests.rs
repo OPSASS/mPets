@@ -946,3 +946,49 @@ fn a_steered_pet_stays_put_until_told() {
         assert!(moved < 40.0, "human {human}: wandered {moved} px");
     }
 }
+
+#[test]
+fn a_steered_pet_walks_jumps_and_sits_on_command() {
+    let mut s = Sim::new(false);
+    s.pet.manual = true;
+    s.run(3.0, |_, _, _, _| {});
+    let x0 = s.pet.x;
+    s.run(2.0, |pet, _, _, _| pet.steer_walk(1.0));
+    assert!(s.pet.x > x0 + 20.0, "walked right: {} -> {}", x0, s.pet.x);
+    s.run(1.0, |_, _, _, _| {});
+    let x1 = s.pet.x;
+    s.run(2.0, |pet, _, _, _| pet.steer_walk(-1.0));
+    assert!(s.pet.x < x1 - 20.0, "walked left");
+    s.run(1.0, |_, _, _, _| {});
+    s.pet.steer_jump();
+    assert_eq!(s.pet.mode, Mode::Air, "jumped");
+    s.run(3.0, |_, _, _, _| {});
+    // It may already sit after landing: each press flips between sitting and lying.
+    s.pet.steer_down();
+    let m = s.pet.mode;
+    assert!(matches!(m, Mode::Sit | Mode::Lie), "{m:?}");
+    s.pet.steer_down();
+    assert_eq!(s.pet.mode, if m == Mode::Sit { Mode::Lie } else { Mode::Sit });
+}
+
+#[test]
+fn a_steered_pet_moves_up_and_down_the_screen() {
+    let mut s = Sim::new(false);
+    s.pet.manual = true;
+    s.pet.roam = true;
+    let v = s.world.virt;
+    s.pet.roam_area = [v.left as f32, v.top as f32, v.right as f32, s.pet.y];
+    s.run(2.0, |_, _, _, _| {});
+    let y0 = s.pet.y;
+    s.run(2.0, |pet, _, _, _| pet.steer_step(0.0, -1.0, 24.0));
+    assert!(s.pet.y < y0 - 40.0, "walked up: {} -> {}", y0, s.pet.y);
+    let y1 = s.pet.y;
+    s.run(1.0, |pet, _, _, _| pet.steer_step(0.0, 1.0, 24.0));
+    assert!(s.pet.y > y1 + 15.0, "walked down: {} -> {}", y1, s.pet.y);
+    let x1 = s.pet.x;
+    s.run(1.0, |pet, _, _, _| pet.steer_step(-1.0, 0.0, 24.0));
+    assert!(s.pet.x < x1 - 15.0, "walked left");
+    let y2 = s.pet.y;
+    s.run(2.0, |_, _, _, _| {});
+    assert!((s.pet.y - y2).abs() < 30.0, "stays up there without gravity");
+}

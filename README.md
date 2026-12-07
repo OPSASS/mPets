@@ -87,12 +87,15 @@ Vào Cài đặt → **Bạn đồng hành** để có thêm một người bạ
 Pet trên các máy cùng mạng nội bộ (wifi nhà, văn phòng) chơi với nhau, tối đa 10 pet một phòng. Mở menu khay → **Chơi qua mạng LAN**:
 
 - Bấm chuột phải vào pet: dưới các bong bóng có thanh phòng. Bấm nút **+** để tạo phòng, app cho bạn mã PIN 6 số. Máy khác gõ mã PIN vào ô rồi bấm nút mũi tên (hoặc Enter) là vào phòng, app tự tìm phòng trong mạng. Không tìm thấy thì gõ IP + PIN, vd `192.168.1.5 123456`.
-- Khi đang ở trong phòng, thanh này hiện mã PIN và IP (chủ phòng) hoặc tên phòng, kèm nút mở menu phòng và nút rời phòng.
-- Vào phòng xong, bạn chọn **Pet tự di chuyển** hoặc **Tự điều khiển pet**. Khi tự điều khiển, pet đứng yên chờ lệnh, bạn ra lệnh bằng các bong bóng khi bấm chuột phải vào pet.
-- **Nhắn tin**: bấm bong bóng trò chuyện của pet rồi gõ, tin nhắn gửi cho cả phòng. Muốn nhắn riêng thì chọn tên pet trong menu phòng → **Nhắn tin**.
+- Khi đã vào phòng, nút vào phòng và nút **+** đổi thành nút tay cầm và nút rời phòng. Ô nhập hiện mã PIN của phòng và số pet, bấm vào ô để mở menu phòng.
+- **Tự điều khiển pet**: bấm nút tay cầm (chỉ có khi đã vào phòng). Pet đứng yên và một tay cầm rơi xuống cạnh pet. Phím chữ thập đưa pet đi lên, xuống, trái, phải khắp màn hình. Nút xanh lá là nhảy, nút xanh dương là ngồi rồi nằm, nút hồng mở menu hành động. Có thể bấm thẳng nút trên tay cầm, hoặc bấm vào tay cầm (đèn nhỏ sáng xanh) rồi dùng phím mũi tên trên bàn phím, Space để nhảy, S để ngồi, Enter mở menu. Tay cầm kéo đi đâu cũng được, thả ra là rơi xuống. Kéo vào thùng rác hoặc bấm lại nút tay cầm thì pet tự di chuyển như cũ.
+- **Tương tác với pet máy khác**: bong bóng hai người bạn trong popup chính, có khi phòng có từ 2 pet. Phòng nhiều người thì app hỏi bạn chọn ai, bấm dòng "Với: ..." dưới bong bóng để đổi người. Các bong bóng: vuốt ve, thả tim, cho ăn, tắm, đi ngủ, ném bóng, tay cầm dắt pet đó đi (lên xuống trái phải), ba trò phá hoại (nghịch chuột, phá màn hình, đuổi chuột), sang chơi và nhắn riêng.
+- **Nhắn tin**: bấm bong bóng trò chuyện của pet rồi gõ, tin nhắn hiện trên pet của cả phòng. Muốn nhắn riêng thì chọn tên pet trong menu phòng → **Nhắn tin**.
 - **Biểu cảm**: bong bóng mặt cười khi bấm chuột phải vào pet. Biểu cảm hiện trên pet của bạn và của cả phòng.
-- Với từng pet trong phòng: **Gửi biểu cảm**, **Vuốt ve**, **Thả tim**, **Điều khiển** (cho ăn, tắm, đi ngủ, ném bóng, ngồi, nằm, khen), **Oẳn tù tì**, và **Sang chơi máy này**: pet của bạn sang màn hình máy kia khoảng 2 phút, có hiện tên, rồi tự về. Chủ phòng còn **Mời ra khỏi phòng** được.
-- **Rạp phim**: dán link YouTube, TikTok... vào ô trò chuyện rồi gửi. Một rạp phim có rèm và sân khấu hiện giữa màn hình, video phát ngay trong rạp trên mọi máy của phòng sau 4 giây. Bấm nút × trên rạp để tắt. Link không phải trang video thì máy nhận được hỏi trước khi mở. Không ở trong phòng thì rạp chỉ mở trên máy bạn.
+- Với từng pet trong phòng: **Gửi biểu cảm**, **Vuốt ve**, **Thả tim**, **Di chuyển pet này** (một tay cầm rơi xuống góc màn hình để dắt pet của máy kia đi), **Phá hoại**, **Điều khiển** (cho ăn, tắm, đi ngủ, ném bóng, ngồi, nằm, khen), **Oẳn tù tì**, và **Sang chơi với pet này**: pet của bạn sang màn hình máy kia chơi cùng pet ở đó khoảng 2 phút, có hiện tên, rồi tự về. Chủ phòng còn **Mời ra khỏi phòng** được.
+- **Phá hoại**: trong nhóm tương tác, chọn **Nghịch chuột** (pet máy kia giành con trỏ chuột của chủ nó), **Phá màn hình** hoặc **Đuổi chuột**. Pet bên kia nói ai đã xúi nó.
+- **Rạp phim**: dán link YouTube, TikTok... vào ô trò chuyện rồi gửi. Một rạp phim có rèm và sân khấu hiện giữa màn hình và phát video ngay trong rạp. Các máy khác nhận thông báo ai đang muốn mở hoặc đổi video: bấm ✓ để mở rạp, × để bỏ qua. Mỗi máy tự phóng to, thu nhỏ, ẩn hoặc tắt rạp của mình.
+- Bấm nút thu nhỏ thì rạp thành một chiếc máy hát: đĩa than quay, nốt nhạc bay ra từ loa, loa phập phồng theo nhạc. Giữ chuột rồi kéo để đổi chỗ như các vật khác. Bấm một lần để hiện nút mở lại rạp và nút tắt. Kéo vào thùng rác cũng là tắt.
 - Mỗi pet thấy tình trạng của các pet khác (no, sạch, vui, thân, đang làm gì) ngay trong menu.
 
 **Bảo mật**:
