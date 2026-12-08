@@ -2331,7 +2331,7 @@ impl Pet {
             self.needs.dirt = 0.0;
             self.needs.mood = self.needs.mood.max(70.0);
             self.needs.poop_t = None;
-        } else if self.needs.update(dt, props.poops.len(), petting, playing) {
+        } else if self.needs.update(dt, props.poops.len(), petting, playing, self.user_idle) {
             self.pending_poop = true;
         }
         let effort = self.effort();

@@ -79,6 +79,7 @@ Vào Cài đặt → **Bạn đồng hành** để có thêm một người bạ
 ## Tâm trạng và biểu cảm
 
 - Bấm chuột phải vào pet: bốn vòng chỉ số quanh pet là **No**, **Sạch**, **Vui** và **Thân thiết**. Mỗi vòng có icon riêng chạy theo chỉ số.
+- **Vui** và **Thân thiết** cần bạn quan tâm. Không chơi, vuốt ve hay cho ăn khoảng 2 phút là Vui bắt đầu tụt, bỏ mặc nửa tiếng thì còn khoảng 25 dù pet vẫn no và sạch. Thân thiết giảm sau 5 phút, bỏ mặc lâu thì mất khoảng 45 điểm mỗi giờ. Tắt app thì mỗi giờ pet buồn đi một chút và bớt thân vài điểm. Vuốt ve, chơi, cho ăn là các chỉ số lên lại.
 - Thỉnh thoảng pet tự hiện biểu cảm trên đầu theo tâm trạng: vui, cười lớn, yêu, ngầu, buồn, khóc, giận, buồn ngủ, đói, mệt.
 - Bạn chọn biểu cảm cho pet bằng bong bóng mặt cười khi bấm chuột phải vào pet, hoặc ở menu khay → **Biểu cảm**.
 
@@ -96,6 +97,7 @@ Pet trên các máy cùng mạng nội bộ (wifi nhà, văn phòng) chơi với
 - **Phá hoại**: trong nhóm tương tác, chọn **Nghịch chuột** (pet máy kia giành con trỏ chuột của chủ nó), **Phá màn hình** hoặc **Đuổi chuột**. Pet bên kia nói ai đã xúi nó.
 - **Rạp phim**: dán link YouTube, TikTok... vào ô trò chuyện rồi gửi. Một rạp phim có rèm và sân khấu hiện giữa màn hình và phát video ngay trong rạp. Các máy khác nhận thông báo ai đang muốn mở hoặc đổi video: bấm ✓ để mở rạp, × để bỏ qua. Mỗi máy tự phóng to, thu nhỏ, ẩn hoặc tắt rạp của mình.
 - Bấm nút thu nhỏ thì rạp thành một chiếc máy hát: đĩa than quay, nốt nhạc bay ra từ loa, loa phập phồng theo nhạc. Giữ chuột rồi kéo để đổi chỗ như các vật khác. Bấm một lần để hiện nút mở lại rạp và nút tắt. Kéo vào thùng rác cũng là tắt.
+- **Âm thanh qua mạng**: khi bạn vuốt ve, cho ăn, tắm hay xúi phá pet máy khác, máy bạn nghe luôn tiếng pet đó phản ứng trong vài giây. Pet sang chơi mang theo giọng mà chủ nó đã tự ghi âm (nén nhỏ, gửi một lần), nên trên máy bạn nó kêu đúng giọng của nó. Máy nào tắt âm thanh thì máy đó không nghe.
 - Mỗi pet thấy tình trạng của các pet khác (no, sạch, vui, thân, đang làm gì) ngay trong menu.
 
 **Bảo mật**:

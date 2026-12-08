@@ -64,7 +64,7 @@ const VIDEO_SITES: [&str; 8] = ["youtube.com", "youtu.be", "tiktok.com", "vimeo.
 
 /// A pet from another computer staying on this screen for a while (shown as the friend pet).
 pub(crate) struct Visitor {
-    from: u8,
+    pub(crate) from: u8,
     until: f64,
     tag: NameTag,
 }
@@ -85,6 +85,10 @@ pub(crate) struct Net {
     heart_t: f64,
     /// Member ids at the last update, to tell who came and went.
     seen: Vec<u8>,
+    /// Recorded voices of the other pets, by member (sent when a pet comes to visit).
+    pub voices: HashMap<u8, HashMap<Sfx, std::sync::Arc<[i16]>>>,
+    /// Sounds our pet makes go back to this member until then: (member, until, sent, loop).
+    echo: Option<(u8, f64, u8, Option<Sfx>)>,
     /// The pet the interaction bubbles act on.
     pub target: u8,
     /// PIN typed to join the current room (guests are not told the PIN by the host).
@@ -339,6 +343,7 @@ impl App {
                         self.pet_says("Có bạn vừa rời phòng.".into());
                     }
                 }
+                self.net.voices.retain(|id, _| ids.contains(id));
                 if self.net.visitor.as_ref().is_some_and(|v| !ids.contains(&v.from)) {
                     self.end_visitor(false);
                 }
@@ -373,11 +378,26 @@ impl App {
             Event::VisitAnswer { from, ok } => {
                 let who = self.lan_name(from);
                 if ok {
+                    // Our recorded voice goes along, so the pet sounds like itself over there.
+                    let clips = voice::load_all();
+                    if !clips.is_empty() {
+                        lan.voice(from, voice::pack(&clips));
+                    }
                     self.net.away = Some((from, now + VISIT_SECS));
                     self.pet_says(format!("Mình sang chơi với {who} đây!"));
                     self.fs_t = 0.0;
                 } else {
                     self.pet_says(format!("{who} đang bận, lát sang sau nhé."));
+                }
+            }
+            Event::Voice { from, data } => {
+                let clips: HashMap<Sfx, std::sync::Arc<[i16]>> = voice::unpack(&data).into_iter().collect();
+                self.net.voices.insert(from, clips);
+            }
+            Event::Sfx { from, sfx, who } => {
+                if let (Some(s), Some(who)) = (Sfx::from_u8(sfx), sound::Who::from_code(who)) {
+                    let rec = self.net.voices.get(&from).and_then(|m| m.get(&s)).cloned();
+                    self.sound.play_other(who, s, rec);
                 }
             }
             Event::VisitOver { from } => {
@@ -393,6 +413,8 @@ impl App {
     /// Something another user asked our pet to do; only the allowlisted commands run.
     fn remote_order(&mut self, from: u8, order: lan::Order, now: f64) {
         let who = self.net.lan.as_ref().map(|l| l.name_of(from)).unwrap_or_default();
+        // Whoever did this hears how our pet reacts for a few seconds.
+        self.net.echo = Some((from, now + 3.0, 0, None));
         match order {
             o if (ORDER_PRANK..ORDER_PRANK + PRANKS.len() as u16).contains(&o) => {
                 let i = o - ORDER_PRANK;
@@ -586,6 +608,27 @@ impl App {
             if let Some((dx, dy)) = pad.pressed().and_then(PadKey::dir) {
                 self.pet.steer_step(dx, dy, 24.0);
             }
+        }
+    }
+
+    /// Sends the sounds our pet just made to the member who interacted with it, so they hear
+    /// the reaction too (a few bytes each, at most 12 per interaction).
+    pub(crate) fn echo_sounds(&mut self, played: &[Sfx], looping: Option<Sfx>) {
+        let now = self.now();
+        let Some((to, until, sent, last_loop)) = &mut self.net.echo else { return };
+        let Some(lan) = self.net.lan.as_ref().filter(|_| now < *until) else {
+            self.net.echo = None;
+            return;
+        };
+        let who = who_of(&self.cfg).code();
+        let fresh_loop = looping.filter(|l| *last_loop != Some(*l));
+        *last_loop = looping;
+        for &s in played.iter().chain(fresh_loop.iter()).filter(|s| **s != Sfx::Step) {
+            if *sent >= 12 {
+                break;
+            }
+            lan.sfx(*to, s as u8, who);
+            *sent += 1;
         }
     }
 

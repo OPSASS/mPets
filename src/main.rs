@@ -566,6 +566,11 @@ impl App {
         // Each pet gets its own character the first time it runs.
         let pers = *cfg.personality.get_or_insert((rng.next_u64() % Personality::ALL.len() as u64) as usize);
         pet.brain = Brain::new(Personality::from_index(pers), cfg.energy, cfg.affection);
+        if cfg.saved_at > 0 {
+            // A few points of fondness lost per hour the app was closed, 30 at most.
+            let hours = config::now_secs().saturating_sub(cfg.saved_at) as f32 / 3600.0;
+            pet.brain.like(-(hours * 4.0).min(30.0));
+        }
         let mut sound = Sound::new(cfg.sound, cfg.volume as f32 / 100.0);
         sound.who = who_of(&cfg);
         for (sfx, data) in voice::load_all() {
@@ -874,8 +879,10 @@ impl App {
             Companion::Person { female, .. } => sound::Who::Person { female: *female },
         };
         f.pet.cue_sounds(&f.props);
+        // A visiting pet speaks with its owner's recordings when they came along.
+        let rec = self.net.visitor.as_ref().and_then(|v| self.net.voices.get(&v.from));
         for s in std::mem::take(&mut f.pet.sounds) {
-            self.sound.play_as(who, s);
+            self.sound.play_other(who, s, rec.and_then(|m| m.get(&s)).cloned());
         }
         f.pet.says.clear();
     }
@@ -1845,10 +1852,12 @@ impl App {
         self.props.update(dt, &self.world, cursor);
         self.mis.update(dt, &self.world);
         self.pet.cue_sounds(&self.props);
-        for s in std::mem::take(&mut self.pet.sounds) {
+        let played = std::mem::take(&mut self.pet.sounds);
+        for &s in &played {
             self.sound.play(s);
         }
         self.sound.set_loop(self.pet.loop_sfx());
+        self.echo_sounds(&played, self.pet.loop_sfx());
         self.tick_friend(dt, &inp);
         self.socialize(dt);
         self.laser_play(dt);

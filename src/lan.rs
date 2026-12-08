@@ -49,6 +49,8 @@ mod kind {
     pub const PING: u8 = 12;
     pub const MOVIE: u8 = 13;
     pub const GAME: u8 = 14;
+    pub const VOICE: u8 = 15;
+    pub const SFX: u8 = 16;
 }
 
 const FIELD: char = '\u{1f}';
@@ -166,6 +168,10 @@ pub enum Event {
     VisitAnswer { from: u8, ok: bool },
     /// A visit ends (the visitor goes home, or our pet is sent home).
     VisitOver { from: u8 },
+    /// The owner's recorded voice of a pet (see `voice::pack`).
+    Voice { from: u8, data: Vec<u8> },
+    /// A sound another pet just made, for us to hear too: sound id and voice (`sound::Who::code`).
+    Sfx { from: u8, sfx: u8, who: u8 },
 }
 
 enum Ctl {
@@ -322,6 +328,8 @@ fn to_event(f: &Frame) -> Option<Event> {
         kind::VISIT => Event::Visit { from: f.from, look: f.data.clone() },
         kind::VISIT_ANSWER => Event::VisitAnswer { from: f.from, ok: f.data.first() == Some(&1) },
         kind::VISIT_OVER => Event::VisitOver { from: f.from },
+        kind::VOICE => Event::Voice { from: f.from, data: f.data.clone() },
+        kind::SFX => Event::Sfx { from: f.from, sfx: *f.data.first()?, who: *f.data.get(1)? },
         kind::MEMBERS => Event::Members(decode_members(&f.data)),
         _ => return None,
     })
@@ -540,6 +548,16 @@ impl Lan {
         self.send(kind::VISIT_ANSWER, to, vec![ok as u8]);
     }
 
+    /// Sends our recorded voice to one pet's computer.
+    pub fn voice(&self, to: u8, packed: Vec<u8>) {
+        self.send(kind::VOICE, to, packed);
+    }
+
+    /// Lets one pet's user hear a sound our pet made.
+    pub fn sfx(&self, to: u8, sfx: u8, who: u8) {
+        self.send(kind::SFX, to, vec![sfx, who]);
+    }
+
     pub fn visit_over(&self, to: u8) {
         self.send(kind::VISIT_OVER, to, Vec::new());
     }
@@ -661,7 +679,7 @@ fn guest(mut s: TcpStream, hub: Arc<Mutex<Hub>>) {
                 if f.kind == kind::PING {
                     continue;
                 }
-                if !matches!(f.kind, kind::STATUS | kind::CHAT | kind::ORDER | kind::VISIT | kind::VISIT_ANSWER | kind::VISIT_OVER | kind::MOVIE | kind::GAME) {
+                if !matches!(f.kind, kind::STATUS | kind::CHAT | kind::ORDER | kind::VISIT | kind::VISIT_ANSWER | kind::VISIT_OVER | kind::MOVIE | kind::GAME | kind::VOICE | kind::SFX) {
                     continue;
                 }
                 f.from = id;
@@ -891,6 +909,10 @@ mod tests {
         wait(&mut b, |e| matches!(e, Event::Chat { from: 2, text, .. } if text == "chào cả nhà"));
         b.order(2, ORDER_HEART);
         wait(&mut a, |e| *e == Event::Order { from: 3, order: ORDER_HEART });
+        a.sfx(3, 12, 101);
+        wait(&mut b, |e| *e == Event::Sfx { from: 2, sfx: 12, who: 101 });
+        b.voice(2, vec![7, 1, 0, 0, 0, 200]);
+        wait(&mut a, |e| *e == Event::Voice { from: 3, data: vec![7, 1, 0, 0, 0, 200] });
         host.movie("https://youtu.be/abc", 3000);
         wait(&mut a, |e| *e == Event::Movie { from: 1, url: "https://youtu.be/abc".into(), delay_ms: 3000 });
         a.game(3, "rps|go");

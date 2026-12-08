@@ -92,6 +92,13 @@ pub enum Sfx {
 }
 
 const COUNT: usize = Sfx::Hack as usize + 1;
+
+impl Sfx {
+    pub fn from_u8(v: u8) -> Option<Sfx> {
+        // SAFETY: Sfx is repr(u8) with contiguous values 0..COUNT.
+        ((v as usize) < COUNT).then(|| unsafe { std::mem::transmute::<u8, Sfx>(v) })
+    }
+}
 const RATE: u32 = 22050;
 
 macro_rules! wav {
@@ -191,6 +198,23 @@ fn clips(s: Sfx, female: bool) -> &'static [Clip] {
 pub enum Who {
     Person { female: bool },
     Animal(Species),
+}
+
+impl Who {
+    /// One byte for the network: species index, or 100 / 101 for a man / woman.
+    pub fn code(self) -> u8 {
+        match self {
+            Who::Person { female } => 100 + female as u8,
+            Who::Animal(sp) => Species::ALL.iter().position(|s| *s == sp).unwrap_or(0) as u8,
+        }
+    }
+
+    pub fn from_code(c: u8) -> Option<Who> {
+        match c {
+            100 | 101 => Some(Who::Person { female: c == 101 }),
+            _ => Species::ALL.get(c as usize).map(|s| Who::Animal(*s)),
+        }
+    }
 }
 
 /// Seamless loop for a continuous sound (petting, eating, sleeping).
@@ -555,6 +579,21 @@ impl Sound {
     }
 
     /// Plays a sound in someone else's voice (the second pet).
+    /// A sound of another user's pet: its owner's recording when we have one, else the
+    /// built-in voice of `who`.
+    pub fn play_other(&mut self, who: Who, s: Sfx, recorded: Option<Arc<[i16]>>) {
+        let Some(data) = recorded else { return self.play_as(who, s) };
+        if !self.enabled || self.volume <= 0.0 || self.last[s as usize].is_some_and(|t| t.elapsed() < Duration::from_secs_f32(0.15)) {
+            return;
+        }
+        self.last[s as usize] = Some(Instant::now());
+        self.with_mix(|m| {
+            if !m.voices.iter().any(|v| v.sfx == Some(s)) {
+                m.voices.push(Voice { data, pos: 0.0, rate: 1.0, gain: 1.0, looping: false, sfx: Some(s), level: 1.0, fade: 0.0 });
+            }
+        });
+    }
+
     pub fn play_as(&mut self, who: Who, s: Sfx) {
         let own = self.who;
         self.who = who;

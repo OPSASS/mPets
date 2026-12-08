@@ -209,8 +209,11 @@ impl Brain {
             Effort::Heavy => -0.09,
         };
         self.energy = (self.energy + rate * dt).clamp(0.0, 100.0);
-        if user_idle > 900.0 {
-            self.affection = (self.affection - 0.002 * dt).max(0.0);
+        // Fondness fades without attention: slowly after 5 minutes, up to ~45 points an hour
+        // after half an hour alone.
+        if user_idle > 300.0 {
+            let k = ((user_idle - 300.0) / 1500.0).clamp(0.0, 1.0);
+            self.affection = (self.affection - (0.003 + 0.0095 * k) * dt).max(0.0);
         }
         let e = &mut self.emo;
         e.happiness = needs.mood / 100.0;
@@ -380,6 +383,21 @@ impl Brain {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn affection_fades_without_attention() {
+        let needs = Needs::new();
+        let mut b = Brain::new(Personality::from_index(0), 80.0, 100.0);
+        for i in 0..600 {
+            b.update(1.0, &needs, Effort::Rest, 60.0 + i as f32 * 0.0, false);
+        }
+        assert_eq!(b.affection, 100.0, "a few minutes is fine");
+        for i in 0..3600 {
+            b.update(1.0, &needs, Effort::Rest, 300.0 + i as f32, false);
+        }
+        assert!((40.0..75.0).contains(&b.affection), "an hour alone: {}", b.affection);
+    }
+
     use super::*;
 
     #[test]

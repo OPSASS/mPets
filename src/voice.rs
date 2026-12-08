@@ -79,6 +79,59 @@ pub fn load_all() -> Vec<(Sfx, Arc<[i16]>)> {
         .collect()
 }
 
+/// Packs recordings to send to another computer: per clip `[sfx][u32 length][8-bit mu-law
+/// samples at half rate]`, about 11 KB per second of sound.
+pub fn pack(clips: &[(Sfx, Arc<[i16]>)]) -> Vec<u8> {
+    let mut out = Vec::new();
+    for (s, data) in clips {
+        let half: Vec<u8> = data.chunks(2).take((MAX_SECS * RATE as f32) as usize / 2).map(|c| mu_law(c.iter().map(|&v| v as i32).sum::<i32>() / c.len() as i32)).collect();
+        out.push(*s as u8);
+        out.extend_from_slice(&(half.len() as u32).to_le_bytes());
+        out.extend_from_slice(&half);
+    }
+    out
+}
+
+/// Reads what `pack` wrote; anything malformed or too long is dropped.
+pub fn unpack(data: &[u8]) -> Vec<(Sfx, Arc<[i16]>)> {
+    let max = (MAX_SECS * RATE as f32) as usize / 2;
+    let mut out = Vec::new();
+    let mut pos = 0;
+    while pos + 5 <= data.len() && out.len() < ACTIONS.len() {
+        let s = Sfx::from_u8(data[pos]);
+        let n = u32::from_le_bytes(data[pos + 1..pos + 5].try_into().unwrap_or_default()) as usize;
+        pos += 5;
+        if n > max || pos + n > data.len() {
+            break;
+        }
+        let half: Vec<i16> = data[pos..pos + n].iter().map(|&b| un_mu_law(b)).collect();
+        pos += n;
+        // Back to full rate by linear interpolation.
+        let mut full = Vec::with_capacity(n * 2);
+        for (i, &v) in half.iter().enumerate() {
+            let next = half.get(i + 1).copied().unwrap_or(v);
+            full.push(v);
+            full.push(((v as i32 + next as i32) / 2) as i16);
+        }
+        if let Some(s) = s.filter(|s| ACTIONS.iter().any(|a| a.0 == *s)) {
+            out.push((s, Arc::from(full)));
+        }
+    }
+    out
+}
+
+fn mu_law(v: i32) -> u8 {
+    let x = (v as f32 / 32768.0).clamp(-1.0, 1.0);
+    let y = x.signum() * (1.0 + 255.0 * x.abs()).ln() / 256f32.ln();
+    ((y * 127.0).round() as i32 + 128).clamp(0, 255) as u8
+}
+
+fn un_mu_law(b: u8) -> i16 {
+    let y = (b as f32 - 128.0) / 127.0;
+    let x = y.signum() * ((1.0 + 255f32).powf(y.abs()) - 1.0) / 255.0;
+    (x * 32767.0).clamp(-32768.0, 32767.0) as i16
+}
+
 /// Mono 16-bit samples at RATE from a PCM or float WAV of any rate and channel count.
 pub fn decode(wav: &[u8]) -> Option<Vec<i16>> {
     if wav.len() < 12 || &wav[..4] != b"RIFF" || &wav[8..12] != b"WAVE" {
@@ -659,5 +712,23 @@ mod live {
         let mut sound = Sound::new(false, 0.5);
         run(&ch, &mut sound);
         shot.join().unwrap();
+    }
+}
+
+#[cfg(test)]
+mod pack_tests {
+    use super::*;
+
+    #[test]
+    fn recordings_survive_the_trip() {
+        let wave: Vec<i16> = (0..8000).map(|i| ((i as f32 * 0.05).sin() * 12000.0) as i16).collect();
+        let clips = vec![(ACTIONS[0].0, Arc::from(wave.clone())), (ACTIONS[3].0, Arc::from(vec![0i16; 10]))];
+        let back = unpack(&pack(&clips));
+        assert_eq!(back.len(), 2);
+        assert_eq!(back[0].0, ACTIONS[0].0);
+        assert_eq!(back[0].1.len(), wave.len());
+        let err: f32 = back[0].1.iter().zip(&wave).map(|(a, b)| (*a as f32 - *b as f32).abs()).sum::<f32>() / wave.len() as f32;
+        assert!(err < 900.0, "{err}");
+        assert!(unpack(&[7, 255, 255, 255, 255]).is_empty());
     }
 }
