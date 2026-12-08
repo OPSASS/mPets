@@ -182,6 +182,8 @@ pub enum WinKind {
     Overlay,
     /// Bubble menu: clickable and takes focus (closes when focus is lost).
     Menu,
+    /// An app window (shop, settings): takes focus, has a taskbar button, stays on top.
+    Dialog,
 }
 
 fn class_name() -> Vec<u16> {
@@ -225,8 +227,8 @@ impl PetWindow {
     pub fn create(kind: WinKind) -> Self {
         register_class();
         unsafe {
-            let mut ex = WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW;
-            if kind != WinKind::Menu {
+            let mut ex = if kind == WinKind::Dialog { WS_EX_LAYERED | WS_EX_APPWINDOW | WS_EX_TOPMOST } else { WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW };
+            if !matches!(kind, WinKind::Menu | WinKind::Dialog) {
                 ex |= WS_EX_NOACTIVATE;
             }
             if kind == WinKind::Overlay {
@@ -322,6 +324,14 @@ impl PetWindow {
             ShowWindow(self.hwnd, if v { SW_SHOWNOACTIVATE } else { SW_HIDE });
         }
         self.shown = v;
+    }
+
+    /// Title shown on the taskbar button.
+    pub fn set_title(&self, title: &str) {
+        let t = wide(title);
+        unsafe {
+            SetWindowTextW(self.hwnd, t.as_ptr());
+        }
     }
 
     pub fn activate(&self) {

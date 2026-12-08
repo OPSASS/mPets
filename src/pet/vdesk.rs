@@ -350,7 +350,7 @@ impl<'a> V<'a> {
     fn step(&mut self, dt: f32) {
         self.pet.update(dt, &self.inp, &self.world, &mut self.props, &mut self.mis, &mut self.rng);
         self.props.update(dt, &self.world, self.inp.cursor);
-        self.mis.update(dt, &self.world);
+        self.mis.update(dt, &self.world, &[]);
         self.pet.says.clear();
         self.pet.sounds.clear();
         self.tr.refresh_t -= dt;

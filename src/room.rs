@@ -172,7 +172,8 @@ pub fn run() -> Option<Choice> {
     let p = crate::import::fit_scale(W, H);
     let area = win::work_area();
     let (mut wx, mut wy) = ((area.left + area.right - W * p) / 2, (area.top + area.bottom - H * p) / 2);
-    let mut window = PetWindow::create(WinKind::Menu);
+    let mut window = PetWindow::create(WinKind::Dialog);
+    window.set_title("Kết nối LAN");
     window.resize(W * p, H * p);
     let hwnd = window.hwnd as usize;
     let mut ui = Ui { win: window, dib: Dib::new(W, H), p, font: win::pixel_font(10, false), bold: win::pixel_font(11, true), big: win::pixel_font(15, true) };

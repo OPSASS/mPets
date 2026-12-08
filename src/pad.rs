@@ -9,7 +9,51 @@ pub enum PadKey {
     Right,
     Jump,
     Sit,
+    Roll,
     Menu,
+    /// Keyboard only: somersault, crawl, cover the screen, flowers, throw a poop, list the keys.
+    Flip,
+    Crawl,
+    Cover,
+    Flowers,
+    Throw,
+    Help,
+    /// Keyboard only: pick up or drop a bit of the screen, throw it, kick, punch.
+    Grab,
+    Toss,
+    Kick,
+    Punch,
+    /// Keyboard only: giant hand gestures 1..5 (hi, fist, point, shush, foot).
+    Gesture(u8),
+}
+
+/// Keyboard shortcuts while the pad has the keyboard (shown by the help key).
+pub const KEYS_HELP: &str = "Phím tắt: mũi tên đi, Space nhảy (bấm lần nữa trên không để nhào lộn), X nhào lộn, S ngồi rồi nằm, B bò, R lăn, C che màn hình, F tặng hoa, P ném phân, G nhặt hoặc thả chữ, nút, T ném đồ, K đá, J đấm, 1 chào, 2 nắm đấm, 3 chỉ tay, 4 suỵt, 5 giơ chân (bấm lại để thu tay), Enter mở menu, H xem phím, Esc thôi dùng phím.";
+
+/// The pad button or shortcut for a virtual key code.
+pub fn key_of(vk: u32) -> Option<PadKey> {
+    Some(match vk {
+        0x25 => PadKey::Left,
+        0x26 => PadKey::Up,
+        0x27 => PadKey::Right,
+        0x28 => PadKey::Down,
+        0x20 => PadKey::Jump,
+        0x53 => PadKey::Sit,
+        0x52 => PadKey::Roll,
+        0x0D => PadKey::Menu,
+        0x58 => PadKey::Flip,
+        0x42 => PadKey::Crawl,
+        0x43 => PadKey::Cover,
+        0x46 => PadKey::Flowers,
+        0x50 => PadKey::Throw,
+        0x48 => PadKey::Help,
+        0x47 => PadKey::Grab,
+        0x54 => PadKey::Toss,
+        0x4B => PadKey::Kick,
+        0x4A => PadKey::Punch,
+        0x31..=0x35 => PadKey::Gesture((vk - 0x31) as u8),
+        _ => return None,
+    })
 }
 
 impl PadKey {
@@ -41,6 +85,7 @@ const GRAVITY: f32 = 2200.0;
 const DPAD: (f32, f32) = (40.0, 40.0);
 const JUMP: (f32, f32) = (116.0, 32.0);
 const SIT: (f32, f32) = (98.0, 50.0);
+const ROLL: (f32, f32) = (131.0, 50.0);
 const MENU: (f32, f32) = (75.0, 26.0);
 const LED: (f32, f32) = (75.0, 44.0);
 
@@ -78,11 +123,15 @@ impl Pad {
         self.win.w as f32
     }
 
-    /// Lets the pad fall from `top` with its center at `cx`.
-    pub fn drop_at(&mut self, cx: f32, top: f32) {
+    pub fn height(&self) -> f32 {
+        self.win.h as f32
+    }
+
+    /// Lets the pad fall from `top` with its center at `cx`, tossed up at `vy` (negative is up).
+    pub fn drop_at(&mut self, cx: f32, top: f32, vy: f32) {
         self.x = cx - self.win.w as f32 / 2.0;
         self.y = top;
-        self.vy = 0.0;
+        self.vy = vy;
         self.falling = true;
         self.show();
     }
@@ -151,6 +200,9 @@ impl Pad {
         }
         if near(SIT, 11.0) {
             return Some(PadKey::Sit);
+        }
+        if near(ROLL, 9.0) {
+            return Some(PadKey::Roll);
         }
         if (x - MENU.0).abs() < 12.0 && (y - MENU.1).abs() < 8.0 {
             return Some(PadKey::Menu);
@@ -226,16 +278,7 @@ impl Pad {
                 }
             }
             EvKind::KeyDown(vk) => {
-                let key = match vk {
-                    0x25 => PadKey::Left,
-                    0x26 => PadKey::Up,
-                    0x27 => PadKey::Right,
-                    0x28 => PadKey::Down,
-                    0x20 => PadKey::Jump,
-                    0x53 => PadKey::Sit,
-                    0x0D => PadKey::Menu,
-                    _ => return PadOut::Nothing,
-                };
+                let Some(key) = key_of(vk as u32) else { return PadOut::Nothing };
                 // Held keys repeat: only the first press acts.
                 if self.pressed != Some(key) {
                     self.set_pressed(Some(key));
@@ -325,6 +368,16 @@ impl Pad {
             let cy = cy + o;
             triangle(buf, w, h, [(cx, cy + s * 4.5 * k), (cx - 4.5 * k, cy - s * 3.0 * k), (cx + 4.5 * k, cy - s * 3.0 * k)], 0xFFFF_FFFF);
         }
+        // Roll button: an orange disc with a ring.
+        let (cx, cy) = at(ROLL);
+        let down = pressed == Some(PadKey::Roll);
+        let cy = cy + if down { 1.5 * k } else { 0.0 };
+        disc(buf, w, h, cx, cy + 2.0 * k - if down { 1.5 * k } else { 0.0 }, 8.0 * k, 0xFF00_0000, 0.25);
+        disc(buf, w, h, cx, cy, 8.0 * k, 0xFF2B_2233, 1.0);
+        let fill = if down { lit } else { 0xFFF0_8A3C };
+        disc(buf, w, h, cx, cy, 6.2 * k, fill, 1.0);
+        disc(buf, w, h, cx, cy, 3.6 * k, 0xFFFF_FFFF, 1.0);
+        disc(buf, w, h, cx, cy, 2.2 * k, fill, 1.0);
         // Menu button with three dots.
         let (mx, my) = at(MENU);
         let on = pressed == Some(PadKey::Menu);
@@ -353,10 +406,15 @@ mod tests {
         assert_eq!(p.hit(DPAD.0, DPAD.1 + 14.0), Some(PadKey::Down));
         assert_eq!(p.hit(JUMP.0, JUMP.1), Some(PadKey::Jump));
         assert_eq!(p.hit(SIT.0, SIT.1), Some(PadKey::Sit));
+        assert_eq!(p.hit(ROLL.0, ROLL.1), Some(PadKey::Roll));
         assert_eq!(p.hit(MENU.0, MENU.1), Some(PadKey::Menu));
         assert_eq!(p.hit(75.0, 70.0), None);
+        assert_eq!(p.event(EvKind::KeyDown(0x43), (0.0, 0.0)), PadOut::Press(PadKey::Cover));
+        assert_eq!(p.event(EvKind::KeyUp(0x43), (0.0, 0.0)), PadOut::Release(PadKey::Cover));
+        assert_eq!(key_of(0x58), Some(PadKey::Flip));
+        assert_eq!(key_of(0x41), None);
         // Falls onto the floor and stays.
-        p.drop_at(100.0, 0.0);
+        p.drop_at(100.0, 0.0, 0.0);
         for _ in 0..200 {
             p.step(1.0 / 60.0, |_, _, _| None, 500.0);
         }

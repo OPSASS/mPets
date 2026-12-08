@@ -5,6 +5,7 @@ use windows_sys::Win32::Graphics::Gdi::HFONT;
 
 use crate::character::{Character, Key};
 use crate::setup::{blend, BG, GREEN, GREEN_D, INK, PINK, PINK_D, PINK_L, RED, SKY, SKY_D, SOFT, WHITE, YELLOW, YELLOW_D};
+use crate::tabs::{self, Switch, Tab, TabRow};
 use crate::win::{self, Dib, EvKind, PetWindow, WinKind};
 
 pub const AUTHOR_URL: &str = "https://github.com/OPSASS";
@@ -40,24 +41,27 @@ const QR_ROWS: [u64; 41] = [
 ];
 
 /// Window size in pixel-art units.
-const W: i32 = 200;
+const W: i32 = 244;
 const H: i32 = 318;
-const LINK: (i32, i32, i32, i32) = (62, 58, 126, 18);
-const CARD: (i32, i32, i32, i32) = (30, 98, 140, 152);
+pub(crate) const SIZE: (i32, i32) = (W, H);
+/// The main page's content is laid out for 200 units and centered.
+const DX: i32 = (W - 200) / 2;
+const LINK: (i32, i32, i32, i32) = (62 + DX, 58, 126, 18);
+const CARD: (i32, i32, i32, i32) = (30 + DX, 98, 140, 152);
 /// Units per QR module and the code's top-left corner (quiet zone of 4 units around it).
 const MODULE: i32 = 2;
 const QR_X: i32 = (W - QR_N * MODULE) / 2;
 const QR_Y: i32 = 137;
-const BANK_LOGO: (i32, i32, i32, i32) = (38, 103, 15, 16);
-const VIETQR_LOGO: (i32, i32, i32, i32) = (40, 237, 33, 10);
-const NAPAS_LOGO: (i32, i32, i32, i32) = (116, 237, 46, 10);
-const LICENSE_BTN: (i32, i32, i32, i32) = (16, 288, 80, 22);
-const CLOSE_BTN: (i32, i32, i32, i32) = (104, 288, 80, 22);
-const BACK_BTN: (i32, i32, i32, i32) = (50, 288, 100, 22);
+const BANK_LOGO: (i32, i32, i32, i32) = (38 + DX, 103, 15, 16);
+const VIETQR_LOGO: (i32, i32, i32, i32) = (40 + DX, 237, 33, 10);
+const NAPAS_LOGO: (i32, i32, i32, i32) = (116 + DX, 237, 46, 10);
+const LICENSE_BTN: (i32, i32, i32, i32) = (16 + DX, 288, 80, 22);
+const CLOSE_BTN: (i32, i32, i32, i32) = (104 + DX, 288, 80, 22);
+const BACK_BTN: (i32, i32, i32, i32) = (50 + DX, 288, 100, 22);
 /// License page: white panel, the text area inside it and the scroll bar on its right.
-const TEXT_PANEL: (i32, i32, i32, i32) = (8, 44, 184, 236);
-const TEXT_AREA: (i32, i32, i32, i32) = (14, 49, 164, 226);
-const SCROLL_BAR: (i32, i32, i32, i32) = (182, 49, 4, 226);
+const TEXT_PANEL: (i32, i32, i32, i32) = (8, 44, W - 16, 236);
+const TEXT_AREA: (i32, i32, i32, i32) = (14, 49, W - 36, 226);
+const SCROLL_BAR: (i32, i32, i32, i32) = (W - 18, 49, 4, 226);
 /// Units scrolled per wheel notch / arrow key.
 const WHEEL_STEP: i32 = 30;
 const KEY_STEP: i32 = 12;
@@ -287,6 +291,8 @@ struct Ui {
     copyright: String,
     /// License page state, created when the page opens and dropped when it closes.
     license: Option<LicenseView>,
+    tabs: TabRow,
+    tab_hover: Option<Tab>,
 }
 
 /// Reflowed license text, its wrapped height and the small canvas it is drawn into.
@@ -352,6 +358,7 @@ impl Ui {
         {
             let mut g = Paint { px: self.dib.buffer() };
             g.frame(hover == Some(Hit::Close));
+            self.tabs.paint(g.px, W, self.tab_hover);
 
             let link_hot = hover == Some(Hit::Link);
             g.panel(LINK, if link_hot { 0xFFE590 } else { YELLOW }, INK, Some(0xE8D8B8));
@@ -365,10 +372,10 @@ impl Ui {
             g.button(CLOSE_BTN, GREEN, 0x9EF0AA, GREEN_D, hover == Some(Hit::Close));
         }
         self.text("MPets", 38, 2, self.big, WHITE);
-        self.text(&format!("Giới thiệu · v{}", env!("CARGO_PKG_VERSION")), 38, 19, self.font, INK);
+        self.tabs.label(self.dib.dc(), self.font);
         self.text("×", W - 18, 6, self.bold, INK);
-        self.text("Pet nhỏ sống trên màn hình", 12, 44, self.font, SOFT);
-        self.text("Tạo bởi", 12, LINK.1 + 3, self.font, INK);
+        self.text(&format!("Pet nhỏ sống trên màn hình · v{}", env!("CARGO_PKG_VERSION")), 12 + DX, 44, self.font, SOFT);
+        self.text("Tạo bởi", 12 + DX, LINK.1 + 3, self.font, INK);
         self.text_center("MinhPN · GitHub", (LINK.0, LINK.1, LINK.2 - 10, LINK.3 - 2), self.bold, INK);
         self.text(coffee, cup_x + 17, 80, self.bold, INK);
         self.text(OWNER, BANK_LOGO.0 + BANK_LOGO.2 + 5, CARD.1 + 4, self.bold, INK);
@@ -384,6 +391,7 @@ impl Ui {
         {
             let mut g = Paint { px: self.dib.buffer() };
             g.frame(hover == Some(Hit::Close));
+            self.tabs.paint(g.px, W, self.tab_hover);
             g.panel(TEXT_PANEL, WHITE, INK, Some(0xE8D8B8));
             g.rect(SCROLL_BAR.0, SCROLL_BAR.1, SCROLL_BAR.2, SCROLL_BAR.3, 0xF3E9DA);
             let (ty, th) = view.thumb();
@@ -401,8 +409,8 @@ impl Ui {
             let s = (y * TEXT_AREA.2) as usize;
             dst[d..d + TEXT_AREA.2 as usize].copy_from_slice(&src[s..s + TEXT_AREA.2 as usize]);
         }
-        self.text("MPets", 38, 2, self.big, WHITE);
-        self.text("Giấy phép sử dụng", 38, 19, self.font, INK);
+        self.text("Giấy phép sử dụng", 38, 2, self.big, WHITE);
+        self.tabs.label(self.dib.dc(), self.font);
         self.text("×", W - 18, 6, self.bold, INK);
         self.text_center("QUAY LẠI", (BACK_BTN.0, BACK_BTN.1, BACK_BTN.2, BACK_BTN.3 - 2), self.bold, INK);
     }
@@ -458,27 +466,33 @@ fn load_logo(png: &[u8], w: u32, h: u32) -> (usize, usize, Vec<u32>) {
     (w as usize, h as usize, px)
 }
 
-/// Shows the pixel-style About window until it is closed.
-pub fn run() {
-    run_on(Page::Main);
+/// Shows the pixel-style About window (with the support QR) until it is closed or another tab
+/// is clicked. `at`: center of the tab window this one replaces.
+pub fn run(at: Option<(i32, i32)>) -> Switch {
+    run_on(Page::Main, at)
 }
 
-fn run_on(start: Page) {
-    let k = win::system_scale();
+fn run_on(start: Page, at: Option<(i32, i32)>) -> Switch {
     let area = win::work_area();
     // The window is tall, so shrink the pixel size if it would not fit on screen.
     let fit = ((area.bottom - area.top - 16) / H).max(1);
-    let p = ((2.0 * k).round() as i32).max(2).min(fit);
+    let p = tabs::scale().min(fit);
     let (sw, sh) = (W * p, H * p);
-    let (mut wx, mut wy) = ((area.left + area.right - sw) / 2, (area.top + area.bottom - sh) / 2);
-    let mut window = PetWindow::create(WinKind::Menu);
+    let (mut wx, mut wy) = tabs::origin(at, sw, sh);
+    let mut window = PetWindow::create(WinKind::Dialog);
+    window.set_title("MPets");
     window.resize(sw, sh);
     let hwnd = window.hwnd as usize;
+    let dib = Dib::new(W, H);
+    let font = win::pixel_font(10, false);
+    let tabs = TabRow::new(dib.dc(), font, 38, Tab::Donate);
     let mut ui = Ui {
         win: window,
-        dib: Dib::new(W, H),
+        tabs,
+        tab_hover: None,
+        dib,
         p,
-        font: win::pixel_font(10, false),
+        font,
         bold: win::pixel_font(11, true),
         big: win::pixel_font(15, true),
         logo: Character::cat(0).mini(Key::Happy, 28 * p as usize),
@@ -497,6 +511,7 @@ fn run_on(start: Page) {
     let mut dirty = true;
     let mut hover = None;
     let mut shown = false;
+    let mut switch: Switch = None;
     loop {
         if !win::pump() {
             win::post_quit();
@@ -511,6 +526,11 @@ fn run_on(start: Page) {
                 continue;
             }
             match ev.kind {
+                EvKind::LDown if ui.tabs.hit(unit(wx, wy).0, unit(wx, wy).1).is_some() => {
+                    let (ux, uy) = unit(wx, wy);
+                    switch = ui.tabs.hit(ux, uy).map(|t| (t, (wx + sw / 2, wy + sh / 2)));
+                    done = true;
+                }
                 EvKind::LDown => {
                     let (ux, uy) = unit(wx, wy);
                     match hit(ui.page, ux, uy) {
@@ -576,8 +596,10 @@ fn run_on(start: Page) {
         }
         let (ux, uy) = unit(wx, wy);
         let h = hit(ui.page, ux, uy).filter(|h| *h != Hit::Header);
-        if h != hover {
+        let th = ui.tabs.hit(ux, uy);
+        if h != hover || th != ui.tab_hover {
             hover = h;
+            ui.tab_hover = th;
             dirty = true;
         }
         if dirty {
@@ -596,6 +618,7 @@ fn run_on(start: Page) {
     win::delete_font(ui.big);
     drop(ui);
     win::requeue(others);
+    switch
 }
 
 #[cfg(test)]
@@ -669,7 +692,7 @@ mod live {
             snap("about_license");
             snap("about");
         });
-        run_on(Page::License);
+        run_on(Page::License, None);
         shot.join().unwrap();
     }
 }

@@ -46,7 +46,7 @@ impl Sim {
             each(&mut self.pet, &mut self.props, &mut self.inp, t);
             self.pet.update(dt, &self.inp, &self.world, &mut self.props, &mut self.mis, &mut self.rng);
             self.props.update(dt, &self.world, self.inp.cursor);
-            self.mis.update(dt, &self.world);
+            self.mis.update(dt, &self.world, &[]);
             self.pet.sounds.clear();
             self.night |= self.pet.night(&self.props);
             let st = self.pet.state();
@@ -865,7 +865,7 @@ fn the_friend_setting_round_trips() {
 }
 
 #[test]
-fn a_grubby_person_bathes_alone_and_only_starving_looks_ragged() {
+fn a_grubby_person_bathes_alone_and_never_looks_ragged() {
     let mut s = Sim::new(true);
     s.pet.needs.dirt = 80.0;
     assert_eq!(s.pet.needs.look_dirt(), 0);
@@ -873,7 +873,7 @@ fn a_grubby_person_bathes_alone_and_only_starving_looks_ragged() {
     assert!(s.states.contains(&State::Bathing), "{:?}", s.states);
     assert!(s.pet.needs.dirt < 1.0, "{:?}", s.states);
     s.pet.needs.hunger = 95.0;
-    assert_eq!(s.pet.needs.look_dirt(), 3);
+    assert_eq!(s.pet.needs.look_dirt(), 0, "hunger does not make it dirty");
 }
 
 #[test]
@@ -991,4 +991,155 @@ fn a_steered_pet_moves_up_and_down_the_screen() {
     let y2 = s.pet.y;
     s.run(2.0, |_, _, _, _| {});
     assert!((s.pet.y - y2).abs() < 30.0, "stays up there without gravity");
+}
+
+#[test]
+fn a_hungry_pet_begs_from_a_corner_with_its_bowl() {
+    let mut s = Sim::new(false);
+    s.run(2.0, |_, _, _, _| {});
+    let g = s.pet.ground.expect("on the floor");
+    s.pet.x = (g.left + g.right) as f32 / 2.0 - 40.0;
+    s.pet.needs.hunger = 95.0;
+    s.pet.beg_cd = 0.0;
+    s.run(90.0, |pet, _, _, _| pet.needs.hunger = 95.0);
+    assert_eq!(s.pet.mode, Mode::Beg, "{:?}", s.pet.mode);
+    let near_left = (s.pet.x - g.left as f32).abs() < s.pet.half_w + 4.0;
+    let near_right = (g.right as f32 - s.pet.x).abs() < s.pet.half_w + 4.0;
+    assert!(near_left || near_right, "in a corner: {} in {}..{}", s.pet.x, g.left, g.right);
+    let b = s.props.bowl.as_ref().expect("bowl");
+    assert!(!b.held, "bowl put down");
+    assert!((b.x - s.pet.x) * s.pet.facing > 0.0, "bowl in front of it");
+    assert_eq!(s.pet.needs.look_dirt(), 0);
+}
+
+#[test]
+fn a_begging_pet_fetches_its_bowl_and_sits_back_in_its_corner() {
+    let mut s = Sim::new(false);
+    s.run(2.0, |_, _, _, _| {});
+    let g = s.pet.ground.expect("on the floor");
+    s.pet.needs.hunger = 95.0;
+    s.pet.beg_cd = 0.0;
+    s.run(90.0, |pet, _, _, _| pet.needs.hunger = 95.0);
+    let corner = s.pet.x;
+    // The user drags the bowl to the middle of the floor.
+    let mid = (g.left + g.right) as f32 / 2.0;
+    let b = s.props.bowl.as_mut().expect("bowl");
+    (b.held, b.dragged, b.x, b.y, b.ground_y) = (false, true, mid, g.y as f32 - 200.0, g.y as f32 - 200.0);
+    s.run(1.0, |pet, _, _, _| pet.needs.hunger = 95.0);
+    assert!((s.pet.x - corner).abs() < 2.0, "waits while the bowl is held");
+    let b = s.props.bowl.as_mut().unwrap();
+    (b.dragged, b.ground_y) = (false, g.y as f32);
+    let mut reached = false;
+    s.run(150.0, |pet, props, _, _| {
+        pet.needs.hunger = 95.0;
+        reached |= props.bowl.as_ref().is_some_and(|b| b.held) && (pet.x - mid).abs() < pet.half_w * 1.6;
+    });
+    assert!(reached, "walked over and picked the bowl up");
+    assert_eq!(s.pet.mode, Mode::Beg);
+    assert!((s.pet.x - corner).abs() < 4.0, "back in its corner: {} vs {corner}", s.pet.x);
+    let b = s.props.bowl.as_ref().unwrap();
+    assert!(!b.held && (b.x - s.pet.x) * s.pet.facing > 0.0, "bowl put down in front");
+    assert!(matches!(s.pet.key(), Key::Sit | Key::SitBlink | Key::SitSway0 | Key::SitSway1 | Key::Paw), "{:?}", s.pet.key());
+}
+
+#[test]
+fn a_steered_pet_crawls_rolls_and_somersaults() {
+    let mut s = Sim::new(false);
+    s.pet.manual = true;
+    s.run(3.0, |_, _, _, _| {});
+    s.pet.steer_step(0.0, 1.0, 24.0);
+    assert!(matches!(s.pet.key(), Key::Crawl0 | Key::Crawl1), "gets low: {:?}", s.pet.key());
+    let x0 = s.pet.x;
+    let mut crawled = true;
+    s.run(1.5, |pet, _, _, _| {
+        pet.steer_walk(1.0);
+        crawled &= matches!(pet.key(), Key::Crawl0 | Key::Crawl1);
+    });
+    assert!(crawled && s.pet.x > x0 + 10.0, "crawled right: {x0} -> {}", s.pet.x);
+    s.pet.steer_step(0.0, -1.0, 24.0);
+    s.run(1.0, |_, _, _, _| {});
+    assert!(!matches!(s.pet.key(), Key::Crawl0 | Key::Crawl1), "stood up");
+    let x1 = s.pet.x;
+    s.pet.steer_roll();
+    let mut rolls = std::collections::HashSet::new();
+    s.run(1.0, |pet, _, _, _| {
+        if let Some(q) = pet.key().roll() {
+            rolls.insert(q);
+        }
+    });
+    assert_eq!(rolls.len(), 4, "rolled right over");
+    assert!((s.pet.x - x1).abs() > 20.0, "rolled along");
+    s.run(2.0, |_, _, _, _| {});
+    s.pet.steer_jump();
+    s.run(0.1, |_, _, _, _| {});
+    s.pet.steer_jump();
+    let mut flipped = false;
+    s.run(0.3, |pet, _, _, _| flipped |= pet.key().roll().is_some());
+    assert!(flipped, "a somersault in the air");
+    s.run(3.0, |_, _, _, _| {});
+    assert!(s.pet.ground.is_some(), "landed");
+}
+
+#[test]
+fn an_animal_pees_a_puddle_and_walks_off() {
+    let mut s = Sim::new(false);
+    s.run(2.0, |_, _, _, _| {});
+    s.pet.pee_t = 0.0;
+    s.pet.stunt_cd = 1e9;
+    let mut peed = false;
+    s.run(60.0, |pet, _, _, _| peed |= pet.mode == Mode::Pee);
+    assert!(peed, "states: {:?}", s.states);
+    assert!(s.props.marks.iter().any(|m| m.kind == MarkKind::Puddle), "left a puddle");
+}
+
+#[test]
+fn big_tricks_are_asked_of_the_app() {
+    let mut s = Sim::new(false);
+    s.run(2.0, |_, _, _, _| {});
+    let (props, mis) = (&mut s.props, &mut s.mis);
+    s.pet.want_stunt(Stunt::Flowers, props, mis);
+    assert_eq!(s.pet.stunt.take(), Some(Stunt::Flowers));
+    s.pet.prank(4, &mut s.props, &mut s.mis);
+    assert_eq!(s.pet.stunt.take(), Some(Stunt::Throw));
+    s.pet.act_stunt(Stunt::Cover, -1.0, STUNT_HOLD);
+    assert_eq!((s.pet.key(), s.pet.facing), (Key::Paw, -1.0));
+}
+
+#[test]
+fn shortcut_keys_crawl_and_flip() {
+    let mut s = Sim::new(false);
+    s.pet.manual = true;
+    s.run(3.0, |_, _, _, _| {});
+    s.pet.steer_crawl();
+    assert!(matches!(s.pet.key(), Key::Crawl0 | Key::Crawl1));
+    s.pet.steer_crawl();
+    assert!(!matches!(s.pet.key(), Key::Crawl0 | Key::Crawl1));
+    s.pet.steer_flip();
+    assert_eq!(s.pet.mode, Mode::Air);
+    assert!(s.pet.key().roll().is_some(), "somersaults straight away");
+    s.run(3.0, |_, _, _, _| {});
+    assert!(s.pet.ground.is_some(), "landed");
+}
+
+#[test]
+fn a_punched_pet_flies_off_rolls_and_likes_its_user_less() {
+    let mut s = Sim::new(false);
+    s.pet.manual = true;
+    s.run(3.0, |_, _, _, _| {});
+    assert!(s.pet.strike(false));
+    assert_eq!(s.pet.key(), Key::Punch);
+    s.run(1.0, |_, _, _, _| {});
+    assert!(s.pet.strike(true));
+    assert_eq!(s.pet.key(), Key::Kick);
+
+    let mut hit = Sim::new(false);
+    hit.run(3.0, |_, _, _, _| {});
+    let (x0, love) = (hit.pet.x, hit.pet.brain.affection);
+    hit.pet.knocked(1.0, &mut hit.props, &mut hit.mis);
+    assert_eq!(hit.pet.mode, Mode::Air);
+    let mut rolled = false;
+    hit.run(3.0, |p, _, _, _| rolled |= p.mode == Mode::Roll);
+    assert!(rolled, "rolls on landing");
+    assert!(hit.pet.x > x0 + 40.0, "sent flying: {x0} -> {}", hit.pet.x);
+    assert!(hit.pet.brain.affection < love);
 }

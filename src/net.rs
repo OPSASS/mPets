@@ -2,7 +2,9 @@ use super::*;
 use crate::bubble::{self, Bar};
 use crate::lan::{self, Event, Finder, Lan, Member, ORDER_HEART, ORDER_PET};
 use crate::cinema::{Cinema, Invite, Out};
-use crate::pad::{Pad, PadKey, PadOut};
+use crate::pad::{Pad, PadKey, PadOut, KEYS_HELP};
+use crate::control::HandAct;
+use crate::pet::Stunt;
 use crate::nametag::NameTag;
 
 /// Menu ids for the LAN menu: `LAN0 + member * PER + action`; member 0 means everyone.
@@ -35,6 +37,7 @@ const ORDER_DOWN: lan::Order = 1103;
 /// keep their old meaning so older builds still understand them).
 const ORDER_NORTH: lan::Order = 1104;
 const ORDER_SOUTH: lan::Order = 1105;
+const ORDER_ROLL: lan::Order = 1106;
 /// Pixels a pet moves per steering order from another computer (sent every 0.2 s).
 const REMOTE_STEP: f32 = 40.0;
 const A_STEER: u32 = 34;
@@ -42,8 +45,24 @@ const A_STEER: u32 = 34;
 const A_PRANK: u32 = 35;
 /// Orders `ORDER_PRANK + i` make the other pet play prank `i` on its own user.
 const ORDER_PRANK: lan::Order = 1200;
-const PRANKS: [&str; 3] = ["nghịch chuột", "phá màn hình", "đuổi chuột"];
-const PRANK_LABELS: [&str; 3] = ["Nghịch chuột", "Phá màn hình", "Đuổi chuột"];
+const PRANKS: [&str; 5] = ["nghịch chuột", "phá màn hình", "đuổi chuột", "che màn hình", "ném phân"];
+const PRANK_LABELS: [&str; 5] = ["Nghịch chuột", "Phá màn hình", "Đuổi chuột", "Che màn hình", "Ném phân"];
+/// That pet's user gets a bouquet from our pet.
+const A_FLOWERS: u32 = 16;
+const ORDER_FLOWERS: lan::Order = 1107;
+const ORDER_CRAWL: lan::Order = 1108;
+const ORDER_FLIP: lan::Order = 1109;
+const ORDER_GRAB: lan::Order = 1110;
+const ORDER_TOSS: lan::Order = 1111;
+const ORDER_KICK: lan::Order = 1112;
+const ORDER_PUNCH: lan::Order = 1113;
+/// Our pet hit the receiver's pet while it was visiting us: its owner's pet is upset.
+const ORDER_HURT: lan::Order = 1114;
+/// Giant hand gestures: this plus the index into `Stunt::GESTURES`.
+const ORDER_GESTURE: lan::Order = 1300;
+/// Menu slots of the gestures (the free ones between the other actions), in `Stunt::GESTURES` order.
+const A_GESTURES: [u32; 5] = [15, 17, 18, 19, 33];
+const GESTURE_LABELS: [&str; 5] = ["Chào", "Nắm đấm", "Chỉ tay", "Suỵt", "Giơ chân"];
 /// Orders `ORDER_EMOTE + i` show emote `i` on the other pet.
 const ORDER_EMOTE: lan::Order = 2000;
 /// What other users may make our pet do; nothing else is ever run from the network.
@@ -431,6 +450,26 @@ impl App {
             ORDER_SOUTH => self.pet.steer_step(0.0, 1.0, REMOTE_STEP),
             ORDER_JUMP => self.pet.steer_jump(),
             ORDER_DOWN => self.pet.steer_down(),
+            ORDER_ROLL => self.pet.steer_roll(),
+            ORDER_CRAWL => self.pet.steer_crawl(),
+            ORDER_FLIP => self.pet.steer_flip(),
+            o if (ORDER_GESTURE..ORDER_GESTURE + Stunt::GESTURES.len() as u16).contains(&o) => {
+                self.pet.want_stunt(Stunt::GESTURES[(o - ORDER_GESTURE) as usize], &mut self.props, &mut self.mis);
+            }
+            ORDER_GRAB => self.hand_act(HandAct::Grab),
+            ORDER_TOSS => self.hand_act(HandAct::Toss),
+            ORDER_KICK => self.hand_act(HandAct::Kick),
+            ORDER_PUNCH => self.hand_act(HandAct::Punch),
+            ORDER_HURT => {
+                self.pet.brain.like(-3.0);
+                self.pet.needs.bump(-5.0);
+                self.show_emote(Emote::Angry);
+                self.pet_says(format!("Pet của {who} đánh mình văng đi, đau quá!"));
+            }
+            ORDER_FLOWERS => {
+                self.pet.want_stunt(Stunt::Flowers, &mut self.props, &mut self.mis);
+                self.pet_says(format!("{who} gửi tặng bạn bó hoa nè!"));
+            }
             ORDER_PET => {
                 self.pet.set_happy(2.0);
                 self.show_emote(Emote::Love);
@@ -540,9 +579,9 @@ impl App {
             self.pet.command_pose(Mode::Sit, &mut self.props, &mut self.mis);
             let mut pad = Pad::new(self.win.dpi_scale());
             let side = self.ch.body_px().0 / 2.0 + pad.width() / 2.0 + 10.0 * self.win.dpi_scale();
-            self.drop_pad(&mut pad, self.pet.x + side);
+            self.drop_pad(&mut pad, side);
             self.net.pad = Some(pad);
-            self.pet_says("Bấm nút trên tay cầm, hoặc bấm vào nó rồi dùng phím mũi tên nhé.".into());
+            self.pet_says("Bấm nút trên tay cầm, hoặc bấm vào nó rồi dùng phím: mũi tên, Space, S, R, B, X, C, F, P. Bấm H để xem phím tắt.".into());
         } else {
             self.net.pad = None;
         }
@@ -570,17 +609,27 @@ impl App {
             Some(lan) => {
                 // The PIN box keeps showing the room's PIN; clicking it opens the room menu.
                 let pin = lan.pin.clone().or_else(|| self.net.room_pin.clone()).unwrap_or_default();
-                let info = format!("PIN {pin}   {}/{}", lan.members.len(), lan::MAX_PETS);
+                let info = format!("PIN {pin}  {}/{}", lan.members.len(), lan::MAX_PETS);
                 Bar { hint: None, info, tap: Some(LAN_MENU), buttons: vec![steer, (LAN_LEAVE, bubble::ICON_LEAVE, 0xFFFF_4D6D)] }
             }
         }
     }
 
-    /// Drops the gamepad from the top of the screen, beside `x`.
-    fn drop_pad(&self, pad: &mut Pad, x: f32) {
+    /// Tells a member that our pet hit theirs while it visited us.
+    pub(crate) fn send_hurt(&self, to: u8) {
+        if let Some(lan) = &self.net.lan {
+            lan.order(to, ORDER_HURT);
+        }
+    }
+
+    /// Tosses the gamepad out of the pet: it pops up from the pet's middle and lands beside it.
+    fn drop_pad(&self, pad: &mut Pad, side: f32) {
         let area = self.world.monitor_at(self.pet.x as i32, self.pet.y as i32 - 1).map_or(self.world.virt, |m| m.work);
         let half = pad.width() / 2.0;
-        pad.drop_at(x.clamp(area.left as f32 + half, area.right as f32 - half), area.top as f32);
+        let (_, body_h) = self.ch.body_px();
+        let x = (self.pet.x + side).clamp(area.left as f32 + half, area.right as f32 - half);
+        let top = (self.pet.y - body_h * 0.6 - pad.height() / 2.0).max(area.top as f32);
+        pad.drop_at(x, top, -650.0 * self.win.dpi_scale());
     }
 
     /// Lets the gamepads fall, and keeps the pet walking while an arrow is held.
@@ -705,6 +754,9 @@ impl App {
             item(A_PRANK, bubble::ICON_CURSOR, 0xFF5A_A9E6),
             item(A_PRANK + 1, bubble::ICON_SCRATCH, 0xFFFF_4D6D),
             item(A_PRANK + 2, bubble::ICON_PAW, 0xFFF4_A259),
+            item(A_PRANK + 3, bubble::ICON_HAND, 0xFFF4_A259),
+            item(A_PRANK + 4, props::POOP, 0xFFC8_9A5E),
+            item(A_FLOWERS, bubble::ICON_FLOWER, 0xFFFF_8FAB),
             item(A_VISIT, bubble::ICON_JOIN, 0xFF3F_9E52),
             item(A_CHAT, bubble::ICON_TALK, 0xFF5A_A9E6),
         ]
@@ -724,6 +776,17 @@ impl App {
         let order = match out {
             PadOut::Press(PadKey::Jump) => Some(ORDER_JUMP),
             PadOut::Press(PadKey::Sit) => Some(ORDER_DOWN),
+            PadOut::Press(PadKey::Roll) => Some(ORDER_ROLL),
+            PadOut::Press(PadKey::Crawl) => Some(ORDER_CRAWL),
+            PadOut::Press(PadKey::Flip) => Some(ORDER_FLIP),
+            PadOut::Press(PadKey::Gesture(i)) => Some(ORDER_GESTURE + i as u16),
+            PadOut::Press(PadKey::Grab) => Some(ORDER_GRAB),
+            PadOut::Press(PadKey::Toss) => Some(ORDER_TOSS),
+            PadOut::Press(PadKey::Kick) => Some(ORDER_KICK),
+            PadOut::Press(PadKey::Punch) => Some(ORDER_PUNCH),
+            PadOut::Press(PadKey::Cover) => Some(ORDER_PRANK + 3),
+            PadOut::Press(PadKey::Throw) => Some(ORDER_PRANK + 4),
+            PadOut::Press(PadKey::Flowers) => Some(ORDER_FLOWERS),
             PadOut::Press(key) => move_order(key),
             _ => None,
         };
@@ -734,6 +797,9 @@ impl App {
         if out == PadOut::Release(PadKey::Menu) || self.pad_bin(out) {
             self.net.remote_pad = None;
         }
+        if out == PadOut::Press(PadKey::Help) {
+            self.pet_says(KEYS_HELP.into());
+        }
     }
 
     /// Mouse or keys on our own gamepad.
@@ -743,6 +809,22 @@ impl App {
         match out {
             PadOut::Press(PadKey::Jump) => self.pet.steer_jump(),
             PadOut::Press(PadKey::Sit) => self.pet.steer_down(),
+            PadOut::Press(PadKey::Roll) => self.pet.steer_roll(),
+            PadOut::Press(PadKey::Crawl) => self.pet.steer_crawl(),
+            PadOut::Press(PadKey::Flip) => self.pet.steer_flip(),
+            PadOut::Press(PadKey::Cover) => self.pet.want_stunt(Stunt::Cover, &mut self.props, &mut self.mis),
+            PadOut::Press(PadKey::Flowers) => self.pet.want_stunt(Stunt::Flowers, &mut self.props, &mut self.mis),
+            PadOut::Press(PadKey::Throw) => self.pet.want_stunt(Stunt::Throw, &mut self.props, &mut self.mis),
+            PadOut::Press(PadKey::Help) => self.pet_says(KEYS_HELP.into()),
+            PadOut::Press(PadKey::Gesture(i)) => {
+                if let Some(&g) = Stunt::GESTURES.get(i as usize) {
+                    self.pet.want_stunt(g, &mut self.props, &mut self.mis);
+                }
+            }
+            PadOut::Press(PadKey::Grab) => self.hand_act(HandAct::Grab),
+            PadOut::Press(PadKey::Toss) => self.hand_act(HandAct::Toss),
+            PadOut::Press(PadKey::Kick) => self.hand_act(HandAct::Kick),
+            PadOut::Press(PadKey::Punch) => self.hand_act(HandAct::Punch),
             PadOut::Press(key) => {
                 if let Some((dx, dy)) = key.dir() {
                     self.pet.steer_step(dx, dy, 24.0);
@@ -853,7 +935,9 @@ impl App {
                 Item::Sub("Gửi biểu cảm", emotes(id)),
                 Item::Cmd(base + A_PET, "Vuốt ve", false),
                 Item::Cmd(base + A_HEART, "Thả tim", false),
+                Item::Cmd(base + A_FLOWERS, "Tặng hoa", false),
                 Item::Cmd(base + A_STEER, "Di chuyển pet này", false),
+                Item::Sub("Cử chỉ tay", GESTURE_LABELS.iter().zip(A_GESTURES).map(|(t, a)| Item::Cmd(base + a, t, false)).collect()),
                 Item::Sub("Phá hoại", PRANK_LABELS.iter().enumerate().map(|(i, t)| Item::Cmd(base + A_PRANK + i as u32, t, false)).collect()),
                 Item::Sub("Điều khiển", REMOTE.iter().enumerate().map(|(i, (_, t))| Item::Cmd(base + A_CONTROL + i as u32, t, false)).collect()),
                 Item::Sub("Oẳn tù tì", RPS.iter().enumerate().map(|(i, t)| Item::Cmd(base + A_RPS + i as u32, t, false)).collect()),
@@ -928,11 +1012,21 @@ impl App {
             A_STEER => {
                 let k = self.win.dpi_scale();
                 let mut pad = Pad::new(k);
-                let area = self.world.monitor_at(self.pet.x as i32, self.pet.y as i32 - 1).map_or(self.world.virt, |m| m.work);
-                let x = area.left as f32 + pad.width() / 2.0 + 16.0 * k;
-                self.drop_pad(&mut pad, x);
+                let side = -(self.ch.body_px().0 / 2.0 + pad.width() / 2.0 + 10.0 * k);
+                self.drop_pad(&mut pad, side);
                 self.net.remote_pad = Some((to, pad, 0.0));
                 self.pet_says(format!("Tay cầm cho pet của {who} rơi xuống rồi, nút giữa hoặc thùng rác để cất."));
+            }
+            a if A_GESTURES.contains(&a) => {
+                let i = A_GESTURES.iter().position(|&g| g == a).unwrap_or(0);
+                lan.order(to, ORDER_GESTURE + i as u16);
+                self.show_emote(Emote::Cool);
+                self.pet_says(format!("Đã bảo pet của {who}: {}!", GESTURE_LABELS[i].to_lowercase()));
+            }
+            A_FLOWERS => {
+                lan.order(to, ORDER_FLOWERS);
+                self.show_emote(Emote::Love);
+                self.pet_says(format!("Đã gửi hoa tặng {who}!"));
             }
             a if (A_PRANK..A_PRANK + PRANKS.len() as u32).contains(&a) => {
                 let i = (a - A_PRANK) as usize;
@@ -1076,5 +1170,17 @@ mod tests {
         assert!(A_EMOTE + (Emote::ALL.len() as u32) < PER);
         assert!(A_CONTROL + (REMOTE.len() as u32) <= A_EMOTE);
         assert!(A_EMOTE + (Emote::ALL.len() as u32) <= A_STEER && A_STEER < PER);
+        assert!(A_CONTROL + (REMOTE.len() as u32) <= A_FLOWERS && A_FLOWERS < A_EMOTE);
+        assert!(A_PRANK + (PRANKS.len() as u32) <= PER);
+        // Gesture slots take no other action's id.
+        let taken = |a: u32| {
+            [A_CHAT, A_PET, A_HEART, A_VISIT, A_KICK, A_FLOWERS, A_STEER].contains(&a)
+                || (A_RPS..A_RPS + 3).contains(&a)
+                || (A_CONTROL..A_CONTROL + REMOTE.len() as u32).contains(&a)
+                || (A_EMOTE..A_EMOTE + Emote::ALL.len() as u32).contains(&a)
+                || (A_PRANK..A_PRANK + PRANKS.len() as u32).contains(&a)
+        };
+        assert!(A_GESTURES.iter().all(|&a| a < PER && !taken(a)));
+        assert_eq!(A_GESTURES.len(), Stunt::GESTURES.len());
     }
 }

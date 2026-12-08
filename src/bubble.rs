@@ -57,6 +57,84 @@ pub const ICON_FRIENDS: &[&str] = &[".KKK...KKK.", "KHHHK.KHHHK", "KHKHK.KHKHK",
 /// Prank icons: a cursor, scratch marks, a running paw.
 pub const ICON_CURSOR: &[&str] = &["K.......", "KK......", "KHK.....", "KHHK....", "KHHHK...", "KHHHHK..", "KHHHHHK.", "KHHKKKKK", "KHK.KHK.", "KK..KHK.", "K....KHK", ".....KK."];
 pub const ICON_SCRATCH: &[&str] = &["K...K...K", ".K...K...K", "..K...K...", "...K...K..", "....K...K.", ".....K...K"];
+pub const ICON_HAND: &[&str] = &[
+    "...K.K.K.K.",
+    "..KHKHKHKHK",
+    "..KHKHKHKHK",
+    "K.KHHHHHHHK",
+    "KHKHHHHHHHK",
+    ".KHHHHHHHHK",
+    "..KHHHHHHK.",
+    "...KHHHHK..",
+    "...KKKKKK..",
+];
+pub const ICON_HI: &[&str] = &[
+    "...KKK...",
+    "..KHKHKK.",
+    "..KHKHKHK",
+    "..KHKHKHK",
+    "K.KHHHHHK",
+    "KHKHHHHHK",
+    ".KHHHHHHK",
+    "..KHHHHK.",
+    "..KKKKKK.",
+];
+pub const ICON_FIST: &[&str] = &[
+    ".KKKKKKK.",
+    "KHKHKHKHK",
+    "KHKHKHKHK",
+    "KKKKKKHHK",
+    "KHHHHHKHK",
+    ".KKKKKHHK",
+    "..KHHHHK.",
+    "..KHHHHK.",
+    "..KKKKKK.",
+];
+pub const ICON_POINT: &[&str] = &[
+    "...KK....",
+    "...KHK...",
+    "...KHK...",
+    "...KHKKK.",
+    ".KKKHKHKK",
+    "KHHKHKHKK",
+    "KHHHHHHHK",
+    ".KHHHHHK.",
+    "..KKKKK..",
+];
+pub const ICON_SHUSH: &[&str] = &[
+    "..KK.....",
+    ".KHK..K..",
+    ".KHK.KHK.",
+    ".KHKKKHK.",
+    "KKHKHKHKK",
+    "KHHHHHHHK",
+    "KHHHHHHHK",
+    ".KHHHHHK.",
+    "..KKKKK..",
+];
+pub const ICON_FOOT: &[&str] = &[
+    ".KK.K.K..",
+    "KHHKHKHK.",
+    "KHHKHKHKK",
+    ".KKHHHHHK",
+    ".KHHHHHHK",
+    ".KHHHHHK.",
+    "..KHHHHK.",
+    "..KHHHHK.",
+    "...KKKK..",
+];
+pub const ICON_FLOWER: &[&str] = &[
+    "...RRR...",
+    "..RRRRR..",
+    ".RRRYRRR.",
+    "..RRRRR..",
+    "...RRR...",
+    "....L....",
+    ".LL.L....",
+    "..LLL.LL.",
+    "....LLL..",
+    "....L....",
+];
 pub const ICON_PAW: &[&str] = &[".K..K.", "KKKKKK", ".KKKK.", "KKKKKK", "KKKKKK", ".KKKK."];
 
 /// Room bar icons: create, join, leave.
@@ -235,7 +313,12 @@ impl BubbleMenu {
         // The room bar sits right under the pet's feet; bubbles in its way move clear of it.
         let (bh, bpad) = (30.0 * k, 4.0 * k);
         let nb = bar.as_ref().map_or(0, |b| b.buttons.len()) as f32;
-        let bw = (150.0 * k + nb * (bh + bpad)).max(if bar.as_ref().is_some_and(|b| b.hint.is_none()) { 200.0 * k + nb * (bh + bpad) } else { 0.0 });
+        // A read-only info line is only as wide as its text (about 6.6 px a character at 13 px).
+        let field_w = match &bar {
+            Some(b) if b.hint.is_none() => (b.info.chars().count() as f32 * 6.6 * k + 24.0 * k).max(80.0 * k),
+            _ => 150.0 * k,
+        };
+        let bw = field_w + nb * (bh + bpad) + bpad;
         let feet = pet.1 / 2.0 + 3.0 * k;
         let under_feet = bar.is_some() && center.1 + feet + bh + 4.0 < area.bottom as f32;
         if under_feet {

@@ -525,13 +525,13 @@ pub fn cat_pose(key: Key) -> Pose {
             sit(&mut p);
             p = p.eyes(Eyes::Closed);
         }
-        Key::Paw | Key::Wave0 | Key::Wave1 | Key::RubEyes | Key::Type0 | Key::Pad0 | Key::Comb => {
+        Key::Paw | Key::Reach | Key::Wave0 | Key::Wave1 | Key::RubEyes | Key::Type0 | Key::Pad0 | Key::Comb => {
             sit(&mut p);
             let up = if key == Key::Wave1 { 1.9 } else { 1.3 };
             p.rot[C_LEGS[0]][2] += up;
             if key == Key::RubEyes {
                 p = p.eyes(Eyes::Closed);
-            } else if matches!(key, Key::Wave0 | Key::Wave1) {
+            } else if matches!(key, Key::Wave0 | Key::Wave1 | Key::Reach) {
                 p = p.eyes(Eyes::Happy);
             }
         }
@@ -593,9 +593,9 @@ pub fn cat_pose(key: Key) -> Pose {
             p.rot[C_TIP] = [0.0, 0.0, 0.0];
             p = p.eyes(Eyes::Angry).mouth();
         }
-        Key::Curl | Key::CurlBreath => {
+        Key::Curl | Key::CurlBreath | Key::Roll0 | Key::Roll1 | Key::Roll2 | Key::Roll3 => {
             loaf(&mut p);
-            p.rot[C_HEAD][2] = if key == Key::Curl { -0.55 } else { -0.45 };
+            p.rot[C_HEAD][2] = if key == Key::CurlBreath { -0.45 } else { -0.55 };
             p.rot[C_HEAD][1] = 0.35;
             p.rot[C_TAIL] = [0.0, -0.9, 1.6];
             p = p.eyes(Eyes::Closed);
@@ -645,6 +645,46 @@ pub fn cat_pose(key: Key) -> Pose {
         }
         Key::Tilt => {
             p.rot[C_HEAD][0] = 0.4;
+        }
+        Key::Punch => {
+            // Up on the hind legs a little, a front paw jabbing forward.
+            p.rot[C_BODY][2] = 0.35;
+            p.rot[C_HEAD][2] = -0.3;
+            legs(&mut p, [1.5, 0.3, -0.35, -0.35]);
+            p.rot[C_TAIL] = [0.0, 0.0, 1.0];
+            p = p.eyes(Eyes::Angry);
+        }
+        Key::Kick => {
+            // Front down, both hind legs kicking out behind.
+            p.rot[C_BODY][2] = -0.3;
+            p.rot[C_HEAD][2] = 0.3;
+            legs(&mut p, [0.2, 0.2, -1.4, -1.2]);
+            p.rot[C_TAIL] = [0.0, 0.0, 1.4];
+            p = p.eyes(Eyes::Angry);
+        }
+        Key::Pee => {
+            // A hind leg lifted out to the side, tail up.
+            p.shift[1] = -1.0;
+            legs(&mut p, [0.1, 0.1, -0.35, 0.0]);
+            p.rot[C_LEGS[3]] = [0.7, 0.0, -1.35];
+            p.rot[C_TAIL] = [0.0, 0.0, 1.2];
+            p = p.eyes(Eyes::Closed);
+        }
+        Key::SitSway0 | Key::SitSway1 => {
+            let s = if key == Key::SitSway0 { 1.0 } else { -1.0 };
+            sit(&mut p);
+            p.rot[C_BODY][0] = 0.18 * s;
+            p.rot[C_HEAD][0] = 0.4 * s;
+            p.rot[C_TAIL] = [0.0, 0.7 * s, 1.15];
+        }
+        Key::Crawl0 | Key::Crawl1 => {
+            let s = if key == Key::Crawl0 { 1.0 } else { -1.0 };
+            p.shift[1] = -2.5;
+            legs(&mut p, [0.95 + 0.4 * s, 0.95 - 0.4 * s, -0.95 - 0.4 * s, -0.95 + 0.4 * s]);
+            p.rot[C_HEAD][2] = 0.1;
+            p.rot[C_TAIL] = [0.0, 0.35 * s, 0.25];
+            p.rot[C_TIP] = [0.0, 0.0, 0.0];
+            p = p.eyes(Eyes::Wide);
         }
     }
     p
@@ -1611,7 +1651,7 @@ pub fn person_pose(key: Key) -> Pose {
             let a = if key == Key::Eat0 { -0.45 } else { -0.3 };
             b.lean(a).arms((0.9, 0.1, 0.4, 0.0), (0.9, 0.1, 0.4, 0.0)).face(Eyes::Closed);
         }
-        Key::Crouch | Key::Squat => {
+        Key::Crouch | Key::Squat | Key::Pee | Key::Roll0 | Key::Roll1 | Key::Roll2 | Key::Roll3 => {
             b.legs((1.6, -2.2), (1.6, -2.2)).lean(-0.35);
             let a = if key == Key::Squat { (1.45, 0.1, 0.1, 0.0) } else { (0.7, 0.15, 0.4, 0.0) };
             b.arms(a, a).face(if key == Key::Crouch { Eyes::Wide } else { Eyes::Open });
@@ -1632,6 +1672,10 @@ pub fn person_pose(key: Key) -> Pose {
         }
         Key::Cry1 => {
             b.arm(1, hand_to_face).head(-0.25, 0.0, 0.0).face(Eyes::Sad).p.mouth = true;
+        }
+        Key::Reach => {
+            // The front arm raised forward and up, toward the giant hand it holds out.
+            b.arm(1, (2.3, 0.1, 0.1, 0.0)).head(0.15, 0.0, 0.0).face(Eyes::Happy);
         }
         Key::Wave0 | Key::Wave1 => {
             let e = if key == Key::Wave0 { 0.2 } else { 0.9 };
@@ -1699,6 +1743,26 @@ pub fn person_pose(key: Key) -> Pose {
         }
         Key::Tilt => {
             b.head(0.0, 0.0, 0.3);
+        }
+        Key::Punch => {
+            // One fist straight out, the other guarding the chin.
+            b.lean(-0.12).arm(1, (FRAC_PI_2, 0.05, 0.0, 0.0)).arm(0, (0.9, 0.15, 2.0, 0.0)).face(Eyes::Angry);
+        }
+        Key::Kick => {
+            b.leg(1, 1.35, -0.1).leg(0, -0.1, -0.1).lean(0.15);
+            b.arms((0.6, 0.9, 0.6, 0.0), (0.6, 0.9, 0.6, 0.0)).face(Eyes::Angry);
+        }
+        Key::SitSway0 | Key::SitSway1 => {
+            let s = if key == Key::SitSway0 { 1.0 } else { -1.0 };
+            b.sit().head(0.0, 0.0, 0.3 * s);
+            b.p.rot[H_TORSO][0] = 0.14 * s;
+        }
+        Key::Crawl0 | Key::Crawl1 => {
+            // On hands and knees: torso level, thighs straight down, shins flat behind.
+            let s = if key == Key::Crawl0 { 1.0 } else { -1.0 };
+            b.lean(-1.45);
+            b.leg(0, 1.45 + 0.25 * s, -1.5).leg(1, 1.45 - 0.25 * s, -1.5);
+            b.arms((1.45 - 0.25 * s, 0.08, 0.0, 0.0), (1.45 + 0.25 * s, 0.08, 0.0, 0.0)).head(1.1, 0.0, 0.0);
         }
     }
     b.done()

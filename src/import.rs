@@ -331,7 +331,8 @@ fn run_tab(human: bool, three_d: bool) -> Option<Request> {
     let area = win::work_area();
     let (sw, sh) = (W * p, lay.h * p);
     let (mut wx, mut wy) = ((area.left + area.right - sw) / 2, (area.top + area.bottom - sh) / 2);
-    let mut window = PetWindow::create(WinKind::Menu);
+    let mut window = PetWindow::create(WinKind::Dialog);
+    window.set_title("MPets - Nhân vật");
     window.resize(sw, sh);
     let hwnd = window.hwnd as usize;
     let logo = Character::cat(0).mini(Key::Happy, 28 * p as usize);

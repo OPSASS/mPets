@@ -152,21 +152,23 @@ pub struct Bowl {
     pub fade: Option<f32>,
     /// Pet is carrying the bowl (begging for food).
     pub held: bool,
+    /// The user is dragging the bowl.
+    pub dragged: bool,
 }
 
 impl Bowl {
     pub fn new(x: f32, ground_y: f32) -> Self {
-        Bowl { x, y: ground_y - 160.0, vy: 0.0, ground_y, food: 1.0, fade: None, held: false }
+        Bowl { x, y: ground_y - 160.0, vy: 0.0, ground_y, food: 1.0, fade: None, held: false, dragged: false }
     }
     /// Bowl dropped from `from_y` (the cursor) onto the surface at `ground_y`.
     pub fn drop_from(x: f32, from_y: f32, ground_y: f32) -> Self {
-        Bowl { x, y: from_y.min(ground_y), vy: 0.0, ground_y, food: 1.0, fade: None, held: false }
+        Bowl { x, y: from_y.min(ground_y), vy: 0.0, ground_y, food: 1.0, fade: None, held: false, dragged: false }
     }
     pub fn empty_held(x: f32, y: f32) -> Self {
-        Bowl { x, y, vy: 0.0, ground_y: y, food: 0.0, fade: None, held: true }
+        Bowl { x, y, vy: 0.0, ground_y: y, food: 0.0, fade: None, held: true, dragged: false }
     }
     pub fn falling(&self) -> bool {
-        !self.held && self.y < self.ground_y
+        !self.held && !self.dragged && self.y < self.ground_y
     }
 }
 
@@ -396,6 +398,8 @@ pub enum MarkKind {
     Hole,
     /// A muddy paw print, toes pointing the way the pet walked (0 = up, then clockwise in 45° steps).
     Print(u8),
+    /// A little puddle of pee; it dries up after a while.
+    Puddle,
 }
 
 pub struct Mark {
@@ -408,6 +412,10 @@ pub struct Mark {
 /// Seconds a paw print lasts (it fades over the last 10).
 pub const PRINT_LIFE: f32 = 30.0;
 const HOLE_LIFE: f32 = 120.0;
+const PUDDLE_LIFE: f32 = 90.0;
+const PUDDLE_NEW: &[&str] = &["..nnnn..", ".nnnnnn.", "..nnnn.."];
+const PUDDLE: &[&str] = &["....nnnnnn....", "..nnnnnnHnnn..", "nnnnynnnnnnnnn", ".nnnnnnnnynnn.", "....nnnnnn...."];
+const PUDDLE_DRY: &[&str] = &["....n.n.n.....", "..n.n.n.n.n...", "n.n.y.n.n.n.n.", ".n.n.n.n.y.n..", "....n.n.n....."];
 pub const MARK_SLOT: u32 = 3000;
 pub const SLOT_BROOM: u32 = 8;
 
@@ -669,7 +677,14 @@ impl Props {
         for m in &mut self.marks {
             m.age += dt;
         }
-        self.marks.retain(|m| m.age < if m.kind == MarkKind::Hole { HOLE_LIFE } else { PRINT_LIFE });
+        self.marks.retain(|m| {
+            m.age
+                < match m.kind {
+                    MarkKind::Hole => HOLE_LIFE,
+                    MarkKind::Puddle => PUDDLE_LIFE,
+                    MarkKind::Print(_) => PRINT_LIFE,
+                }
+        });
         // Holes or prints on screen: the broom waits in the bottom-right corner of the main monitor.
         if self.marks.is_empty() {
             self.broom_away = false;
@@ -884,7 +899,7 @@ impl Props {
         let self_floor = self.floor;
         // A bowl whose window went away drops to whatever is below.
         if let Some(b) = &mut self.bowl {
-            if !b.held && !b.falling() && land(self_floor, world, b.x, b.ground_y - 1.0, b.ground_y + 1.0).is_none() {
+            if !b.held && !b.dragged && !b.falling() && land(self_floor, world, b.x, b.ground_y - 1.0, b.ground_y + 1.0).is_none() {
                 let v = world.virt;
                 b.ground_y = land(self_floor, world, b.x, b.ground_y, v.bottom as f32 + 1.0).map(|s| s.y as f32).unwrap_or(v.bottom as f32);
             }
@@ -1036,6 +1051,16 @@ impl Props {
                 MarkKind::Hole => {
                     let (rows, stage) = if m.age < HOLE_LIFE - 12.0 { (HOLE, 0) } else { (HOLE_FADE, 1) };
                     View::single(rows, stage, m.x, m.y + self.s * 1.5)
+                }
+                MarkKind::Puddle => {
+                    let (rows, stage) = if m.age < 1.2 {
+                        (PUDDLE_NEW, 0)
+                    } else if m.age < PUDDLE_LIFE - 15.0 {
+                        (PUDDLE, 1)
+                    } else {
+                        (PUDDLE_DRY, 2)
+                    };
+                    View::single(rows, stage, m.x, m.y + self.s)
                 }
                 MarkKind::Print(dir) => {
                     let rows = if m.age < PRINT_LIFE - 10.0 {

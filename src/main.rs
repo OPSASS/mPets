@@ -9,11 +9,13 @@ mod character;
 mod import;
 mod lan;
 mod config;
+mod control;
 mod games;
 mod look;
 mod mischief;
 mod nametag;
 mod net;
+mod giant;
 mod pad;
 mod needs;
 mod night;
@@ -26,6 +28,7 @@ mod setup;
 mod shop;
 mod sound;
 mod speech;
+mod tabs;
 mod talk;
 mod update;
 mod voice;
@@ -171,6 +174,8 @@ const SLOT_EMOTE: u32 = 35;
 const EMOTE_PS: f32 = 2.0;
 /// Longest the pet may carry the real mouse pointer in one go (seconds).
 const CURSOR_GRAB: f32 = pet::CARRY_TIME;
+/// Most thrown poops stuck on the screen at once.
+const MAX_SPLATS: usize = 5;
 
 fn state_name(s: State) -> &'static str {
     match s {
@@ -237,6 +242,18 @@ mod cmd {
     pub const VOICE: u32 = 128;
     pub const LASER: u32 = 129;
     pub const BROOM: u32 = 140;
+    pub const COVER: u32 = 146;
+    pub const FLOWERS: u32 = 147;
+    pub const THROW_POOP: u32 = 148;
+    /// Big tricks over the screen: hand gestures, flowers, a thrown poop.
+    pub const GROUP_TRICKS: u32 = 149;
+    pub const HI: u32 = 150;
+    pub const FIST: u32 = 151;
+    pub const POINT: u32 = 152;
+    pub const SHUSH: u32 = 153;
+    pub const FOOT: u32 = 154;
+    pub const PUNCH: u32 = 155;
+    pub const KICK: u32 = 156;
     pub const TOY_MOUSE: u32 = 141;
     pub const FRIEND_MAN: u32 = 142;
     pub const FRIEND_WOMAN: u32 = 143;
@@ -308,6 +325,15 @@ struct App {
     prop_views: HashMap<u32, Overlay>,
     grab_views: HashMap<u32, GrabView>,
     bubble: Option<BubbleMenu>,
+    /// Giant hand or bouquet held out over the screen, and a poop thrown at it.
+    giant: Option<giant::Giant>,
+    splats: Vec<giant::Splat>,
+    cracks: Vec<giant::Crack>,
+    glitch: Option<giant::Glitch>,
+    /// When the pet last used its hands on a key (see `control::HAND_GAP`).
+    hand_t: f64,
+    /// Last screen capture for the pet's hands: area, time, and the elements not yet taken.
+    scan_cache: Option<(RECT, f64, Vec<mischief::Element>)>,
     /// Poop being dragged by the user: (index, offset from cursor).
     drag_poop: Option<(usize, f32, f32)>,
     /// The ball is in the user's hand: recent cursor samples (time, x, y) for the throw.
@@ -522,7 +548,7 @@ impl App {
             }
             let photo = (cfg.character.is_some() && !is_builtin_person(&cfg))
                 .then(|| load_character(&cfg).mini(Key::Stand, (170.0 * win::system_scale()) as usize));
-            if let Some(p) = setup::run(&profile_of(&cfg), photo, true) {
+            if let (Some(p), _) = setup::run(&profile_of(&cfg), photo, true, None) {
                 apply_profile(&mut cfg, &p);
             }
             cfg.created = true;
@@ -596,6 +622,12 @@ impl App {
             prop_views: HashMap::new(),
             grab_views: HashMap::new(),
             bubble: None,
+            giant: None,
+            splats: Vec::new(),
+            cracks: Vec::new(),
+            glitch: None,
+            hand_t: -1.0,
+            scan_cache: None,
             drag_poop: None,
             drag_ball: None,
             drag_item: None,
@@ -902,14 +934,35 @@ impl App {
         self.apply_character();
     }
 
+    /// Opens one of the tabbed windows (profile, shop, sound, support), then each tab clicked in
+    /// it, in turn.
+    fn open_tab(&mut self, tab: tabs::Tab) {
+        let mut next = Some((tab, None));
+        while let Some((t, at)) = next {
+            let switch = match t {
+                tabs::Tab::Profile => self.edit_profile(at),
+                tabs::Tab::Shop => self.open_shop(at),
+                tabs::Tab::Sound => {
+                    let (mut on, mut vol) = (self.cfg.sound, self.cfg.volume);
+                    let sw = voice::run(&self.ch, &mut self.sound, &mut on, &mut vol, at);
+                    (self.cfg.sound, self.cfg.volume) = (on, vol);
+                    self.save();
+                    sw
+                }
+                tabs::Tab::Donate => about::run(at),
+            };
+            next = switch.map(|(t, c)| (t, Some(c)));
+        }
+    }
+
     /// The clothes shop. Photo characters keep their own clothes.
-    fn open_shop(&mut self) {
+    fn open_shop(&mut self, at: Option<(i32, i32)>) -> tabs::Switch {
         let person = is_builtin_person(&self.cfg);
         // Photo characters try on accessories drawn over their (front) photo.
         let photo = if person { None } else { self.cfg.character.as_ref().and_then(|p| photo_source(&self.cfg, p)) };
         if !person && self.cfg.character.is_some() && photo.is_none() {
             win::message(self.win.hwnd, "Không mở được ảnh của nhân vật.");
-            return;
+            return None;
         }
         let start = shop::State {
             coins: self.pet.needs.coins,
@@ -921,7 +974,7 @@ impl App {
             three_d: self.cfg.three_d,
             photo,
         };
-        let end = shop::run(start.clone());
+        let (end, switch) = shop::run(start.clone(), at);
         let changed = end.look != start.look || end.wear != start.wear;
         self.pet.needs.coins = end.coins;
         self.cfg.owned = end.owned;
@@ -936,20 +989,26 @@ impl App {
             let line = self.talker.line(Topic::Dressed, &mut self.rng);
             self.pet_says(line);
         }
+        switch
     }
 
     /// Profile dialog from the settings menu.
-    fn edit_profile(&mut self) {
+    fn edit_profile(&mut self, at: Option<(i32, i32)>) -> tabs::Switch {
         let photo = (self.cfg.character.is_some() && !is_builtin_person(&self.cfg))
             .then(|| self.ch.mini(Key::Stand, (170.0 * win::system_scale()) as usize));
-        if let Some(p) = setup::run(&profile_of(&self.cfg), photo, false) {
+        let (edit, switch) = setup::run(&profile_of(&self.cfg), photo, false, at);
+        if let Some(p) = edit {
+            let before = profile_of(&self.cfg);
             apply_profile(&mut self.cfg, &p);
             self.pet.brain.personality = Personality::from_index(p.personality);
             self.save();
-            self.reload_character();
-            let line = self.talker.line(Topic::Dressed, &mut self.rng);
-            self.pet_says(line);
+            if switch.is_none() || before != p {
+                self.reload_character();
+                let line = self.talker.line(Topic::Dressed, &mut self.rng);
+                self.pet_says(line);
+            }
         }
+        switch
     }
 
     /// Shows a line in the pet's speech bubble and makes it talk.
@@ -1194,8 +1253,11 @@ impl App {
         if self.net.cinema.as_ref().is_some_and(|c| c.animating()) {
             iv = iv.min(1.0 / 20.0);
         }
-        if self.pads_busy() {
+        if self.pads_busy() || self.giant.is_some() || !self.splats.is_empty() || self.glitch.is_some() {
             iv = iv.min(1.0 / 60.0);
+        }
+        if !self.cracks.is_empty() {
+            iv = iv.min(0.25);
         }
         iv
     }
@@ -1262,6 +1324,14 @@ impl App {
                 return;
             }
             _ => {}
+        }
+        if let Some(g) = self.giant.as_mut().filter(|g| g.hwnd() == ev.hwnd) {
+            g.event(ev.kind);
+            return;
+        }
+        if let Some(sp) = self.splats.iter_mut().find(|sp| sp.hwnd() == ev.hwnd) {
+            sp.event(ev.kind);
+            return;
         }
         if self.net.remote_pad.as_ref().is_some_and(|p| p.1.hwnd() == ev.hwnd) {
             self.remote_pad_event(ev.kind, c);
@@ -1458,6 +1528,8 @@ impl App {
             0 => {
                 if let Some(b) = &mut self.props.bowl {
                     (b.x, b.y, b.ground_y, b.vy) = (x, y, y, 0.0);
+                    b.held = false;
+                    b.dragged = true;
                 }
             }
             props::SLOT_BROOM => {
@@ -1529,6 +1601,9 @@ impl App {
                 let binned = self.props.bin_hit(c.0, c.1);
                 if let Some(b) = &mut self.props.bin {
                     b.open = false;
+                }
+                if let Some(b) = self.props.bowl.as_mut().filter(|_| slot == 0) {
+                    b.dragged = false;
                 }
                 let (props, mis) = (&mut self.props, &mut self.mis);
                 match (slot, binned) {
@@ -1731,6 +1806,8 @@ impl App {
         self.update_tick(dt);
         self.lan_tick(dt);
         self.steer_tick(dt);
+        self.stunt_tick(dt);
+        self.hit_tick(dt);
         // A fullscreen app (game, video) is in front: hide everything and idle.
         self.fs_t -= dt;
         if self.fs_t <= 0.0 {
@@ -1850,7 +1927,8 @@ impl App {
         }
         self.pet.update(dt, &inp, &self.world, &mut self.props, &mut self.mis, &mut self.rng);
         self.props.update(dt, &self.world, cursor);
-        self.mis.update(dt, &self.world);
+        let own = if self.mis.active() { self.own_rects() } else { Vec::new() };
+        self.mis.update(dt, &self.world, &own);
         self.pet.cue_sounds(&self.props);
         let played = std::mem::take(&mut self.pet.sounds);
         for &s in &played {
@@ -1976,20 +2054,7 @@ impl App {
             top: ((g.y as f32 - bh * 1.4 - 10.0) as i32).max(v.top),
             bottom: (g.y + 50).min(v.bottom),
         };
-        let mut avoid = vec![self.win.rect()];
-        avoid.extend(self.prop_views.values().map(|o| o.win.rect()));
-        avoid.extend(self.mis.rects());
-        avoid.extend(self.speech.rects());
-        if let Some(sc) = &self.props.scene {
-            let s = self.props.s;
-            let (l, r) = scene::Scene::extent(sc.kind);
-            avoid.push(RECT {
-                left: (sc.x - l * s) as i32,
-                right: (sc.x + r * s) as i32,
-                top: (sc.y - 30.0 * s) as i32,
-                bottom: sc.y as i32 + 2,
-            });
-        }
+        let avoid = self.scan_avoid();
         // Now and then a window corner nearby gets chewed instead.
         if self.rng.chance(0.3) {
             let (px, py) = (self.pet.x, self.pet.y);
@@ -2440,6 +2505,7 @@ impl App {
                 item(cmd::GROUP_GAMES, Icon::Rows(games::ICON_BLOCKS), true, 0xFFFF_7EB6),
                 item(cmd::THROW_BALL, Icon::Rows(props::BALL), true, 0xFFF4_A259),
                 item(cmd::BEAUTY, Icon::Rows(bubble::ICON_MIRROR), true, busy(Activity::Beauty, 0xFFFF_7EB6)),
+                item(cmd::GROUP_TRICKS, Icon::Rows(bubble::ICON_HAND), true, 0xFFF4_A259),
                 back(),
             ],
             Some(cmd::GROUP_PLAY) => vec![
@@ -2447,6 +2513,20 @@ impl App {
                 item(cmd::THROW_BALL, Icon::Rows(props::BALL), true, 0xFFF4_A259),
                 item(cmd::TOY_MOUSE, Icon::Rows(props::TOY_MOUSE), !p.human, 0xFF9A_A0A6),
                 item(cmd::LASER, Icon::Rows(props::LASER_PEN), !p.human, 0xFFFF_4D6D),
+                item(cmd::GROUP_TRICKS, Icon::Rows(bubble::ICON_PAW), true, 0xFFF4_A259),
+                back(),
+            ],
+            Some(cmd::GROUP_TRICKS) => vec![
+                item(cmd::COVER, Icon::Rows(if p.human { bubble::ICON_HAND } else { bubble::ICON_PAW }), true, 0xFFF4_A259),
+                item(cmd::HI, Icon::Rows(bubble::ICON_HI), true, 0xFF7C_E38B),
+                item(cmd::FIST, Icon::Rows(bubble::ICON_FIST), true, 0xFFFF_4D6D),
+                item(cmd::POINT, Icon::Rows(bubble::ICON_POINT), true, 0xFF5A_A9E6),
+                item(cmd::SHUSH, Icon::Rows(bubble::ICON_SHUSH), true, 0xFF9A_7BD0),
+                item(cmd::FOOT, Icon::Rows(bubble::ICON_FOOT), true, 0xFFFF_B703),
+                item(cmd::FLOWERS, Icon::Rows(bubble::ICON_FLOWER), true, 0xFFFF_8FAB),
+                item(cmd::THROW_POOP, Icon::Rows(props::POOP), true, 0xFFC8_9A5E),
+                item(cmd::PUNCH, Icon::Rows(bubble::ICON_FIST), true, 0xFFE0_5A47),
+                item(cmd::KICK, Icon::Rows(bubble::ICON_FOOT), true, 0xFF8A_6FD1),
                 back(),
             ],
             Some(cmd::GROUP_EXERCISE) => {
@@ -2526,6 +2606,10 @@ impl App {
 
     /// Runs a pet action chosen from the bubble menu or the tray menu.
     fn act(&mut self, id: u32) {
+        if let cmd::PUNCH | cmd::KICK = id {
+            self.hand_act(if id == cmd::PUNCH { control::HandAct::Punch } else { control::HandAct::Kick });
+            return;
+        }
         let (props, mis) = (&mut self.props, &mut self.mis);
         let toggle = |pet: &mut Pet, a: Activity, props: &mut Props, mis: &mut Mischief| {
             if pet.activity == a {
@@ -2559,6 +2643,14 @@ impl App {
                 self.pet.start_exercise(Exercise::ALL[i], props, mis);
             }
             cmd::THROW_BALL => self.pet.throw_ball(win::cursor(), props, mis, &mut self.rng),
+            cmd::COVER => self.pet.want_stunt(pet::Stunt::Cover, props, mis),
+            cmd::FLOWERS => self.pet.want_stunt(pet::Stunt::Flowers, props, mis),
+            cmd::THROW_POOP => self.pet.want_stunt(pet::Stunt::Throw, props, mis),
+            cmd::HI => self.pet.want_stunt(pet::Stunt::Hi, props, mis),
+            cmd::FIST => self.pet.want_stunt(pet::Stunt::Fist, props, mis),
+            cmd::POINT => self.pet.want_stunt(pet::Stunt::Point, props, mis),
+            cmd::SHUSH => self.pet.want_stunt(pet::Stunt::Shush, props, mis),
+            cmd::FOOT => self.pet.want_stunt(pet::Stunt::Foot, props, mis),
             cmd::BEAUTY => {
                 if self.pet.activity == Activity::Beauty {
                     self.pet.end_activity(props, mis);
@@ -2579,7 +2671,7 @@ impl App {
                 self.pet_says(line);
             }
             cmd::DRESS => self.change_outfit(),
-            cmd::PROFILE => self.edit_profile(),
+            cmd::PROFILE => self.open_tab(tabs::Tab::Profile),
             cmd::GAME_BADMINTON => self.start_game(GameKind::Badminton),
             cmd::GAME_BLOCKS => self.start_game(GameKind::Blocks),
             cmd::GAME_SHOOTER => self.start_game(GameKind::Shooter),
@@ -2627,14 +2719,14 @@ impl App {
                     self.show_bubble_level(Some(id));
                 }
             }
-            cmd::GROUP_CARE | cmd::GROUP_EMOTE | cmd::GROUP_POSE | cmd::GROUP_GAMES | cmd::GROUP_PLAY | cmd::GROUP_EXERCISE => {
+            cmd::GROUP_CARE | cmd::GROUP_EMOTE | cmd::GROUP_POSE | cmd::GROUP_GAMES | cmd::GROUP_PLAY | cmd::GROUP_EXERCISE | cmd::GROUP_TRICKS => {
                 self.show_bubble_level(Some(id))
             }
             cmd::BACK => self.show_bubble_level(None),
             cmd::SIT => self.pet.command_pose(Mode::Sit, props, mis),
             cmd::LIE => self.pet.command_pose(Mode::Lie, props, mis),
             cmd::SETTINGS => self.settings_menu(),
-            cmd::SHOP => self.open_shop(),
+            cmd::SHOP => self.open_tab(tabs::Tab::Shop),
             c @ cmd::LAN0..=net::LAN_LAST => self.lan_command(c),
             c @ cmd::EMOTE0..=cmd::EMOTE_LAST => {
                 if let Some(e) = Emote::from_index((c - cmd::EMOTE0) as usize) {
@@ -2840,14 +2932,14 @@ impl App {
                 self.cfg.night = !self.cfg.night;
                 self.save();
             }
-            cmd::PROFILE => self.edit_profile(),
-            cmd::SHOP => self.open_shop(),
-            cmd::VOICE => voice::run(&self.ch, &mut self.sound),
+            cmd::PROFILE => self.open_tab(tabs::Tab::Profile),
+            cmd::SHOP => self.open_tab(tabs::Tab::Shop),
+            cmd::VOICE => self.open_tab(tabs::Tab::Sound),
             cmd::ROAM => {
                 self.cfg.roam = !self.cfg.roam;
                 self.save();
             }
-            cmd::ABOUT => about::run(),
+            cmd::ABOUT => self.open_tab(tabs::Tab::Donate),
             cmd::DRESS => self.change_outfit(),
             cmd::VIEW_3D => {
                 self.cfg.three_d = !self.cfg.three_d;
@@ -3026,7 +3118,116 @@ impl App {
         v
     }
 
-    /// Daily background check for a new version (the first one shortly after start).
+    /// Starts the big trick the pet asked for, and moves the ones on screen along. Asking for
+    /// a hand trick while one is held out pulls it back.
+    fn stunt_tick(&mut self, dt: f32) {
+        if let Some(st) = self.pet.stunt.take() {
+            let user = std::mem::take(&mut self.pet.stunt_user);
+            if let Some(g) = &mut self.giant {
+                if user && st != pet::Stunt::Throw {
+                    g.leave();
+                    self.pet.stunt_over();
+                }
+            } else if st == pet::Stunt::Throw && self.splats.len() >= MAX_SPLATS {
+                if user {
+                    self.pet_says("Hết phân để ném rồi!".into());
+                }
+            } else if !self.hidden {
+                self.start_stunt(st, user);
+            }
+        }
+        if self.giant.as_mut().is_some_and(|g| !g.tick(dt)) {
+            self.giant = None;
+            self.pet.stunt_over();
+        }
+        let mut splash = false;
+        self.splats.retain_mut(|sp| {
+            let alive = sp.tick(dt);
+            splash |= sp.landed();
+            alive
+        });
+        if splash {
+            self.sound.play(Sfx::Splash);
+        }
+    }
+
+    fn start_stunt(&mut self, st: pet::Stunt, user: bool) {
+        let (bw, bh) = self.ch.body_px();
+        let area = self.world.monitor_at(self.pet.x as i32, self.pet.y as i32 - 1).map_or(self.world.virt, |m| m.work);
+        let mid = (area.left + area.right) as f32 / 2.0;
+        // The hand goes to the far half of the screen.
+        let toward = if self.pet.x < mid { 1.0 } else { -1.0 };
+        // The giant arm starts at the pet's own raised hand (or foot), hidden under it.
+        let (px, py) = (self.pet.x, self.pet.y);
+        let shoulder = match (st, self.pet.human) {
+            (pet::Stunt::Throw, _) => (px + toward * bw * 0.3, py - bh * 0.55),
+            (pet::Stunt::Foot, true) => (px + toward * bh * 0.12, py - bh * 0.3),
+            (pet::Stunt::Foot, false) => (px, py - bh * 0.35),
+            (_, human) => {
+                // A pixel back from the tip, so the arm's thin end hides under the pet's hand.
+                let (hx, hy) = self.ch.hand_tip(if human { Key::Reach } else { Key::Paw });
+                let back = self.ch.scale as f32;
+                (px + toward * (hx - back), py - hy + back)
+            }
+        };
+        let hold = if user { pet::STUNT_HOLD_USER } else { pet::STUNT_HOLD };
+        self.pet.act_stunt(st, toward, hold);
+        match st {
+            pet::Stunt::Throw => {
+                let ah = (area.bottom - area.top) as f32;
+                let aw = (area.right - area.left) as f32;
+                let to = (mid + toward * aw * self.rng.range(-0.15, 0.35), area.top as f32 + ah * self.rng.range(0.2, 0.6));
+                self.splats.push(giant::Splat::new(area, shoulder, to));
+                self.sound.play(Sfx::Drop);
+            }
+            _ => {
+                let g = match st {
+                    pet::Stunt::Hi => giant::Gesture::Hi,
+                    pet::Stunt::Fist => giant::Gesture::Fist,
+                    pet::Stunt::Point => giant::Gesture::Point,
+                    pet::Stunt::Shush => giant::Gesture::Shush,
+                    pet::Stunt::Foot => giant::Gesture::Foot,
+                    _ => giant::Gesture::Spread,
+                };
+                let show = match st {
+                    pet::Stunt::Flowers => giant::Show::Flowers,
+                    _ if self.pet.human => giant::Show::Hand(g),
+                    _ => giant::Show::Paw(g),
+                };
+                let line = match st {
+                    pet::Stunt::Hi => Some("Hi!"),
+                    pet::Stunt::Fist => Some("Cố lên nào!"),
+                    pet::Stunt::Point => Some("Bạn đó!"),
+                    pet::Stunt::Shush => Some("Suỵt!"),
+                    pet::Stunt::Foot => Some("Hihi, chân nè!"),
+                    _ => None,
+                };
+                if let Some(l) = line {
+                    self.pet_says(l.into());
+                }
+                let skin = if self.pet.human { giant::HAND_SKIN } else { self.fur_color() };
+                self.giant = Some(giant::Giant::new(show, area, shoulder, skin, hold, self.ch.scale));
+            }
+        }
+        // The pet stays in front of its own arm.
+        self.win.keep_on_top();
+    }
+
+    /// The most common bright color of the standing pet (its fur).
+    fn fur_color(&self) -> u32 {
+        let f = self.ch.frame(Key::Stand);
+        let mut count: HashMap<u32, usize> = HashMap::new();
+        for &c in &f.px {
+            if c >> 24 == 0xFF {
+                let (r, g, b) = ((c >> 16) & 255, (c >> 8) & 255, c & 255);
+                if r + g + b > 180 {
+                    *count.entry(c).or_default() += 1;
+                }
+            }
+        }
+        count.into_iter().max_by_key(|(_, n)| *n).map_or(0xFFF4_A259, |(c, _)| c)
+    }
+
     fn update_tick(&mut self, dt: f32) {
         self.update_t -= dt;
         if self.update_t > 0.0 {

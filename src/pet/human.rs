@@ -289,6 +289,7 @@ impl Pet {
                 let food = props.scene.as_ref().map(|s| s.food).unwrap_or(0.0);
                 if food <= 0.0 {
                     self.needs.feed(rng);
+                    self.pee_t = self.pee_t.min(rng.range(300.0, 600.0));
                     self.brain.feel(Feel::Fed);
                     self.sparkles(rng);
                     if self.liked {

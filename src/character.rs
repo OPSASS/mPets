@@ -135,8 +135,35 @@ pub enum Key {
     Nod,
     /// Head tilted (curious, looking in the mirror).
     Tilt,
+    /// Sitting and swaying from side to side.
+    SitSway0,
+    SitSway1,
+    /// Crawling low along the ground.
+    Crawl0,
+    Crawl1,
+    /// Rolling over: the curled-up pose turned a quarter more on each step (drawn at render time).
+    Roll0,
+    Roll1,
+    Roll2,
+    Roll3,
+    /// Peeing: a hind leg up (animals), squatting.
+    Pee,
+    /// A punch straight ahead.
+    Punch,
+    /// A kick (people: a leg up front, animals: hind legs back).
+    Kick,
+    /// One arm (or paw) raised toward the screen, holding out a giant hand.
+    Reach,
 }
-pub const KEY_COUNT: usize = 59;
+pub const KEY_COUNT: usize = 71;
+pub const ROLL: [Key; 4] = [Key::Roll0, Key::Roll1, Key::Roll2, Key::Roll3];
+
+impl Key {
+    /// Quarter turns of a rolling key.
+    pub fn roll(self) -> Option<usize> {
+        ROLL.iter().position(|&k| k == self)
+    }
+}
 pub const WALK: [Key; 4] = [Key::Walk0, Key::Walk1, Key::Walk2, Key::Walk3];
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -207,11 +234,32 @@ pub struct Character {
     /// Imported views lie down head-right in every view, so lying poses are mirrored to put the
     /// head on the side the figure faces.
     lie_mirrors: bool,
+    /// Pose turned round for the rolling keys: curled up, or squatting for upright figures.
+    roll: Key,
 }
 
 impl Character {
     pub fn frame(&self, k: Key) -> &Frame {
         &self.frames[self.map[k as usize] as usize]
+    }
+
+    /// Tip of the raised hand in a pose, as screen px (forward, up) from the feet, facing right:
+    /// the farthest forward pixel in the top three quarters of the frame.
+    pub fn hand_tip(&self, k: Key) -> (f32, f32) {
+        let f = self.frame(k);
+        let mut tip = (f.w / 2, f.h / 2);
+        for y in 0..f.h * 3 / 4 {
+            for x in (tip.0..f.w).rev() {
+                if f.px[y * f.w + x] >> 24 != 0 {
+                    if x > tip.0 {
+                        tip = (x, y);
+                    }
+                    break;
+                }
+            }
+        }
+        let s = self.scale as f32;
+        ((tip.0 as f32 - f.w as f32 / 2.0) * s, (f.h - tip.1) as f32 * s)
     }
 
     /// Body size (screen px) in the standing pose.
@@ -234,7 +282,21 @@ impl Character {
         let ps = (body_h / 18).clamp(2, 5);
         let e = eye_spot(&frames[map[Key::Stand as usize] as usize]);
         let s = scale as f32;
-        Character { frames, map, scale, head, max_w, max_h, ps, eyes: (e.0 * s, e.1 * s, e.2 * s), turn: Vec::new(), turn_map: [0; voxel::VIEWS], lie_mirrors: false }
+        let st = &frames[map[Key::Stand as usize] as usize];
+        let roll = if st.h as f32 > st.w as f32 * 1.3 { Key::Squat } else { Key::Curl };
+        let mut c = Character { frames, map, scale, head, max_w, max_h, ps, eyes: (e.0 * s, e.1 * s, e.2 * s), turn: Vec::new(), turn_map: [0; voxel::VIEWS], lie_mirrors: false, roll };
+        c.room_to_roll();
+        c
+    }
+
+    /// The window must fit the rolling pose standing on its end.
+    fn room_to_roll(&mut self) {
+        let k = self.roll as usize;
+        let mut need = self.frames[self.map[k] as usize].w;
+        for (list, map) in &self.turn {
+            need = need.max(list[map[k] as usize].w);
+        }
+        self.max_h = self.max_h.max(need);
     }
 
     /// A voxel figure: every distinct pose rendered once per view at startup.
@@ -262,6 +324,7 @@ impl Character {
         c.max_h = turn.iter().flat_map(|v| v.0.iter()).map(|f| f.h).max().unwrap_or(1);
         c.turn = turn;
         c.turn_map = std::array::from_fn(|i| i as u8);
+        c.room_to_roll();
         c
     }
 
@@ -291,6 +354,7 @@ impl Character {
         base.turn = turn;
         base.turn_map = turn_map;
         base.lie_mirrors = true;
+        base.room_to_roll();
         base
     }
 
@@ -417,13 +481,18 @@ impl Character {
     #[allow(clippy::too_many_arguments)]
     pub fn compose(&self, out: &mut [u32], ow: usize, oh: usize, key: Key, view: u8, parts: &[(Glyph, i32, i32)], dirt: u8) {
         out.fill(0);
+        let turn = key.roll().unwrap_or(0);
+        let key = if turn > 0 || key == Key::Roll0 { self.roll } else { key };
         let (f, flip) = self.view_frame(key, view);
         let flip = flip || (self.turns() && voxel::view_yaw(view as usize).cos() < -0.01);
+        // Rolls forward: clockwise when facing right.
+        let turn = if flip { (4 - turn) % 4 } else { turn };
+        let (rw, rh) = if turn % 2 == 1 { (f.h, f.w) } else { (f.w, f.h) };
         let lying = matches!(key, Key::Sleep | Key::Curl | Key::CurlBreath);
         let mirror = flip && (!self.turns() || (self.lie_mirrors && lying));
         let s = self.scale;
-        let fx0 = (ow as i32 - (f.w * s) as i32) / 2;
-        let fy0 = oh as i32 - (f.h * s) as i32;
+        let fx0 = (ow as i32 - (rw * s) as i32) / 2;
+        let fy0 = oh as i32 - (rh * s) as i32;
         for y in 0..f.h {
             for x in 0..f.w {
                 let mut c = f.px[y * f.w + x];
@@ -437,8 +506,14 @@ impl Character {
                     }
                 }
                 let dx = if mirror { f.w - 1 - x } else { x };
+                let (dx, dy) = match turn {
+                    1 => (f.h - 1 - y, dx),
+                    2 => (f.w - 1 - dx, f.h - 1 - y),
+                    3 => (y, f.w - 1 - dx),
+                    _ => (dx, y),
+                };
                 let bx = fx0 + (dx * s) as i32;
-                let by = fy0 + (y * s) as i32;
+                let by = fy0 + (dy * s) as i32;
                 for yy in 0..s as i32 {
                     let py = by + yy;
                     if py < 0 || py >= oh as i32 {
@@ -924,6 +999,24 @@ fn cat_grid(body: Body, eyes: Eyes, curl: bool, head_dy: usize) -> Vec<Vec<u8>> 
     g
 }
 
+/// Creeping low: the body a row lower, head down, short legs reaching out (`b`: the other step).
+fn cat_crawl(b: bool) -> Frame {
+    let g = cat_grid(Body::Std(Legs::Stand), Eyes::Wide, false, 1);
+    let mut low = vec![vec![b'.'; CAT_W]];
+    low.extend(g[..14].iter().cloned());
+    let paws: [&str; 2] = if b {
+        ["....KWWK....KWWWK.......", "....KKKK....KKKKK......."]
+    } else {
+        ["..KWWK..........KWWWK...", "..KKKK..........KKKKK..."]
+    };
+    for r in paws {
+        let mut v = r.as_bytes().to_vec();
+        v.resize(CAT_W, b'.');
+        low.push(v);
+    }
+    grid_frame(&low)
+}
+
 /// Lowers the head (eating, stalking): shifts the 9-row head area starting at `top` down by `dy` rows.
 fn lower_head(g: &mut [Vec<u8>], top: usize, dy: usize) {
     if dy == 0 {
@@ -1050,6 +1143,15 @@ impl Character {
         fs.alias(Key::Selfie, Key::Happy);
         fs.alias(Key::Nod, Key::Blink);
         fs.alias(Key::Tilt, Key::Shake0);
+        let sit = fs.get(Key::Sit).clone();
+        fs.set(Key::SitSway0, skew(&sit, 2));
+        fs.set(Key::SitSway1, skew(&sit, -2));
+        fs.set(Key::Crawl0, cat_crawl(false));
+        fs.set(Key::Crawl1, cat_crawl(true));
+        fs.alias(Key::Pee, Key::Crouch);
+        fs.set(Key::Punch, cat_frame_ex(Body::SitPaw, Angry, false, 0));
+        fs.set(Key::Kick, skew(&cat_frame(Spread, Angry, true), -2));
+        fs.alias(Key::Reach, Key::Paw);
         Character::finish(fs, CAT_SCALE[size.min(2)], (19.5 / 24.0, 2.0 / 17.0))
     }
 
@@ -1098,7 +1200,24 @@ impl Character {
         let rows = look.rows(false);
         let scale = (SIZE_PX[size.min(2)] as f32 / rows.len() as f32).round().max(1.0) as usize;
         let shut = frame(&look.rows_with(false, true));
-        Character::animate_with(frame(&rows), scale, Some(frame(&look.rows(true))), Some(shut), true, None)
+        let mut ch = Character::animate_with(frame(&rows), scale, Some(frame(&look.rows(true))), Some(shut), true, None);
+        if look.hat == 6 {
+            ch.add_party_cone();
+        }
+        ch
+    }
+
+    /// Stands the party hat's cone on its brim in every frame. The brim is part of the body
+    /// rows, so it follows every pose, and the arms and legs are found as without a hat.
+    fn add_party_cone(&mut self) {
+        let stand = self.map[Key::Stand as usize] as usize;
+        let before = self.frames[stand].h;
+        for f in &mut self.frames {
+            *f = party_cone(f);
+        }
+        let grew = self.frames[stand].h - before;
+        self.eyes.1 += (grew * self.scale) as f32;
+        self.max_h = self.max_h.max(self.frames.iter().map(|f| f.h).max().unwrap_or(1));
     }
 
 
@@ -1179,6 +1298,16 @@ impl Character {
         let curl = fs.get(Key::Curl).clone();
         fs.set(Key::CurlBreath, resize_nn(&curl, curl.w, curl.h - unit.min(curl.h - 1)));
         fs.set(Key::Sad, resize_nn(&base, w * 98 / 100, h * 94 / 100));
+        let sway = swing.max(2);
+        let sat = fs.get(Key::Sit).clone();
+        fs.set(Key::SitSway0, skew(&sat, sway));
+        fs.set(Key::SitSway1, skew(&sat, -sway));
+        let low = resize_nn(&base, w + w / 6, h * 72 / 100);
+        fs.set(Key::Crawl0, legs(&low, swing));
+        fs.set(Key::Crawl1, legs(&low, -swing));
+        fs.alias(Key::Pee, Key::Crouch);
+        fs.set(Key::Punch, skew(&base, -swing - 1));
+        fs.set(Key::Kick, legs(&base, swing * 2));
 
         let posable = rigged.is_some() || limbs.iter().any(Option::is_some);
         let pose = |f: &Frame, l: (f32, f32), rr: (f32, f32)| match &rigged {
@@ -1221,6 +1350,9 @@ impl Character {
                 fs.set(Key::Selfie, arms(down, (120.0, 150.0)));
                 fs.set(Key::Nod, nod(&base, unit * 2));
                 fs.set(Key::Tilt, skew(&base, swing));
+                fs.set(Key::Punch, arms((-30.0, -150.0), (90.0, 90.0)));
+                fs.set(Key::Kick, legs(&arms((60.0, 60.0), (60.0, 60.0)), swing * 2));
+                fs.set(Key::Reach, arms(down, (130.0, 130.0)));
             }
             false => {
                 fs.set(Key::Yawn, resize_nn(&base, w * 92 / 100, h * 108 / 100));
@@ -1254,6 +1386,7 @@ impl Character {
                 fs.alias(Key::Selfie, Key::Happy);
                 fs.set(Key::Nod, nod(&base, unit * 2));
                 fs.alias(Key::Tilt, Key::Shake0);
+                fs.alias(Key::Reach, Key::Paw);
             }
         }
         Character::finish(fs, px, (0.5, 0.0))
@@ -1455,6 +1588,48 @@ fn bob(f: &Frame, n: usize) -> Frame {
     o
 }
 
+/// Adds the party hat's cone above its brim: the first run of brim colors at least 4 px
+/// long near the top. Grows the frame upward if there is no room. Frames without a level brim
+/// (lying down) are left as they are.
+fn party_cone(f: &Frame) -> Frame {
+    let (m, y) = (palette(b'M'), palette(b'Y'));
+    let brim = (0..f.h * 35 / 100).find_map(|row| {
+        let mut run = 0;
+        for x in 0..f.w {
+            if matches!(f.px[row * f.w + x], c if c == m || c == y) {
+                run += 1;
+                if run >= 4 {
+                    let mut end = x;
+                    while end + 1 < f.w && matches!(f.px[row * f.w + end + 1], c if c == m || c == y) {
+                        end += 1;
+                    }
+                    return Some((row, (x + 1 - run + end) / 2));
+                }
+            } else {
+                run = 0;
+            }
+        }
+        None
+    });
+    let Some((row, cx)) = brim else { return f.clone() };
+    let cone = crate::look::PARTY_CONE;
+    let grow = cone.len().saturating_sub(row);
+    let mut o = Frame::new(f.w, f.h + grow);
+    o.px[grow * f.w..].copy_from_slice(&f.px);
+    let top = row + grow - cone.len();
+    for (r, line) in cone.iter().enumerate() {
+        let half = line.len() / 2;
+        for (i, b) in line.bytes().enumerate() {
+            let x = cx as i32 + i as i32 - half as i32;
+            let c = palette(b);
+            if c != 0 && x >= 0 && (x as usize) < f.w {
+                o.px[(top + r) * f.w + x as usize] = c;
+            }
+        }
+    }
+    o
+}
+
 /// Rotates 90° clockwise (sleeping), head to the right.
 fn rotate90(f: &Frame) -> Frame {
     let mut o = Frame::new(f.h, f.w);
@@ -1531,6 +1706,7 @@ fn body_only_poses(fs: &mut FrameSet, base: &Frame, unit: usize, swing: i32) {
     fs.alias(Key::Comb, Key::Wave0);
     fs.alias(Key::Pose, Key::Wave1);
     fs.alias(Key::Selfie, Key::Wave0);
+    fs.alias(Key::Reach, Key::Wave0);
     fs.set(Key::Angry, resize_nn(base, w * 104 / 100, h * 97 / 100));
     fs.set(Key::Type0, nod(base, unit));
     fs.alias(Key::Type1, Key::Stand);
@@ -2691,6 +2867,53 @@ mod preview {
             }
             sheet.save(format!("{dir}/{name}.png")).unwrap();
         }
+    }
+
+    /// Sitting, crawling and rolling poses of every kind of figure, one row each, facing right
+    /// then left. `MPETS_PREVIEW=dir cargo test moves_sheet -- --ignored`
+    #[test]
+    #[ignore]
+    fn moves_sheet() {
+        let dir = std::env::var("MPETS_PREVIEW").expect("MPETS_PREVIEW");
+        let keys = [Key::Stand, Key::Reach, Key::Walk0];
+        let cut = crate::builder::cut_out(&synthetic_person()).unwrap();
+        let chars = [
+            Character::cat(1),
+            Character::person(1, &Look { hat: 6, ..Look::for_gender(false) }),
+            Character::animal_2d(crate::voxel::Species::Dog, 1, Wear::default()),
+            Character::from_cutout(&cut, Style::Detail, 1),
+            Character::cat_3d(1),
+            Character::person_3d(1, &Look::for_gender(true)),
+            Character::animal_3d(crate::voxel::Species::Dog, 1, Wear::default()),
+        ];
+        let (cw, chh) = (150usize, 150usize);
+        let cols = keys.len() * 2;
+        let mut sheet = RgbaImage::from_pixel((cw * cols) as u32, (chh * chars.len()) as u32, image::Rgba([235, 235, 240, 255]));
+        for (r, ch) in chars.iter().enumerate() {
+            let (w, h) = ch.window_size();
+            let mut buf = vec![0u32; w * h];
+            for (i, &key) in keys.iter().enumerate() {
+                for side in 0..2 {
+                    let view = if ch.turns() { (side * crate::voxel::VIEWS / 2) as u8 } else { side as u8 };
+                    ch.compose(&mut buf, w, h, key, view, &[], 0);
+                    let k = ((cw - 4) as f32 / w as f32).min((chh - 4) as f32 / h as f32).min(1.0);
+                    let col = side * keys.len() + i;
+                    for y in 0..chh - 2 {
+                        for x in 0..cw - 2 {
+                            let (sx, sy) = ((x as f32 / k) as usize, (y as f32 / k) as usize);
+                            if sx >= w || sy >= h {
+                                continue;
+                            }
+                            let c = buf[sy * w + sx];
+                            if c >> 24 > 0x80 {
+                                sheet.put_pixel((col * cw + x) as u32, (r * chh + y) as u32, image::Rgba([(c >> 16) as u8, (c >> 8) as u8, c as u8, 255]));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        sheet.save(format!("{dir}/moves.png")).unwrap();
     }
 
     /// Synthetic "full-body person" on a plain, slightly noisy background.

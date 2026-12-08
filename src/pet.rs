@@ -8,7 +8,7 @@ mod vdesk;
 use windows_sys::Win32::Foundation::RECT;
 
 use crate::brain::{Behavior, Brain, Effort, Feel, Personality};
-use crate::character::{Glyph, Key, WALK};
+use crate::character::{Glyph, Key, ROLL, WALK};
 use crate::games::{PetCmd, PetInfo};
 use crate::mischief::{GrabState, Mischief};
 use crate::needs::{Needs, FOOD_PRICE};
@@ -66,7 +66,48 @@ pub enum Mode {
     Sulk,
     /// Plays a scripted key sequence (see `play`).
     Act,
+    /// Rolling over along the ground.
+    Roll,
+    /// Peeing on the spot (animals).
+    Pee,
 }
+
+/// Big screen-sized tricks the app plays for the pet.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Stunt {
+    /// Holds a giant hand (or paw) up over half of the screen.
+    Cover,
+    /// Holds out a giant bouquet.
+    Flowers,
+    /// Throws a poop at the screen.
+    Throw,
+    /// Giant hand gestures: hi, a raised fist, pointing, shush, and the sole of a foot.
+    Hi,
+    Fist,
+    Point,
+    Shush,
+    Foot,
+}
+
+impl Stunt {
+    /// The hand gestures, in menu order.
+    pub const GESTURES: [Stunt; 5] = [Stunt::Hi, Stunt::Fist, Stunt::Point, Stunt::Shush, Stunt::Foot];
+}
+
+const HOLD_OUT_PAW: Seq = &[(Key::Paw, 4.6), (Key::Happy, 0.6)];
+const HOLD_OUT_ARMS: Seq = &[(Key::Reach, 4.6), (Key::Happy, 0.6)];
+const GIVE_PAW: Seq = &[(Key::Paw, 4.6), (Key::Shy, 1.0)];
+const GIVE_ARMS: Seq = &[(Key::Reach, 4.6), (Key::Shy, 1.0)];
+const THROW_PAW: Seq = &[(Key::Crouch, 0.35), (Key::Paw, 0.3), (Key::Happy, 1.2)];
+const THROW_ARMS: Seq = &[(Key::Squat, 0.35), (Key::ArmsUp, 0.3), (Key::Happy, 1.2)];
+const FOOT_ARMS: Seq = &[(Key::Tree, 4.6), (Key::Happy, 0.6)];
+const FOOT_PAW: Seq = &[(Key::Pee, 4.6), (Key::Happy, 0.6)];
+const PUNCH: Seq = &[(Key::Punch, 0.35), (Key::Stand, 0.15)];
+const KICK: Seq = &[(Key::Kick, 0.4), (Key::Stand, 0.15)];
+/// Seconds a giant hand or bouquet is held out.
+pub const STUNT_HOLD: f32 = 4.0;
+/// Longest a trick the user asked for is held out (the same key again pulls it back sooner).
+pub const STUNT_HOLD_USER: f32 = 30.0;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Activity {
@@ -433,6 +474,27 @@ pub struct Pet {
     steal_cd: f32,
     hunt_after_alert: bool,
     swat_moving: bool,
+    /// Begging: walking over to pick up its bowl.
+    fetching: bool,
+    /// Walks low to the ground (crawling).
+    crawl: bool,
+    /// Turning somersaults in the air.
+    flipping: bool,
+    /// Seconds until it needs a wee.
+    pee_t: f32,
+    /// Peed this time already.
+    peed: bool,
+    /// A big trick the app should show (taken by the app).
+    pub stunt: Option<Stunt>,
+    stunt_cd: f32,
+    /// The pending trick was asked for by the user (held out until asked again).
+    pub stunt_user: bool,
+    /// A screen element the user had the pet pick up (carried until dropped or thrown).
+    pub held: Option<u32>,
+    /// Knocked away by another pet: the direction it flies, so it rolls that way on landing.
+    knock: f32,
+    /// Rolling because it was knocked over (it gets up cross, not happy).
+    dazed: bool,
     pending_poop: bool,
     user_idle: f32,
     pub chase_enabled: bool,
@@ -627,6 +689,17 @@ impl Pet {
             steal_cd: 30.0,
             hunt_after_alert: false,
             swat_moving: false,
+            fetching: false,
+            crawl: false,
+            flipping: false,
+            pee_t: 1500.0,
+            peed: false,
+            stunt: None,
+            stunt_cd: 300.0,
+            stunt_user: false,
+            held: None,
+            knock: 0.0,
+            dazed: false,
             pending_poop: false,
             user_idle: 0.0,
             chase_enabled: true,
@@ -824,7 +897,8 @@ impl Pet {
     }
 
     fn walk_speed(&self) -> f32 {
-        let k = if self.needs.beggar() { 0.6 } else { 1.0 };
+        // Hungry pets drag their feet.
+        let k = if self.needs.beggar() { 0.45 } else if self.needs.hungry() { 0.65 } else { 1.0 };
         (self.body_h * 0.9).clamp(45.0, 110.0) * k
     }
     fn run_speed(&self) -> f32 {
@@ -967,7 +1041,7 @@ impl Pet {
     }
 
     /// A prank another user in the room asked for: 0 snatch the cursor, 1 mess with the screen,
-    /// 2 chase the cursor.
+    /// 2 chase the cursor, 3 cover the screen with a giant hand, 4 throw a poop at it.
     pub fn prank(&mut self, kind: u8, props: &mut Props, mis: &mut Mischief) {
         if self.ground.is_none() || matches!(self.mode, Mode::Drag | Mode::Air | Mode::Hidden) {
             return;
@@ -984,6 +1058,8 @@ impl Pet {
                 self.want_scan = true;
                 self.set_mode(Mode::Sit, 1.0);
             }
+            3 => self.stunt = Some(Stunt::Cover),
+            4 => self.stunt = Some(Stunt::Throw),
             _ => {
                 self.cursor_cd = 0.0;
                 self.chase_cd = 3.0;
@@ -1013,8 +1089,23 @@ impl Pet {
         if !self.roam {
             if dx != 0.0 {
                 self.steer_walk(dx);
+            } else if dy < 0.0 && self.crawl {
+                // Up from crawling: stands up again.
+                self.touched();
+                self.crawl = false;
             } else if dy < 0.0 {
                 self.steer_jump();
+            } else if dy > 0.0 && self.steerable() && self.ground.is_some() {
+                // Down: gets low and crawls when walked; down again sits.
+                self.touched();
+                if self.crawl {
+                    self.steer_down();
+                } else {
+                    if self.mode != Mode::Walk {
+                        self.set_mode(Mode::Idle, 30.0);
+                    }
+                    self.crawl = true;
+                }
             }
             return;
         }
@@ -1052,6 +1143,14 @@ impl Pet {
     /// Manual mode: a jump, forward when walking. With free movement there is no gravity,
     /// so it hops for joy in place.
     pub fn steer_jump(&mut self) {
+        // Jump again in the air: a somersault.
+        if self.mode == Mode::Air && !self.flipping && !self.scared && self.activity == Activity::None {
+            self.touched();
+            self.flipping = true;
+            self.anim = 0.0;
+            self.vy = self.vy.min(-260.0);
+            return;
+        }
         if !self.steerable() {
             return;
         }
@@ -1063,6 +1162,138 @@ impl Pet {
         }
         let vx = if self.mode == Mode::Walk { self.facing * 180.0 } else { 0.0 };
         self.fall(vx, -480.0);
+    }
+
+    /// Asks the app for a big trick (menu or another user); ignored while busy.
+    pub fn want_stunt(&mut self, st: Stunt, props: &mut Props, mis: &mut Mischief) {
+        if self.ground.is_none() || matches!(self.mode, Mode::Drag | Mode::Air | Mode::Hidden) {
+            return;
+        }
+        self.touched();
+        if self.mode != Mode::Act {
+            self.end_activity(props, mis);
+        }
+        self.stunt = Some(st);
+        self.stunt_user = true;
+    }
+
+    /// The big trick is over: the pet drops its pose.
+    pub fn stunt_over(&mut self) {
+        if self.mode == Mode::Act {
+            self.set_mode(Mode::Idle, 1.0);
+        }
+    }
+
+    /// The app is showing a big trick: the pet faces it (`toward` the screen side, +1 right)
+    /// and holds the pose.
+    /// `hold`: seconds the pose is kept (looped) for a long held trick.
+    pub fn act_stunt(&mut self, st: Stunt, toward: f32, hold: f32) {
+        self.facing = toward.signum();
+        self.path = None;
+        let seq = match (st, self.human) {
+            (Stunt::Cover, false) => HOLD_OUT_PAW,
+            (Stunt::Cover, true) => HOLD_OUT_ARMS,
+            (Stunt::Flowers, false) => GIVE_PAW,
+            (Stunt::Flowers, true) => GIVE_ARMS,
+            (Stunt::Throw, false) => THROW_PAW,
+            (Stunt::Throw, true) => THROW_ARMS,
+            (Stunt::Foot, true) => FOOT_ARMS,
+            (Stunt::Foot, false) => FOOT_PAW,
+            (_, true) => HOLD_OUT_ARMS,
+            (_, false) => HOLD_OUT_PAW,
+        };
+        if st != Stunt::Throw && hold > STUNT_HOLD {
+            // Held until pulled back: only the reaching pose, looped.
+            self.play(&seq[..1], true, hold);
+        } else {
+            self.play(seq, false, 0.0);
+        }
+        self.sfx(match st {
+            Stunt::Throw if self.human => Sfx::Laugh,
+            Stunt::Flowers if self.human => Sfx::Happy,
+            Stunt::Cover | Stunt::Foot if self.human => Sfx::Laugh,
+            Stunt::Hi | Stunt::Fist if self.human => Sfx::Happy,
+            Stunt::Shush | Stunt::Point if self.human => Sfx::Hum,
+            Stunt::Shush => Sfx::Purr,
+            _ => Sfx::Play,
+        });
+    }
+
+    /// Manual mode: gets down to crawl, or back up.
+    pub fn steer_crawl(&mut self) {
+        if !self.steerable() {
+            return;
+        }
+        self.touched();
+        if self.crawl {
+            self.crawl = false;
+        } else {
+            if self.mode != Mode::Walk {
+                self.set_mode(Mode::Idle, 30.0);
+            }
+            self.crawl = true;
+        }
+    }
+
+    /// Manual mode: a jump with a somersault.
+    pub fn steer_flip(&mut self) {
+        if self.mode == Mode::Air {
+            self.steer_jump();
+            return;
+        }
+        if !self.steerable() || self.roam {
+            return;
+        }
+        self.touched();
+        let vx = if self.mode == Mode::Walk { self.facing * 160.0 } else { 0.0 };
+        self.fall(vx, -560.0);
+        self.flipping = true;
+    }
+
+    /// Manual mode: a punch (or a kick) straight ahead. False while it cannot.
+    pub fn strike(&mut self, kick: bool) -> bool {
+        if self.ground.is_none() || self.activity != Activity::None || matches!(self.mode, Mode::Drag | Mode::Air | Mode::Hidden) {
+            return false;
+        }
+        self.touched();
+        self.path = None;
+        self.crawl = false;
+        self.play(if kick { KICK } else { PUNCH }, false, 0.0);
+        self.sfx(Sfx::Swish);
+        true
+    }
+
+    /// Where a punch or kick lands, screen px.
+    pub fn strike_point(&self, kick: bool) -> (f32, f32) {
+        let up = if kick { 0.25 } else { 0.6 };
+        (self.x + self.facing * (self.half_w + 6.0), self.y - self.body_h * up)
+    }
+
+    /// Hit by another pet: knocked away, rolls over on landing, and is a bit put out.
+    pub fn knocked(&mut self, dir: f32, props: &mut Props, mis: &mut Mischief) {
+        if matches!(self.mode, Mode::Drag | Mode::Hidden) {
+            return;
+        }
+        self.end_activity(props, mis);
+        if let Some(id) = self.held.take() {
+            mis.release(id, 0.0, 0.0);
+        }
+        self.facing = -dir;
+        self.fall(dir * 520.0, -420.0);
+        self.knock = dir;
+        self.brain.like(-3.0);
+        self.needs.bump(-5.0);
+        self.sfx(if self.human { Sfx::Ouch } else { Sfx::Startle });
+    }
+
+    /// Manual mode: rolls over along the ground.
+    pub fn steer_roll(&mut self) {
+        if !self.steerable() || self.ground.is_none() {
+            return;
+        }
+        self.touched();
+        self.path = None;
+        self.set_mode(Mode::Roll, 1.1);
     }
 
     /// Manual mode: sits, then lies down on the next press.
@@ -1094,10 +1325,10 @@ impl Pet {
         match self.mode {
             Mode::Sleep | Mode::Hidden => 0.2,
             Mode::Loaf | Mode::Sit | Mode::Lie | Mode::Sulk => 0.1,
-            Mode::Idle | Mode::Happy | Mode::Alert | Mode::Groom | Mode::Eat | Mode::Poop | Mode::Act => {
+            Mode::Idle | Mode::Happy | Mode::Alert | Mode::Groom | Mode::Eat | Mode::Poop | Mode::Pee | Mode::Act => {
                 if self.scrubbing { 1.0 / 30.0 } else { 0.05 }
             }
-            Mode::Walk | Mode::Work | Mode::Watch | Mode::Beg | Mode::Swat | Mode::Climb => 1.0 / 30.0,
+            Mode::Walk | Mode::Work | Mode::Watch | Mode::Beg | Mode::Swat | Mode::Climb | Mode::Roll => 1.0 / 30.0,
             Mode::Chase | Mode::Air | Mode::Drag | Mode::Crouch | Mode::Kick | Mode::Carry | Mode::Hunt | Mode::Grab => {
                 1.0 / 60.0
             }
@@ -1171,6 +1402,12 @@ impl Pet {
         let walk = WALK[(self.anim * 7.0 * self.pace.min(1.4)) as usize % 4];
         let run = WALK[(self.anim * 13.0) as usize % 4];
         match self.mode {
+            Mode::Idle if self.crawl => Key::Crawl1,
+            Mode::Walk | Mode::Carry if self.crawl => {
+                if (self.anim * 4.0) as usize % 2 == 0 { Key::Crawl0 } else { Key::Crawl1 }
+            }
+            Mode::Roll => ROLL[(self.anim * 9.0) as usize % 4],
+            Mode::Pee => Key::Pee,
             Mode::Idle => {
                 if blink {
                     Key::Blink
@@ -1183,8 +1420,15 @@ impl Pet {
             Mode::Walk if self.pace > 1.6 => run,
             Mode::Walk | Mode::Carry => walk,
             Mode::Chase | Mode::Hunt | Mode::Grab => run,
+            // Begs sitting: swaying, now and then holding up a paw.
             Mode::Beg => {
-                if self.timer > 0.0 && self.swat_moving { walk } else if blink { Key::SitBlink } else { Key::Sit }
+                if self.timer > 0.0 && self.swat_moving {
+                    walk
+                } else if blink {
+                    Key::SitBlink
+                } else {
+                    [Key::Sit, Key::SitSway0, Key::Sit, Key::SitSway1, Key::Sit, Key::Paw][(self.anim * 1.6) as usize % 6]
+                }
             }
             Mode::Swat => {
                 if self.swat_moving {
@@ -1199,7 +1443,17 @@ impl Pet {
                 if blink { Key::LoafBlink } else { Key::Loaf }
             }
             Mode::Sit => {
-                if blink { Key::SitBlink } else { Key::Sit }
+                // Sways gently every few seconds.
+                let t = self.anim % 7.0;
+                if blink {
+                    Key::SitBlink
+                } else if (4.0..4.5).contains(&t) || (5.0..5.5).contains(&t) {
+                    Key::SitSway0
+                } else if (4.5..5.0).contains(&t) || (5.5..6.0).contains(&t) {
+                    Key::SitSway1
+                } else {
+                    Key::Sit
+                }
             }
             Mode::Lie => {
                 if blink { Key::LieBlink } else { Key::Lie }
@@ -1233,7 +1487,13 @@ impl Pet {
             Mode::Happy => Key::Happy,
             Mode::Alert => Key::Alert,
             Mode::Air => {
-                if self.scared { Key::Drag } else { Key::Air }
+                if self.flipping {
+                    ROLL[(self.anim * 12.0) as usize % 4]
+                } else if self.scared {
+                    Key::Drag
+                } else {
+                    Key::Air
+                }
             }
             Mode::Drag => Key::Drag,
             Mode::Hidden => Key::Stand,
@@ -1338,7 +1598,7 @@ impl Pet {
             Mode::Chase | Mode::Hunt | Mode::Grab => State::Running,
             Mode::Sleep => State::Sleeping,
             Mode::Eat => State::Eating,
-            Mode::Poop => State::Toilet,
+            Mode::Poop | Mode::Pee => State::Toilet,
             Mode::Drag | Mode::Happy | Mode::Swat | Mode::Beg => State::Interacting,
             Mode::Kick | Mode::Crouch | Mode::Watch => State::Playing,
             _ => State::Idle,
@@ -1445,6 +1705,11 @@ impl Pet {
         if m != Mode::Walk {
             self.pace = 1.0;
         }
+        if !matches!(m, Mode::Walk | Mode::Idle) {
+            self.crawl = false;
+        }
+        self.flipping = false;
+        self.dazed = false;
     }
 
     /// Switches mode only if different, so the animation is not restarted.
@@ -2396,7 +2661,17 @@ impl Pet {
         }
 
         // A carried item follows the mouth; it is dropped when the pet is lifted or falls.
-        let mouth = (self.x + self.facing * self.half_w * 0.6, self.y - self.body_h * 0.45);
+        let mouth = self.mouth();
+        if let Some(id) = self.held {
+            match mis.state(id) {
+                Some(GrabState::Held) if self.mode == Mode::Drag => {
+                    mis.release(id, 0.0, 0.0);
+                    self.held = None;
+                }
+                Some(GrabState::Held) => mis.hold_at(id, mouth.0, mouth.1 + self.body_h * 0.2),
+                _ => self.held = None,
+            }
+        }
         if let Some(id) = self.target {
             if mis.state(id) == Some(GrabState::Held) {
                 if matches!(self.mode, Mode::Drag | Mode::Air) {
@@ -2487,6 +2762,8 @@ impl Pet {
         }
 
         self.perch_t -= dt;
+        self.pee_t -= dt;
+        self.stunt_cd -= dt;
         match self.mode {
             Mode::Drag => return,
             Mode::Air => {
@@ -2648,7 +2925,7 @@ impl Pet {
                 }
             }
             Mode::Walk => {
-                let sp = self.walk_speed() * self.pace;
+                let sp = self.walk_speed() * self.pace * if self.crawl { 0.5 } else { 1.0 };
                 self.walk_step(sp, dt, world, rng, 0.45);
                 if self.timer <= 0.0 && self.mode == Mode::Walk {
                     if self.pace > 1.6 {
@@ -2656,6 +2933,40 @@ impl Pet {
                         self.set_mode(Mode::Alert, 0.3);
                     } else {
                         self.decide(world, props, mis, rng);
+                    }
+                }
+            }
+            Mode::Pee => {
+                if !self.peed && self.anim > 0.4 {
+                    self.peed = true;
+                    let x = self.x - self.facing * self.half_w * 0.6;
+                    let x = self.ground.map(|g| x.clamp(g.left as f32 + 8.0, g.right as f32 - 8.0)).unwrap_or(x);
+                    props.mark(x, self.y, MarkKind::Puddle);
+                    self.sfx(Sfx::Splash);
+                }
+                if self.timer <= 0.0 {
+                    // Done: a sniff, then off it goes.
+                    self.facing = -self.facing;
+                    self.set_mode(Mode::Walk, rng.range(1.2, 2.5));
+                }
+            }
+            Mode::Roll => {
+                if let Some(g) = self.ground {
+                    let (l, r) = (g.left as f32 + self.half_w, g.right as f32 - self.half_w);
+                    let nx = self.x + self.facing * self.body_h * 1.1 * dt;
+                    if r > l && !(l..=r).contains(&nx) {
+                        self.facing = -self.facing;
+                    } else {
+                        self.x = nx;
+                    }
+                }
+                if self.timer <= 0.0 {
+                    if std::mem::take(&mut self.dazed) {
+                        self.alert();
+                    } else if self.manual {
+                        self.set_mode(Mode::Idle, 30.0);
+                    } else {
+                        self.set_mode(Mode::Happy, 0.8);
                     }
                 }
             }
@@ -2871,9 +3182,11 @@ impl Pet {
         }
     }
 
-    /// Hungry: follows the cursor with an empty bowl and begs. Starving: puts the bowl down and sits begging.
-    fn do_beg(&mut self, dt: f32, inp: &Input, world: &World, props: &mut Props, rng: &mut Rng) {
-        if self.timer <= 0.0 || !self.needs.begging() {
+    /// Hungry: walks slowly to the nearest corner of what it stands on (a screen corner on the
+    /// taskbar, a window corner on a window), puts its empty bowl down in front and sits there
+    /// begging until it is fed.
+    fn do_beg(&mut self, dt: f32, _inp: &Input, _world: &World, props: &mut Props, rng: &mut Rng) {
+        if !self.needs.begging() {
             if props.bowl.as_ref().is_some_and(|b| b.food <= 0.0 && b.fade.is_none()) {
                 props.bowl = None;
             }
@@ -2881,38 +3194,73 @@ impl Pet {
             self.set_mode(Mode::Sit, 2.0);
             return;
         }
+        // Stays until fed.
+        self.timer = self.timer.max(1.0);
         let Some(g) = self.ground else { return };
         if props.bowl.is_none() {
             props.bowl = Some(Bowl::empty_held(self.x, self.y));
         }
+        // The bowl was taken away: waits while it is carried or falling, then fetches it.
+        if let Some(b) = props.bowl.as_mut().filter(|b| !b.held && b.food <= 0.0) {
+            if b.dragged || b.falling() {
+                self.swat_moving = false;
+                self.facing = if b.x >= self.x { 1.0 } else { -1.0 };
+                return;
+            }
+            let reach = self.half_w + props.s * 4.0;
+            let gap = b.x - self.x;
+            let same_floor = self.roam || (b.ground_y - g.y as f32).abs() <= 4.0;
+            let far = gap.abs() > self.half_w * 2.0 + props.s * 20.0;
+            if same_floor && (far || self.fetching) && gap.abs() > reach + 2.0 {
+                self.swat_moving = true;
+                self.fetching = true;
+                self.facing = gap.signum();
+                let sp = self.walk_speed() * 0.8;
+                self.x += (gap - gap.signum() * reach).clamp(-sp * dt, sp * dt);
+                if self.roam {
+                    let dy = b.ground_y - self.y;
+                    self.y += dy.clamp(-sp * dt, sp * dt);
+                }
+                return;
+            }
+            // Out of reach on another surface (its window moved): takes it along anyway.
+            if self.fetching || !same_floor {
+                b.held = true;
+                self.fetching = false;
+            }
+        }
         self.emit -= dt;
         if self.emit <= 0.0 {
-            self.emit = 2.0;
-            let glyph = if self.needs.beggar() { Glyph::Coin } else { Glyph::Fish };
-            self.spawn(glyph, -3.0, -7.0, 0.0, -4.0, 1.6);
+            self.emit = 3.0;
+            self.spawn(Glyph::Fish, -3.0, -7.0, 0.0, -4.0, 1.6);
         }
-        let dx = inp.cursor.0 - self.x;
-        if self.needs.beggar() {
-            // Bowl down in front, sit still.
-            if let Some(b) = &mut props.bowl {
-                if b.held {
-                    b.held = false;
-                    b.x = (self.x + self.facing * (self.half_w + props.s * 6.0)).clamp(g.left as f32, g.right as f32);
-                    b.y = g.y as f32;
-                    b.ground_y = g.y as f32;
-                }
-            }
-            self.swat_moving = false;
+        let (l, r) = (g.left as f32 + self.half_w + 2.0, g.right as f32 - self.half_w - 2.0);
+        let corner = if self.roam || r <= l {
+            self.x
+        } else if self.x - l <= r - self.x {
+            l
+        } else {
+            r
+        };
+        let inward = if r <= l || corner < (l + r) / 2.0 { 1.0 } else { -1.0 };
+        let gap = corner - self.x;
+        if gap.abs() > 2.0 {
+            self.swat_moving = true;
+            self.facing = gap.signum();
+            let sp = self.walk_speed() * 0.8;
+            self.x += gap.clamp(-sp * dt, sp * dt);
             return;
         }
-        if dx.abs() > 90.0 {
-            self.swat_moving = true;
-            self.facing = dx.signum();
-            let sp = self.walk_speed();
-            self.walk_step(sp, dt, world, rng, 0.0);
-        } else {
-            self.swat_moving = false;
-            self.facing = if dx.abs() > 1.0 { dx.signum() } else { self.facing };
+        self.swat_moving = false;
+        self.facing = inward;
+        if let Some(b) = props.bowl.as_mut().filter(|b| b.held) {
+            b.held = false;
+            b.x = (self.x + inward * (self.half_w + props.s * 6.0)).clamp(g.left as f32, g.right as f32);
+            b.y = g.y as f32;
+            b.ground_y = g.y as f32;
+            self.sfx(if self.human { Sfx::Sad } else { Sfx::MeowSad });
+        } else if rng.chance(dt / 15.0) {
+            self.sfx(if self.human { Sfx::Sad } else { Sfx::MeowSad });
         }
     }
 
@@ -4253,6 +4601,13 @@ impl Pet {
                 if self.land_on(s) {
                     self.vx = 0.0;
                     self.vy = 0.0;
+                    if self.knock != 0.0 {
+                        // Knocked over: tumbles on along the ground the way it was sent.
+                        self.facing = std::mem::take(&mut self.knock).signum();
+                        self.set_mode(Mode::Roll, 0.9);
+                        self.dazed = true;
+                        return;
+                    }
                     if impact > 1500.0 || self.scared {
                         if self.human && impact > 1500.0 {
                             self.sfx(Sfx::Ouch);
@@ -4340,6 +4695,12 @@ impl Pet {
             self.set_mode(Mode::Beg, rng.range(10.0, 16.0));
             return;
         }
+        // Hungry: hardly any energy for play, mostly sits or lies about.
+        if self.needs.hungry() && !self.manual && self.activity == Activity::None && rng.chance(0.7) {
+            let (m, t) = if rng.chance(0.6) { (Mode::Sit, rng.range(5.0, 10.0)) } else { (Mode::Loaf, rng.range(6.0, 12.0)) };
+            self.set_mode(m, t);
+            return;
+        }
         if self.manual {
             let r = rng.f32();
             let (m, t) = if r < 0.55 {
@@ -4390,6 +4751,45 @@ impl Pet {
         // The user's chosen bedtime: off to bed.
         if self.bedtime {
             self.begin_activity(Activity::Sleep, props, mis);
+            return;
+        }
+        // Needs a wee: animals go on the spot, people use the toilet.
+        if self.pee_t <= 0.0 && self.ground.is_some() {
+            self.pee_t = rng.range(1500.0, 3000.0);
+            if self.human {
+                self.begin_activity(Activity::Wc, props, mis);
+            } else {
+                self.peed = false;
+                self.set_mode(Mode::Pee, 2.4);
+            }
+            return;
+        }
+        // Big tricks for the user, at most every few minutes: covering the screen to be
+        // noticed when left alone, flowers when it loves the user, a poop thrown when cross.
+        if self.stunt_cd <= 0.0 && self.ground.is_some() {
+            let stage = self.lonely_stage();
+            let pick = if stage >= 1 && rng.chance(0.25) {
+                Some(Stunt::Cover)
+            } else if self.brain.affection > 75.0 && rng.chance(0.03) {
+                Some(Stunt::Flowers)
+            } else if self.needs.angry() && rng.chance(0.08) {
+                Some(Stunt::Throw)
+            } else if self.needs.mood > 60.0 && rng.chance(0.02) {
+                Some(Stunt::GESTURES[(rng.next_u64() % 5) as usize])
+            } else {
+                None
+            };
+            if let Some(st) = pick {
+                self.stunt = Some(st);
+                self.stunt_user = false;
+                self.stunt_cd = rng.range(300.0, 600.0);
+                return;
+            }
+        }
+        // In high spirits: rolls about on the floor now and then.
+        if self.needs.mood > 70.0 && rng.chance(0.06) {
+            self.facing = rng.sign();
+            self.set_mode(Mode::Roll, rng.range(1.0, 1.8));
             return;
         }
         // Left alone for long: waiting, bored, lonely, crying (never non-stop).
@@ -4520,6 +4920,7 @@ impl Pet {
                 };
                 self.set_mode(Mode::Walk, t);
                 self.pace = pace;
+                self.crawl = pace < 0.9 && rng.chance(0.4);
             }
             B::Sit => {
                 self.set_mode(Mode::Sit, rng.range(3.0, 8.0));

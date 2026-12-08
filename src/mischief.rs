@@ -439,6 +439,9 @@ pub struct Grab {
     wiggle: f32,
     /// User drag in progress: offset from the cursor, and whether it moved.
     drag: Option<(f32, f32, bool)>,
+    /// Thrown by the user's command: it lies where it lands until dragged home or the app
+    /// underneath changes, instead of flying back after a while.
+    keep: bool,
 }
 
 impl Grab {
@@ -540,6 +543,7 @@ impl Mischief {
             spin: 0.0,
             wiggle: 0.0,
             drag: None,
+            keep: false,
         };
         (g.x, g.y) = g.home();
         self.grabs.push(g);
@@ -586,6 +590,13 @@ impl Mischief {
             g.vx = vx;
             g.vy = vy;
             g.ground = None;
+        }
+    }
+
+    /// Makes the copy stay where it ends up (see `Grab::keep`).
+    pub fn keep(&mut self, id: u32) {
+        if let Some(g) = self.get(id) {
+            g.keep = true;
         }
     }
 
@@ -794,7 +805,9 @@ impl Mischief {
         }
     }
 
-    pub fn update(&mut self, dt: f32, world: &World) {
+    /// `own`: the app's own windows, whose pixels are left out when checking that the app
+    /// underneath is unchanged (the pet walking past must not undo anything).
+    pub fn update(&mut self, dt: f32, world: &World, own: &[RECT]) {
         for g in &mut self.grabs {
             if g.dead {
                 continue;
@@ -863,7 +876,9 @@ impl Mischief {
                             g.ground = None;
                         }
                     }
-                    g.t -= dt;
+                    if !g.keep {
+                        g.t -= dt;
+                    }
                     if g.t <= 0.0 {
                         g.state = GrabState::Returning;
                         g.from = (g.x, g.y);
@@ -905,9 +920,21 @@ impl Mischief {
                 if g.dead {
                     continue;
                 }
-                if let Some(now) = capture(g.el.check_rect) {
-                    let total: i64 = now.iter().zip(&g.el.check).map(|(&a, &b)| diff(a, b) as i64).sum();
-                    if total / (now.len().max(1) as i64) > 6 {
+                let r = g.el.check_rect;
+                if let Some(now) = capture(r) {
+                    let w = (r.right - r.left).max(1);
+                    let hidden = |i: usize| {
+                        let (x, y) = (r.left + i as i32 % w, r.top + i as i32 / w);
+                        own.iter().any(|o| x >= o.left && x < o.right && y >= o.top && y < o.bottom)
+                    };
+                    let (mut total, mut n) = (0i64, 0i64);
+                    for (i, (&a, &b)) in now.iter().zip(&g.el.check).enumerate() {
+                        if !hidden(i) {
+                            total += diff(a, b) as i64;
+                            n += 1;
+                        }
+                    }
+                    if n > 0 && total / n > 6 {
                         g.dead = true;
                     }
                 } else {

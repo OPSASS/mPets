@@ -69,6 +69,7 @@ impl Pet {
                 b.food = 0.0;
                 b.fade = Some(2.0);
                 self.needs.feed(rng);
+                self.pee_t = self.pee_t.min(rng.range(300.0, 600.0));
                 self.brain.feel(Feel::Fed);
                 self.play(LICK, false, 0.0);
                 self.phase = PH_EXIT;

@@ -293,10 +293,9 @@ impl Look {
                 put(&mut g, 1, 0, "....YYRYYY....");
             }
             6 => {
-                // Party hat, tilted on one side.
-                put(&mut g, 0, 0, ".......KH.....");
-                put(&mut g, 1, 0, "......KMYK....");
-                put(&mut g, 2, 0, ".....KYMMYK...");
+                // Brim of the party hat on the hair: its cone is stood on it in every pose frame
+                // (see `PARTY_CONE`), above the head, so the body rows stay the same.
+                put(&mut g, 0, 0, "    KMMYMMK   ");
             }
             7 => put(&mut g, 2, 3, "PLYMPLYM"),
             8 => {
@@ -384,6 +383,9 @@ pub fn outfit_colors(outfit: u8) -> (u8, u8) {
         _ => (b'R', b'U'),
     }
 }
+
+/// The party hat's cone, bottom row last, centered on its brim.
+pub const PARTY_CONE: [&str; 3] = ["..H..", ".KMK.", "KYMYK"];
 
 const BASE: [&str; 28] = [
     "....KKKKKK....",

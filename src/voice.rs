@@ -12,6 +12,7 @@ use windows_sys::Win32::Media::Audio::{
 use crate::character::{Character, Key};
 use crate::setup::{blend, BG, GREEN, GREEN_D, INK, PINK, PINK_D, PINK_L, RED, SKY, SKY_D, SOFT, WHITE, YELLOW, YELLOW_D};
 use crate::sound::{Sound, Sfx};
+use crate::tabs::{self, Switch, Tab, TabRow};
 use crate::win::{self, Dib, EvKind, PetWindow, WinKind};
 
 const RATE: u32 = 22050;
@@ -303,6 +304,10 @@ const CARD: (i32, i32) = (116, 66);
 const GRID: (i32, i32) = (8, 62);
 type Rect = (i32, i32, i32, i32);
 
+pub(crate) fn size() -> (i32, i32) {
+    (W, height())
+}
+
 fn height() -> i32 {
     let rows = (ACTIONS.len() as i32 + COLS - 1) / COLS;
     GRID.1 + rows * (CARD.1 + 6) + 6
@@ -320,12 +325,23 @@ fn buttons(i: usize) -> [Rect; 4] {
     std::array::from_fn(|k| (c.0 + 5 + k as i32 * (bw + 3), y, bw, 15))
 }
 
+/// The sound switch and the volume steps on the row under the header.
+const MUTE_BTN: Rect = (W - 300, 41, 84, 16);
+const VOLUMES: [&str; 4] = ["Nhỏ", "Vừa", "To", "Rất to"];
+
+fn vol_btn(i: u32) -> Rect {
+    (W - 210 + i as i32 * 50, 41, 46, 16)
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Hit {
     Record(usize),
     Upload(usize),
     Play(usize),
     Reset(usize),
+    /// Sound on or off, and the four volume steps.
+    Mute,
+    Volume(u32),
     Close,
     Header,
 }
@@ -340,6 +356,12 @@ fn hit(x: i32, y: i32) -> Option<Hit> {
     }
     if (0..38).contains(&y) {
         return Some(Hit::Header);
+    }
+    if inside(MUTE_BTN, x, y) {
+        return Some(Hit::Mute);
+    }
+    if let Some(i) = (0..4).find(|&i| inside(vol_btn(i), x, y)) {
+        return Some(Hit::Volume(i));
     }
     for i in 0..ACTIONS.len() {
         let b = buttons(i);
@@ -363,6 +385,7 @@ struct Ui {
     big: HFONT,
     logo: (usize, usize, Vec<u32>),
     pics: Vec<(usize, usize, Vec<u32>)>,
+    tabs: TabRow,
 }
 
 impl Ui {
@@ -395,7 +418,7 @@ impl Ui {
         self.text(s, (x + (w - tw) / 2, y + (h - th) / 2, tw + 2, th), font, color);
     }
 
-    fn draw(&mut self, custom: &[bool], recording: Option<(usize, f32)>, hover: Option<Hit>, note: &str) {
+    fn draw(&mut self, custom: &[bool], recording: Option<(usize, f32)>, hover: Option<Hit>, tab_hover: Option<Tab>, (on, volume): (bool, u32), note: &str) {
         let h = self.h;
         self.rect(0, 0, W, h, BG);
         self.rect(0, 0, W, 38, PINK);
@@ -404,6 +427,20 @@ impl Ui {
             self.rect(x, 31, 4, 2, PINK_L);
         }
         self.panel((W - 22, 7, 15, 15), if hover == Some(Hit::Close) { RED } else { PINK_L }, INK, None);
+        let n = (W * h) as usize;
+        self.tabs.paint(&mut self.dib.buffer()[..n], W, tab_hover);
+        let hot = hover == Some(Hit::Mute);
+        let (fill, dark) = if on { (GREEN, GREEN_D) } else { (0xE0D8D0, 0xC8BEB4) };
+        self.panel(MUTE_BTN, if hot { 0xFFF6D8 } else { fill }, INK, None);
+        self.rect(MUTE_BTN.0 + 2, MUTE_BTN.1 + MUTE_BTN.3 - 3, MUTE_BTN.2 - 4, 2, dark);
+        let step = volume.div_ceil(25).clamp(1, 4) - 1;
+        for i in 0..4 {
+            let b = vol_btn(i);
+            let hot = hover == Some(Hit::Volume(i));
+            let (fill, dark) = if i == step { (YELLOW, YELLOW_D) } else { (WHITE, 0xE8D8B8) };
+            self.panel(b, if hot { 0xFFF6D8 } else { fill }, INK, None);
+            self.rect(b.0 + 2, b.1 + b.3 - 3, b.2 - 4, 2, dark);
+        }
         for i in 0..ACTIONS.len() {
             let c = card(i);
             let rec = recording.is_some_and(|(r, _)| r == i);
@@ -418,10 +455,15 @@ impl Ui {
                 self.rect(b[k].0 + 2, b[k].1 + b[k].3 - 3, b[k].2 - 4, 2, dark);
             }
         }
-        self.text("Giọng của pet", (38, 2, 260, 18), self.big, WHITE);
-        self.text("Ghi âm hoặc tải file WAV cho từng hành động", (38, 19, 300, 14), self.font, INK);
+        self.text("Âm thanh", (38, 2, 260, 18), self.big, WHITE);
+        self.tabs.label(self.dib.dc(), self.font);
         self.text("×", (W - 18, 6, 12, 14), self.bold, INK);
-        self.text(note, (10, 43, W - 20, 14), self.font, SOFT);
+        self.text(note, (10, 43, W - 320, 14), self.font, SOFT);
+        self.center(if on { "Âm thanh: Bật" } else { "Âm thanh: Tắt" }, (MUTE_BTN.0, MUTE_BTN.1, MUTE_BTN.2, MUTE_BTN.3 - 2), self.font, INK);
+        for (i, label) in VOLUMES.iter().enumerate() {
+            let b = vol_btn(i as u32);
+            self.center(label, (b.0, b.1, b.2, b.3 - 2), self.font, INK);
+        }
         for (i, (_, _, name, _)) in ACTIONS.iter().enumerate() {
             let c = card(i);
             self.text(name, (c.0 + 44, c.1 + 6, c.2 - 48, 14), self.bold, INK);
@@ -472,24 +514,30 @@ fn save(id: &str, s: &[i16]) -> std::io::Result<()> {
     std::fs::write(file(id), encode(s))
 }
 
-/// The voice window. `ch` draws the action pictures; `sound` plays previews and gets the new
-/// voices right away.
-pub fn run(ch: &Character, sound: &mut Sound) {
+/// The sound window: sound on or off, the volume, and the pet's voices. `ch` draws the action
+/// pictures. `sound` plays previews and gets the new voices and settings right away; `on` and
+/// `volume` (0..100) are the saved settings. `at`: center of the tab window this one replaces.
+/// Gives the tab to open next, if one was clicked.
+pub fn run(ch: &Character, sound: &mut Sound, on: &mut bool, volume: &mut u32, at: Option<(i32, i32)>) -> Switch {
     let h = height();
-    let p = crate::import::fit_scale(W, h);
-    let area = win::work_area();
+    let p = tabs::scale();
     let (sw, sh) = (W * p, h * p);
-    let (mut wx, mut wy) = ((area.left + area.right - sw) / 2, (area.top + area.bottom - sh) / 2);
-    let mut window = PetWindow::create(WinKind::Menu);
+    let (mut wx, mut wy) = tabs::origin(at, sw, sh);
+    let mut window = PetWindow::create(WinKind::Dialog);
+    window.set_title("Âm thanh");
     window.resize(sw, sh);
     let hwnd = window.hwnd as usize;
     let pics = ACTIONS.iter().map(|(_, _, _, k)| ch.mini(*k, 34 * p as usize)).collect();
+    let dib = Dib::new(W, h);
+    let font = win::pixel_font(10, false);
+    let tabs = TabRow::new(dib.dc(), font, 38, Tab::Sound);
     let mut ui = Ui {
         win: window,
-        dib: Dib::new(W, h),
+        tabs,
+        dib,
         p,
         h,
-        font: win::pixel_font(10, false),
+        font,
         bold: win::pixel_font(10, true),
         big: win::pixel_font(15, true),
         logo: Character::cat(0).mini(Key::Happy, 28 * p as usize),
@@ -501,6 +549,8 @@ pub fn run(ch: &Character, sound: &mut Sound) {
     let mut note = String::from("Ghi: ghi âm · Tải: file WAV · Nghe: nghe thử · Xoá: về âm gốc");
     let (mut others, mut drag, mut hover, mut dirty, mut shown) = (Vec::new(), None::<(f32, f32)>, None, true, false);
     let mut tick = Instant::now();
+    let mut switch: Switch = None;
+    let mut tab_hover = None;
     loop {
         if !win::pump() {
             win::post_quit();
@@ -517,9 +567,23 @@ pub fn run(ch: &Character, sound: &mut Sound) {
             }
             dirty = true;
             match ev.kind {
+                EvKind::LDown if ui.tabs.hit(ux, uy).is_some() => {
+                    switch = ui.tabs.hit(ux, uy).map(|t| (t, (wx + sw / 2, wy + sh / 2)));
+                    done = true;
+                }
                 EvKind::LDown => match hit(ux, uy) {
                     Some(Hit::Header) => drag = Some((c.0 - wx as f32, c.1 - wy as f32)),
                     Some(Hit::Close) => done = true,
+                    Some(Hit::Mute) => {
+                        *on = !*on;
+                        sound.enabled = *on;
+                        sound.preview_sfx(Sfx::Boing);
+                    }
+                    Some(Hit::Volume(i)) => {
+                        *volume = (i + 1) * 25;
+                        sound.set_volume(*volume as f32 / 100.0);
+                        sound.preview_sfx(Sfx::Boing);
+                    }
                     Some(Hit::Record(i)) => {
                         if rec.as_ref().is_some_and(|(r, _)| *r == i) {
                             stop_rec = true;
@@ -593,8 +657,10 @@ pub fn run(ch: &Character, sound: &mut Sound) {
             break;
         }
         let hv = hit(ux, uy).filter(|h| *h != Hit::Header);
-        if hv != hover {
+        let th = ui.tabs.hit(ux, uy);
+        if hv != hover || th != tab_hover {
             hover = hv;
+            tab_hover = th;
             dirty = true;
         }
         if rec.is_some() && tick.elapsed() > Duration::from_millis(100) {
@@ -605,7 +671,7 @@ pub fn run(ch: &Character, sound: &mut Sound) {
             dirty = false;
             let custom: Vec<bool> = voices.iter().map(|v| v.is_some()).collect();
             let r = rec.as_ref().map(|(i, r)| (*i, r.started.elapsed().as_secs_f32()));
-            ui.draw(&custom, r, hover, &note);
+            ui.draw(&custom, r, hover, tab_hover, (*on, *volume), &note);
             ui.win.present(wx, wy);
             if !shown {
                 shown = true;
@@ -619,6 +685,7 @@ pub fn run(ch: &Character, sound: &mut Sound) {
     }
     drop(ui);
     win::requeue(others);
+    switch
 }
 
 #[cfg(test)]
@@ -688,7 +755,7 @@ mod live {
         }
         let h = height();
         let shot = std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(1200));
+            std::thread::sleep(Duration::from_millis(2500));
             let area = win::work_area();
             let p = crate::import::fit_scale(W, h);
             let (sw, sh) = (W * p, h * p);
@@ -710,7 +777,7 @@ mod live {
         });
         let ch = Character::cat_3d(1);
         let mut sound = Sound::new(false, 0.5);
-        run(&ch, &mut sound);
+        run(&ch, &mut sound, &mut true, &mut 50, None);
         shot.join().unwrap();
     }
 }

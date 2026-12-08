@@ -6,6 +6,7 @@ use windows_sys::Win32::Graphics::Gdi::HFONT;
 use crate::character::{blit_rows, rows_size, Character, Key};
 use crate::look::{Look, Wear};
 use crate::setup::{blend, BG, GREEN, GREEN_D, INK, PINK, PINK_D, PINK_L, RED, SKY, SKY_D, SOFT, WHITE, YELLOW, YELLOW_D};
+use crate::tabs::{self, Switch, Tab, TabRow};
 use crate::voxel::Species;
 use crate::win::{self, Dib, EvKind, PetWindow, WinKind};
 
@@ -149,25 +150,40 @@ impl State {
 
 const W: i32 = 360;
 const COLS: i32 = 3;
-const CARD: (i32, i32) = (78, 70);
+const CARD: (i32, i32) = (74, 70);
+/// Card rows shown at once; the rest scroll.
+const VIS_ROWS: i32 = 3;
+/// Scroll bar beside the cards.
+const BAR: Rect = (GRID.0 + COLS * (CARD.0 + 6) - 2, GRID.1, 7, VIS_ROWS * (CARD.1 + 6) - 6);
 const GRID: (i32, i32) = (10, 62);
 const PANEL_W: i32 = 92;
 
 type Rect = (i32, i32, i32, i32);
 
-fn card(i: usize) -> Rect {
-    let (c, r) = (i as i32 % COLS, i as i32 / COLS);
+fn card(i: usize, scroll: i32) -> Rect {
+    let (c, r) = (i as i32 % COLS, i as i32 / COLS - scroll);
     (GRID.0 + c * (CARD.0 + 6), GRID.1 + r * (CARD.1 + 6), CARD.0, CARD.1)
 }
 
-fn button(i: usize) -> Rect {
-    let c = card(i);
+fn shown(i: usize, scroll: i32) -> bool {
+    (0..VIS_ROWS).contains(&(i as i32 / COLS - scroll))
+}
+
+fn max_scroll(n: usize) -> i32 {
+    ((n as i32 + COLS - 1) / COLS - VIS_ROWS).max(0)
+}
+
+fn button(i: usize, scroll: i32) -> Rect {
+    let c = card(i, scroll);
     (c.0 + 5, c.1 + c.3 - 20, c.2 - 10, 16)
 }
 
-fn height(n: usize) -> i32 {
-    let rows = (n as i32 + COLS - 1) / COLS;
-    (GRID.1 + rows * (CARD.1 + 6) + 30).max(GRID.1 + 220)
+pub(crate) fn size() -> (i32, i32) {
+    (W, height())
+}
+
+fn height() -> i32 {
+    GRID.1 + VIS_ROWS * (CARD.1 + 6) + 30
 }
 
 fn panel(h: i32) -> Rect {
@@ -181,18 +197,23 @@ fn inside(r: Rect, x: i32, y: i32) -> bool {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Hit {
     Card(usize),
+    /// The scroll bar: true for its upper half.
+    Scroll(bool),
     Close,
     Header,
 }
 
-fn hit(n: usize, x: i32, y: i32) -> Option<Hit> {
+fn hit(n: usize, scroll: i32, x: i32, y: i32) -> Option<Hit> {
     if inside((W - 22, 7, 15, 15), x, y) {
         return Some(Hit::Close);
     }
     if (0..38).contains(&y) {
         return Some(Hit::Header);
     }
-    (0..n).find(|&i| inside(card(i), x, y)).map(Hit::Card)
+    if max_scroll(n) > 0 && inside((BAR.0 - 2, BAR.1, BAR.2 + 4, BAR.3), x, y) {
+        return Some(Hit::Scroll(y < BAR.1 + BAR.3 / 2));
+    }
+    (0..n).filter(|&i| shown(i, scroll)).find(|&i| inside(card(i, scroll), x, y)).map(Hit::Card)
 }
 
 /// Picture of the pet as it looks with the current clothes.
@@ -224,6 +245,7 @@ struct Ui {
     bold: HFONT,
     big: HFONT,
     logo: (usize, usize, Vec<u32>),
+    tabs: TabRow,
 }
 
 impl Ui {
@@ -256,7 +278,8 @@ impl Ui {
         self.text(s, (x + (w - tw) / 2, y + (h - th) / 2, tw + 2, th), font, color);
     }
 
-    fn draw(&mut self, st: &State, items: &[&Item], hover: Option<Hit>, pic: &(usize, usize, Vec<u32>), note: &str) {
+    #[allow(clippy::too_many_arguments)]
+    fn draw(&mut self, st: &State, items: &[&Item], scroll: i32, hover: Option<Hit>, tab_hover: Option<Tab>, pic: &(usize, usize, Vec<u32>), note: &str) {
         let h = self.h;
         self.rect(0, 0, W, h, BG);
         self.rect(0, 0, W, 38, PINK);
@@ -265,10 +288,18 @@ impl Ui {
             self.rect(x, 31, 4, 2, PINK_L);
         }
         self.panel((W - 22, 7, 15, 15), if hover == Some(Hit::Close) { RED } else { PINK_L }, INK, None);
+        self.tabs.paint(self.dib.buffer(), W, tab_hover);
         // Coin purse.
         self.panel((10, 42, 96, 16), YELLOW, INK, Some(YELLOW_D));
-        for (i, it) in items.iter().enumerate() {
-            let c = card(i);
+        let most = max_scroll(items.len());
+        if most > 0 {
+            self.panel(BAR, 0xEFE4CF, INK, None);
+            let len = (BAR.3 * VIS_ROWS / (VIS_ROWS + most)).max(14);
+            let y = BAR.1 + (BAR.3 - len) * scroll / most;
+            self.panel((BAR.0, y, BAR.2, len), PINK, INK, None);
+        }
+        for (i, it) in items.iter().enumerate().filter(|(i, _)| shown(*i, scroll)) {
+            let c = card(i, scroll);
             let hot = hover == Some(Hit::Card(i));
             self.panel(c, if hot { 0xFFFBEF } else { WHITE }, INK, Some(0xE8D8B8));
             let (owned, worn) = (st.owns(it), st.worn(it));
@@ -281,7 +312,7 @@ impl Ui {
             } else {
                 (0xE0D8D0, 0xC8BEB4)
             };
-            let b = button(i);
+            let b = button(i, scroll);
             self.panel(b, fill, INK, None);
             self.rect(b.0 + 2, b.1 + b.3 - 3, b.2 - 4, 2, dark);
             // Item picture, scaled up.
@@ -308,12 +339,12 @@ impl Ui {
         self.rect(pr.0 + 1, pr.1 + pr.3 - 18, pr.2 - 2, 17, SKY_D);
 
         self.text("Cửa hàng", (38, 2, 200, 18), self.big, WHITE);
-        self.text("Mua trang phục, phụ kiện cho pet bằng xu", (38, 19, 280, 14), self.font, INK);
+        self.tabs.label(self.dib.dc(), self.font);
         self.text("×", (W - 18, 6, 12, 14), self.bold, INK);
         self.center(&format!("Xu: {}", st.coins), (10, 42, 96, 15), self.bold, INK);
         self.text(note, (114, 43, W - 124, 14), self.font, SOFT);
-        for (i, it) in items.iter().enumerate() {
-            let c = card(i);
+        for (i, it) in items.iter().enumerate().filter(|(i, _)| shown(*i, scroll)) {
+            let c = card(i, scroll);
             self.center(it.name, (c.0 + 2, c.1 + 33, c.2 - 4, 14), self.font, INK);
             let label = if st.worn(it) {
                 "ĐANG MẶC".to_string()
@@ -322,7 +353,7 @@ impl Ui {
             } else {
                 format!("{} xu", it.price)
             };
-            let b = button(i);
+            let b = button(i, scroll);
             self.center(&label, (b.0, b.1, b.2, b.3 - 2), self.bold, INK);
         }
         self.center("Xem thử", (pr.0, pr.1 + pr.3 - 18, pr.2, 16), self.bold, INK);
@@ -354,23 +385,29 @@ impl Ui {
 }
 
 /// The shop window. Buying and wearing happen live; returns the final state when closed.
-pub fn run(start: State) -> State {
+/// `at`: center of the tab window this one replaces. Also gives the tab to open next.
+pub fn run(start: State, at: Option<(i32, i32)>) -> (State, Switch) {
     let mut st = start;
     let items = st.items();
-    let h = height(items.len());
-    let p = crate::import::fit_scale(W, h);
-    let area = win::work_area();
+    let h = height();
+    let mut scroll = 0;
+    let p = tabs::scale();
     let (sw, sh) = (W * p, h * p);
-    let (mut wx, mut wy) = ((area.left + area.right - sw) / 2, (area.top + area.bottom - sh) / 2);
-    let mut window = PetWindow::create(WinKind::Menu);
+    let (mut wx, mut wy) = tabs::origin(at, sw, sh);
+    let mut window = PetWindow::create(WinKind::Dialog);
+    window.set_title("Cửa hàng");
     window.resize(sw, sh);
     let hwnd = window.hwnd as usize;
+    let dib = Dib::new(W, h);
+    let font = win::pixel_font(10, false);
+    let tabs = TabRow::new(dib.dc(), font, 38, Tab::Shop);
     let mut ui = Ui {
         win: window,
-        dib: Dib::new(W, h),
+        tabs,
+        dib,
         p,
         h,
-        font: win::pixel_font(10, false),
+        font,
         bold: win::pixel_font(10, true),
         big: win::pixel_font(15, true),
         logo: Character::cat(0).mini(Key::Happy, 28 * p as usize),
@@ -384,6 +421,8 @@ pub fn run(start: State) -> State {
     let mut hover = None;
     let mut dirty = true;
     let mut shown = false;
+    let mut switch: Switch = None;
+    let mut tab_hover = None;
     loop {
         if !win::pump() {
             win::post_quit();
@@ -399,7 +438,13 @@ pub fn run(start: State) -> State {
             }
             dirty = true;
             match ev.kind {
-                EvKind::LDown => match hit(items.len(), ux, uy) {
+                EvKind::Wheel(d) => scroll = (scroll - d.signum() as i32).clamp(0, max_scroll(items.len())),
+                EvKind::LDown if ui.tabs.hit(ux, uy).is_some() => {
+                    switch = ui.tabs.hit(ux, uy).map(|t| (t, (wx + sw / 2, wy + sh / 2)));
+                    done = true;
+                }
+                EvKind::LDown => match hit(items.len(), scroll, ux, uy) {
+                    Some(Hit::Scroll(up)) => scroll = (scroll + if up { -1 } else { 1 }).clamp(0, max_scroll(items.len())),
                     Some(Hit::Header) => drag = Some((c.0 - wx as f32, c.1 - wy as f32)),
                     Some(Hit::Close) => done = true,
                     Some(Hit::Card(i)) => {
@@ -429,14 +474,16 @@ pub fn run(start: State) -> State {
         if done {
             break;
         }
-        let hv = hit(items.len(), ux, uy).filter(|h| *h != Hit::Header);
-        if hv != hover {
+        let hv = hit(items.len(), scroll, ux, uy).filter(|h| *h != Hit::Header);
+        let th = ui.tabs.hit(ux, uy);
+        if hv != hover || th != tab_hover {
             hover = hv;
+            tab_hover = th;
             dirty = true;
         }
         if dirty {
             dirty = false;
-            ui.draw(&st, &items, hover, &pic, &note);
+            ui.draw(&st, &items, scroll, hover, tab_hover, &pic, &note);
             ui.win.present(wx, wy);
             if !shown {
                 shown = true;
@@ -450,7 +497,7 @@ pub fn run(start: State) -> State {
     }
     drop(ui);
     win::requeue(others);
-    st
+    (st, switch)
 }
 
 #[cfg(test)]
@@ -490,12 +537,17 @@ mod tests {
     fn every_card_and_button_fits_the_window() {
         for human in [true, false] {
             let n = state(human, 0).items().len();
-            let h = height(n);
-            for i in 0..n {
-                let c = card(i);
-                assert!(c.0 + c.2 <= panel(h).0 - 2 && c.1 + c.3 <= h - 4, "card {i}");
-                assert_eq!(hit(n, button(i).0 + 3, button(i).1 + 3), Some(Hit::Card(i)));
+            let h = height();
+            assert!(BAR.0 + BAR.2 <= panel(h).0 - 2);
+            for scroll in 0..=max_scroll(n) {
+                for i in (0..n).filter(|&i| shown(i, scroll)) {
+                    let c = card(i, scroll);
+                    assert!(c.0 + c.2 < BAR.0 - 2 && c.1 + c.3 <= h - 4, "card {i}");
+                    assert_eq!(hit(n, scroll, button(i, scroll).0 + 3, button(i, scroll).1 + 3), Some(Hit::Card(i)));
+                }
             }
+            let last = n - 1;
+            assert!(shown(last, max_scroll(n)), "the last item can be scrolled to");
         }
     }
 }
@@ -521,8 +573,7 @@ mod live {
             }
             let mut st = State { coins: 37, owned: vec!["hat6".into(), "neck1".into(), "head7".into()], look: Look::for_gender(true), wear: Wear { neck: 1, head: 7, face: 0, coat: 0 }, human, species: Species::Dog, three_d: true, photo };
             st.look.hat = 6;
-            let n = st.items().len();
-            let h = height(n);
+            let h = height();
             let dir = dir.clone();
             let shot = std::thread::spawn(move || {
                 std::thread::sleep(Duration::from_millis(1200));
@@ -545,7 +596,7 @@ mod live {
                     keybd_event(VK_ESCAPE as u8, 0, KEYEVENTF_KEYUP, 0);
                 }
             });
-            run(st);
+            run(st, None);
             shot.join().unwrap();
         }
     }
