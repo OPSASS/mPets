@@ -9,7 +9,7 @@ use crate::nametag::NameTag;
 
 /// Menu ids for the LAN menu: `LAN0 + member * PER + action`; member 0 means everyone.
 const LAN0: u32 = 300;
-const PER: u32 = 40;
+const PER: u32 = 50;
 const A_CHAT: u32 = 0;
 const A_PET: u32 = 1;
 const A_HEART: u32 = 2;
@@ -18,15 +18,15 @@ const A_RPS: u32 = 4;
 const A_KICK: u32 = 7;
 const A_CONTROL: u32 = 8;
 const A_EMOTE: u32 = 20;
-pub(crate) const LAN_ROOM: u32 = 760;
-const LAN_LEAVE: u32 = 761;
-const LAN_HOME: u32 = 763;
-pub(crate) const LAN_CREATE: u32 = 766;
-pub(crate) const LAN_QUICK: u32 = 767;
-const LAN_MENU: u32 = 768;
+pub(crate) const LAN_ROOM: u32 = 860;
+const LAN_LEAVE: u32 = 861;
+const LAN_HOME: u32 = 863;
+pub(crate) const LAN_CREATE: u32 = 866;
+pub(crate) const LAN_QUICK: u32 = 867;
+const LAN_MENU: u32 = 868;
 /// Toggles steering the pet by hand (also outside a room).
-pub(crate) const LAN_STEER: u32 = 769;
-pub(crate) const LAN_LAST: u32 = 769;
+pub(crate) const LAN_STEER: u32 = 869;
+pub(crate) const LAN_LAST: u32 = 869;
 
 /// Steering another pet: walk left, walk right (each lasts a moment, resent while held), jump, sit.
 const ORDER_LEFT: lan::Order = 1100;
@@ -61,8 +61,24 @@ const ORDER_HURT: lan::Order = 1114;
 /// Giant hand gestures: this plus the index into `Stunt::GESTURES`.
 const ORDER_GESTURE: lan::Order = 1300;
 /// Menu slots of the gestures (the free ones between the other actions), in `Stunt::GESTURES` order.
-const A_GESTURES: [u32; 5] = [15, 17, 18, 19, 33];
-const GESTURE_LABELS: [&str; 5] = ["Chào", "Nắm đấm", "Chỉ tay", "Suỵt", "Giơ chân"];
+const A_GESTURES: [u32; 15] = [15, 17, 18, 19, 33, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49];
+const GESTURE_LABELS: [&str; 15] = [
+    "Chào",
+    "Nắm đấm",
+    "Chỉ tay",
+    "Suỵt",
+    "Giơ chân",
+    "Khoe cơ",
+    "Chỉ vào bạn",
+    "Bắn tim",
+    "OK",
+    "Like",
+    "Dislike",
+    "Vẫy mu bàn tay",
+    "Đấm tới",
+    "Tim hai tay",
+    "Chữ V",
+];
 /// Orders `ORDER_EMOTE + i` show emote `i` on the other pet.
 const ORDER_EMOTE: lan::Order = 2000;
 /// What other users may make our pet do; nothing else is ever run from the network.

@@ -81,33 +81,62 @@ pub enum Stunt {
     Flowers,
     /// Throws a poop at the screen.
     Throw,
-    /// Giant hand gestures: hi, a raised fist, pointing, shush, and the sole of a foot.
+    /// Giant hand gestures: hi, a raised fist, pointing, shush, the sole of a foot, flexing,
+    /// pointing at the viewer, a finger heart, OK, thumbs up and down, the back of the hand, a
+    /// fist bump toward the viewer, two hands in a heart, and a V.
     Hi,
     Fist,
     Point,
     Shush,
     Foot,
+    Flex,
+    You,
+    FingerHeart,
+    Ok,
+    ThumbUp,
+    ThumbDown,
+    Back,
+    Bump,
+    Heart,
+    Peace,
 }
 
 impl Stunt {
-    /// The hand gestures, in menu order.
-    pub const GESTURES: [Stunt; 5] = [Stunt::Hi, Stunt::Fist, Stunt::Point, Stunt::Shush, Stunt::Foot];
+    /// The hand gestures, in menu order (the first five also on keys 1..5).
+    pub const GESTURES: [Stunt; 15] = [
+        Stunt::Hi,
+        Stunt::Fist,
+        Stunt::Point,
+        Stunt::Shush,
+        Stunt::Foot,
+        Stunt::Flex,
+        Stunt::You,
+        Stunt::FingerHeart,
+        Stunt::Ok,
+        Stunt::ThumbUp,
+        Stunt::ThumbDown,
+        Stunt::Back,
+        Stunt::Bump,
+        Stunt::Heart,
+        Stunt::Peace,
+    ];
 }
 
-const HOLD_OUT_PAW: Seq = &[(Key::Paw, 4.6), (Key::Happy, 0.6)];
+const HOLD_OUT_PAW: Seq = &[(Key::Reach, 4.6), (Key::Happy, 0.6)];
 const HOLD_OUT_ARMS: Seq = &[(Key::Reach, 4.6), (Key::Happy, 0.6)];
-const GIVE_PAW: Seq = &[(Key::Paw, 4.6), (Key::Shy, 1.0)];
+const GIVE_PAW: Seq = &[(Key::Reach, 4.6), (Key::Shy, 1.0)];
 const GIVE_ARMS: Seq = &[(Key::Reach, 4.6), (Key::Shy, 1.0)];
 const THROW_PAW: Seq = &[(Key::Crouch, 0.35), (Key::Paw, 0.3), (Key::Happy, 1.2)];
 const THROW_ARMS: Seq = &[(Key::Squat, 0.35), (Key::ArmsUp, 0.3), (Key::Happy, 1.2)];
-const FOOT_ARMS: Seq = &[(Key::Tree, 4.6), (Key::Happy, 0.6)];
+const FOOT_ARMS: Seq = &[(Key::Leg, 4.6), (Key::Happy, 0.6)];
 const FOOT_PAW: Seq = &[(Key::Pee, 4.6), (Key::Happy, 0.6)];
 const PUNCH: Seq = &[(Key::Punch, 0.35), (Key::Stand, 0.15)];
 const KICK: Seq = &[(Key::Kick, 0.4), (Key::Stand, 0.15)];
 /// Seconds a giant hand or bouquet is held out.
-pub const STUNT_HOLD: f32 = 4.0;
-/// Longest a trick the user asked for is held out (the same key again pulls it back sooner).
-pub const STUNT_HOLD_USER: f32 = 30.0;
+pub const STUNT_HOLD: f32 = 5.0;
+/// Seconds a trick the user asked for is held out (the same key again, or dragging the pet,
+/// pulls it back sooner).
+pub const STUNT_HOLD_USER: f32 = 5.0;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Activity {
@@ -1202,9 +1231,10 @@ impl Pet {
             (_, true) => HOLD_OUT_ARMS,
             (_, false) => HOLD_OUT_PAW,
         };
-        if st != Stunt::Throw && hold > STUNT_HOLD {
-            // Held until pulled back: only the reaching pose, looped.
-            self.play(&seq[..1], true, hold);
+        if st != Stunt::Throw {
+            // Held until the giant limb is all the way back (`stunt_over`): only the reaching
+            // pose, looped, with time to spare for reaching out and pulling back.
+            self.play(&seq[..1], true, hold + 2.0);
         } else {
             self.play(seq, false, 0.0);
         }
@@ -1212,8 +1242,9 @@ impl Pet {
             Stunt::Throw if self.human => Sfx::Laugh,
             Stunt::Flowers if self.human => Sfx::Happy,
             Stunt::Cover | Stunt::Foot if self.human => Sfx::Laugh,
-            Stunt::Hi | Stunt::Fist if self.human => Sfx::Happy,
-            Stunt::Shush | Stunt::Point if self.human => Sfx::Hum,
+            Stunt::Bump if self.human => Sfx::Laugh,
+            Stunt::Shush | Stunt::Point | Stunt::You | Stunt::Ok | Stunt::ThumbDown if self.human => Sfx::Hum,
+            _ if self.human => Sfx::Happy,
             Stunt::Shush => Sfx::Purr,
             _ => Sfx::Play,
         });
@@ -4775,7 +4806,7 @@ impl Pet {
             } else if self.needs.angry() && rng.chance(0.08) {
                 Some(Stunt::Throw)
             } else if self.needs.mood > 60.0 && rng.chance(0.02) {
-                Some(Stunt::GESTURES[(rng.next_u64() % 5) as usize])
+                Some(Stunt::GESTURES[(rng.next_u64() % Stunt::GESTURES.len() as u64) as usize])
             } else {
                 None
             };

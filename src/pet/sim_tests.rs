@@ -1102,7 +1102,7 @@ fn big_tricks_are_asked_of_the_app() {
     s.pet.prank(4, &mut s.props, &mut s.mis);
     assert_eq!(s.pet.stunt.take(), Some(Stunt::Throw));
     s.pet.act_stunt(Stunt::Cover, -1.0, STUNT_HOLD);
-    assert_eq!((s.pet.key(), s.pet.facing), (Key::Paw, -1.0));
+    assert_eq!((s.pet.key(), s.pet.facing), (Key::Reach, -1.0));
 }
 
 #[test]

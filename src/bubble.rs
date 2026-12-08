@@ -123,6 +123,116 @@ pub const ICON_FOOT: &[&str] = &[
     "..KHHHHK.",
     "...KKKK..",
 ];
+pub const ICON_FLEX: &[&str] = &[
+    "......KK.",
+    ".....KHHK",
+    ".....KHHK",
+    "..KK.KHK.",
+    ".KHHKKHK.",
+    "KHHHHHHK.",
+    "KHHHHHHK.",
+    ".KHHHHK..",
+    "..KKKK...",
+];
+pub const ICON_YOU: &[&str] = &[
+    "..KKK....",
+    ".KHHHK...",
+    ".KHWHKKK.",
+    ".KHHHKHKK",
+    "KKKKKHKHK",
+    "KHHHHHHHK",
+    "KHHHHHHHK",
+    ".KHHHHHK.",
+    "..KKKKK..",
+];
+pub const ICON_SNAP: &[&str] = &[
+    ".K.K..R.R",
+    "KHKHK.RRR",
+    ".KHK...R.",
+    ".KHKKK...",
+    "KHHKHKK..",
+    "KHHHHHHK.",
+    "KHHHHHHK.",
+    ".KHHHHK..",
+    "..KKKK...",
+];
+pub const ICON_OK: &[&str] = &[
+    "....K.K..",
+    ".KK.KHKHK",
+    "KHHKKHKHK",
+    "KH.HKHKHK",
+    "KHHHHHHHK",
+    ".KHHHHHHK",
+    ".KHHHHHK.",
+    "..KHHHHK.",
+    "..KKKKK..",
+];
+pub const ICON_LIKE: &[&str] = &[
+    "...KK....",
+    "..KHK....",
+    "..KHK....",
+    ".KHHKKKK.",
+    "KHHHHHHHK",
+    "KHHHHKKKK",
+    "KHHHHHHHK",
+    "KHHHHKKKK",
+    ".KKKKKKK.",
+];
+pub const ICON_DISLIKE: &[&str] = &[
+    ".KKKKKKK.",
+    "KHHHHKKKK",
+    "KHHHHHHHK",
+    "KHHHHKKKK",
+    "KHHHHHHHK",
+    ".KHHKKKK.",
+    "..KHK....",
+    "..KHK....",
+    "...KK....",
+];
+pub const ICON_BACKHAND: &[&str] = &[
+    "...KKK...",
+    ".KKHKHK..",
+    "KHKHKHK..",
+    "KHKHKHK..",
+    "KHHHHHK.K",
+    "KHHHHHKHK",
+    "KHHHHHHK.",
+    ".KHHHHK..",
+    ".KKKKKK..",
+];
+pub const ICON_BUMP: &[&str] = &[
+    "K.......K",
+    ".KKKKKKK.",
+    "KHKHKHKHK",
+    "KHKHKHKHK",
+    "KHHHHHHHK",
+    "KKKKKKHHK",
+    "KHHHHHHHK",
+    ".KHHHHHK.",
+    "..KKKKK..",
+];
+pub const ICON_HEARTS: &[&str] = &[
+    ".KKK.KKK.",
+    "KHHHKHHHK",
+    "KHK.K.KHK",
+    "KHK...KHK",
+    "KHHK.KHHK",
+    "KHHHKHHHK",
+    "KHHHHHHHK",
+    "KHHHKHHHK",
+    ".KKK.KKK.",
+];
+pub const ICON_PEACE: &[&str] = &[
+    "..K...K..",
+    ".KHK.KHK.",
+    ".KHK.KHK.",
+    "..KHKHK..",
+    ".KKHHHKK.",
+    "KHKKKKHHK",
+    "KHHHHHHHK",
+    ".KHHHHHK.",
+    "..KKKKK..",
+];
 pub const ICON_FLOWER: &[&str] = &[
     "...RRR...",
     "..RRRRR..",

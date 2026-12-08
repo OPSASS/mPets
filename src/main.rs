@@ -254,6 +254,18 @@ mod cmd {
     pub const FOOT: u32 = 154;
     pub const PUNCH: u32 = 155;
     pub const KICK: u32 = 156;
+    /// The giant hand gestures (under the big tricks).
+    pub const GROUP_GESTURES: u32 = 157;
+    pub const FLEX: u32 = 158;
+    pub const YOU: u32 = 159;
+    pub const FINGER_HEART: u32 = 160;
+    pub const OK_HAND: u32 = 161;
+    pub const THUMB_UP: u32 = 162;
+    pub const THUMB_DOWN: u32 = 163;
+    pub const BACK_HAND: u32 = 164;
+    pub const BUMP: u32 = 165;
+    pub const HEART_HANDS: u32 = 166;
+    pub const PEACE: u32 = 167;
     pub const TOY_MOUSE: u32 = 141;
     pub const FRIEND_MAN: u32 = 142;
     pub const FRIEND_WOMAN: u32 = 143;
@@ -2518,15 +2530,29 @@ impl App {
             ],
             Some(cmd::GROUP_TRICKS) => vec![
                 item(cmd::COVER, Icon::Rows(if p.human { bubble::ICON_HAND } else { bubble::ICON_PAW }), true, 0xFFF4_A259),
-                item(cmd::HI, Icon::Rows(bubble::ICON_HI), true, 0xFF7C_E38B),
-                item(cmd::FIST, Icon::Rows(bubble::ICON_FIST), true, 0xFFFF_4D6D),
-                item(cmd::POINT, Icon::Rows(bubble::ICON_POINT), true, 0xFF5A_A9E6),
-                item(cmd::SHUSH, Icon::Rows(bubble::ICON_SHUSH), true, 0xFF9A_7BD0),
+                item(cmd::GROUP_GESTURES, Icon::Rows(bubble::ICON_PEACE), true, 0xFF7C_E38B),
                 item(cmd::FOOT, Icon::Rows(bubble::ICON_FOOT), true, 0xFFFF_B703),
                 item(cmd::FLOWERS, Icon::Rows(bubble::ICON_FLOWER), true, 0xFFFF_8FAB),
                 item(cmd::THROW_POOP, Icon::Rows(props::POOP), true, 0xFFC8_9A5E),
                 item(cmd::PUNCH, Icon::Rows(bubble::ICON_FIST), true, 0xFFE0_5A47),
                 item(cmd::KICK, Icon::Rows(bubble::ICON_FOOT), true, 0xFF8A_6FD1),
+                back(),
+            ],
+            Some(cmd::GROUP_GESTURES) => vec![
+                item(cmd::HI, Icon::Rows(bubble::ICON_HI), true, 0xFF7C_E38B),
+                item(cmd::FIST, Icon::Rows(bubble::ICON_FIST), true, 0xFFFF_4D6D),
+                item(cmd::POINT, Icon::Rows(bubble::ICON_POINT), true, 0xFF5A_A9E6),
+                item(cmd::SHUSH, Icon::Rows(bubble::ICON_SHUSH), true, 0xFF9A_7BD0),
+                item(cmd::FLEX, Icon::Rows(bubble::ICON_FLEX), true, 0xFFF4_A259),
+                item(cmd::YOU, Icon::Rows(bubble::ICON_YOU), true, 0xFF5A_A9E6),
+                item(cmd::FINGER_HEART, Icon::Rows(bubble::ICON_SNAP), true, 0xFFFF_7EB6),
+                item(cmd::OK_HAND, Icon::Rows(bubble::ICON_OK), true, 0xFF7C_E38B),
+                item(cmd::THUMB_UP, Icon::Rows(bubble::ICON_LIKE), true, 0xFF4A_7BD0),
+                item(cmd::THUMB_DOWN, Icon::Rows(bubble::ICON_DISLIKE), true, 0xFF9A_A0A6),
+                item(cmd::BACK_HAND, Icon::Rows(bubble::ICON_BACKHAND), true, 0xFFFF_B703),
+                item(cmd::BUMP, Icon::Rows(bubble::ICON_BUMP), true, 0xFFE0_5A47),
+                item(cmd::HEART_HANDS, Icon::Rows(bubble::ICON_HEARTS), true, 0xFFFF_4D6D),
+                item(cmd::PEACE, Icon::Rows(bubble::ICON_PEACE), true, 0xFFB7_7BE8),
                 back(),
             ],
             Some(cmd::GROUP_EXERCISE) => {
@@ -2651,6 +2677,16 @@ impl App {
             cmd::POINT => self.pet.want_stunt(pet::Stunt::Point, props, mis),
             cmd::SHUSH => self.pet.want_stunt(pet::Stunt::Shush, props, mis),
             cmd::FOOT => self.pet.want_stunt(pet::Stunt::Foot, props, mis),
+            cmd::FLEX => self.pet.want_stunt(pet::Stunt::Flex, props, mis),
+            cmd::YOU => self.pet.want_stunt(pet::Stunt::You, props, mis),
+            cmd::FINGER_HEART => self.pet.want_stunt(pet::Stunt::FingerHeart, props, mis),
+            cmd::OK_HAND => self.pet.want_stunt(pet::Stunt::Ok, props, mis),
+            cmd::THUMB_UP => self.pet.want_stunt(pet::Stunt::ThumbUp, props, mis),
+            cmd::THUMB_DOWN => self.pet.want_stunt(pet::Stunt::ThumbDown, props, mis),
+            cmd::BACK_HAND => self.pet.want_stunt(pet::Stunt::Back, props, mis),
+            cmd::BUMP => self.pet.want_stunt(pet::Stunt::Bump, props, mis),
+            cmd::HEART_HANDS => self.pet.want_stunt(pet::Stunt::Heart, props, mis),
+            cmd::PEACE => self.pet.want_stunt(pet::Stunt::Peace, props, mis),
             cmd::BEAUTY => {
                 if self.pet.activity == Activity::Beauty {
                     self.pet.end_activity(props, mis);
@@ -2719,7 +2755,7 @@ impl App {
                     self.show_bubble_level(Some(id));
                 }
             }
-            cmd::GROUP_CARE | cmd::GROUP_EMOTE | cmd::GROUP_POSE | cmd::GROUP_GAMES | cmd::GROUP_PLAY | cmd::GROUP_EXERCISE | cmd::GROUP_TRICKS => {
+            cmd::GROUP_CARE | cmd::GROUP_EMOTE | cmd::GROUP_POSE | cmd::GROUP_GAMES | cmd::GROUP_PLAY | cmd::GROUP_EXERCISE | cmd::GROUP_TRICKS | cmd::GROUP_GESTURES => {
                 self.show_bubble_level(Some(id))
             }
             cmd::BACK => self.show_bubble_level(None),
@@ -3124,9 +3160,9 @@ impl App {
         if let Some(st) = self.pet.stunt.take() {
             let user = std::mem::take(&mut self.pet.stunt_user);
             if let Some(g) = &mut self.giant {
+                // The pet keeps its pose until the arm is all the way back (below).
                 if user && st != pet::Stunt::Throw {
                     g.leave();
-                    self.pet.stunt_over();
                 }
             } else if st == pet::Stunt::Throw && self.splats.len() >= MAX_SPLATS {
                 if user {
@@ -3134,6 +3170,12 @@ impl App {
                 }
             } else if !self.hidden {
                 self.start_stunt(st, user);
+            }
+        }
+        // Dragging the pet (or anything else taking it out of its pose) pulls the limb back.
+        if self.pet.mode != Mode::Act {
+            if let Some(g) = &mut self.giant {
+                g.leave();
             }
         }
         if self.giant.as_mut().is_some_and(|g| !g.tick(dt)) {
@@ -3157,18 +3199,23 @@ impl App {
         let mid = (area.left + area.right) as f32 / 2.0;
         // The hand goes to the far half of the screen.
         let toward = if self.pet.x < mid { 1.0 } else { -1.0 };
-        // The giant arm starts at the pet's own raised hand (or foot), hidden under it.
+        // The giant arm leaves from the shoulder (or hip) the pet's pose left bare, in one
+        // straight line; else from the tip of its raised hand, hidden under it.
         let (px, py) = (self.pet.x, self.pet.y);
+        let at = |(x, y): (f32, f32)| (px + toward * x, py - y);
         let shoulder = match (st, self.pet.human) {
             (pet::Stunt::Throw, _) => (px + toward * bw * 0.3, py - bh * 0.55),
-            (pet::Stunt::Foot, true) => (px + toward * bh * 0.12, py - bh * 0.3),
+            (pet::Stunt::Foot, true) => self.ch.leg_from.map_or((px + toward * bh * 0.12, py - bh * 0.3), at),
             (pet::Stunt::Foot, false) => (px, py - bh * 0.35),
-            (_, human) => {
-                // A pixel back from the tip, so the arm's thin end hides under the pet's hand.
-                let (hx, hy) = self.ch.hand_tip(if human { Key::Reach } else { Key::Paw });
-                let back = self.ch.scale as f32;
-                (px + toward * (hx - back), py - hy + back)
-            }
+            _ => self.ch.reach_from.map_or_else(
+                || {
+                    // A pixel back from the tip, so the arm's thin end hides under the pet's hand.
+                    let (hx, hy) = self.ch.hand_tip(Key::Reach);
+                    let back = self.ch.scale as f32;
+                    (px + toward * (hx - back), py - hy + back)
+                },
+                at,
+            ),
         };
         let hold = if user { pet::STUNT_HOLD_USER } else { pet::STUNT_HOLD };
         self.pet.act_stunt(st, toward, hold);
@@ -3187,6 +3234,16 @@ impl App {
                     pet::Stunt::Point => giant::Gesture::Point,
                     pet::Stunt::Shush => giant::Gesture::Shush,
                     pet::Stunt::Foot => giant::Gesture::Foot,
+                    pet::Stunt::Flex => giant::Gesture::Flex,
+                    pet::Stunt::You => giant::Gesture::You,
+                    pet::Stunt::FingerHeart => giant::Gesture::FingerHeart,
+                    pet::Stunt::Ok => giant::Gesture::Ok,
+                    pet::Stunt::ThumbUp => giant::Gesture::ThumbUp,
+                    pet::Stunt::ThumbDown => giant::Gesture::ThumbDown,
+                    pet::Stunt::Back => giant::Gesture::Back,
+                    pet::Stunt::Bump => giant::Gesture::Punch,
+                    pet::Stunt::Heart => giant::Gesture::Heart,
+                    pet::Stunt::Peace => giant::Gesture::Peace,
                     _ => giant::Gesture::Spread,
                 };
                 let show = match st {
@@ -3200,13 +3257,27 @@ impl App {
                     pet::Stunt::Point => Some("Bạn đó!"),
                     pet::Stunt::Shush => Some("Suỵt!"),
                     pet::Stunt::Foot => Some("Hihi, chân nè!"),
+                    pet::Stunt::Flex => Some("Khỏe chưa!"),
+                    pet::Stunt::You => Some("Chính bạn đó!"),
+                    pet::Stunt::FingerHeart => Some("Thương bạn!"),
+                    pet::Stunt::Ok => Some("Ổn áp!"),
+                    pet::Stunt::ThumbUp => Some("Tuyệt vời!"),
+                    pet::Stunt::ThumbDown => Some("Chán ghê!"),
+                    pet::Stunt::Back => Some("Bye bye!"),
+                    pet::Stunt::Bump => Some("Bùm!"),
+                    pet::Stunt::Heart => Some("Yêu bạn nhiều!"),
+                    pet::Stunt::Peace => Some("Yeah!"),
                     _ => None,
                 };
                 if let Some(l) = line {
                     self.pet_says(l.into());
                 }
                 let skin = if self.pet.human { giant::HAND_SKIN } else { self.fur_color() };
-                self.giant = Some(giant::Giant::new(show, area, shoulder, skin, hold, self.ch.scale));
+                // People's arms come out of their sleeve (or trouser leg): its color, else a
+                // dark red one.
+                let cloth = if st == pet::Stunt::Foot { self.ch.leg_cloth } else { self.ch.reach_cloth };
+                let sleeve = self.pet.human.then(|| cloth.unwrap_or(0xFF8C_2F3A));
+                self.giant = Some(giant::Giant::new(show, area, shoulder, skin, sleeve, hold, self.ch.scale));
             }
         }
         // The pet stays in front of its own arm.

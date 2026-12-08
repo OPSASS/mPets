@@ -475,7 +475,7 @@ pub fn cat_pose(key: Key) -> Pose {
         p.rot[C_TIP] = [0.0, 0.0, 0.3];
     };
     match key {
-        Key::Stand => {}
+        Key::Stand | Key::Leg => {}
         Key::Blink => p = p.eyes(Eyes::Closed),
         Key::Tail => {
             p.rot[C_TAIL] = [0.0, 0.0, 0.2];
@@ -1674,8 +1674,9 @@ pub fn person_pose(key: Key) -> Pose {
             b.arm(1, hand_to_face).head(-0.25, 0.0, 0.0).face(Eyes::Sad).p.mouth = true;
         }
         Key::Reach => {
-            // The front arm raised forward and up, toward the giant hand it holds out.
-            b.arm(1, (2.3, 0.1, 0.1, 0.0)).head(0.15, 0.0, 0.0).face(Eyes::Happy);
+            // The front arm held out forward, clear of the head: it is taken off the frame and
+            // the giant arm leaves from the shoulder.
+            b.arm(1, (2.05, 0.1, 0.1, 0.0)).head(0.15, 0.0, 0.0).face(Eyes::Happy);
         }
         Key::Wave0 | Key::Wave1 => {
             let e = if key == Key::Wave0 { 0.2 } else { 0.9 };
@@ -1751,6 +1752,11 @@ pub fn person_pose(key: Key) -> Pose {
         Key::Kick => {
             b.leg(1, 1.35, -0.1).leg(0, -0.1, -0.1).lean(0.15);
             b.arms((0.6, 0.9, 0.6, 0.0), (0.6, 0.9, 0.6, 0.0)).face(Eyes::Angry);
+        }
+        Key::Leg => {
+            // The front leg kicked out toward the giant foot, arms out for balance.
+            b.leg(1, 1.35, -0.1).leg(0, -0.1, -0.1).lean(0.15);
+            b.arms((0.6, 0.9, 0.6, 0.0), (0.6, 0.9, 0.6, 0.0)).face(Eyes::Happy);
         }
         Key::SitSway0 | Key::SitSway1 => {
             let s = if key == Key::SitSway0 { 1.0 } else { -1.0 };

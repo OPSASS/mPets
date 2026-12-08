@@ -152,10 +152,14 @@ pub enum Key {
     Punch,
     /// A kick (people: a leg up front, animals: hind legs back).
     Kick,
-    /// One arm (or paw) raised toward the screen, holding out a giant hand.
+    /// One arm (or paw) raised toward the screen, holding out a giant hand. The raised arm is
+    /// taken off the frame when it can be found: the giant arm leaves from the shoulder instead.
     Reach,
+    /// Standing on one leg, the other held out toward the screen as a giant foot (taken off the
+    /// frame like the reaching arm).
+    Leg,
 }
-pub const KEY_COUNT: usize = 71;
+pub const KEY_COUNT: usize = 72;
 pub const ROLL: [Key; 4] = [Key::Roll0, Key::Roll1, Key::Roll2, Key::Roll3];
 
 impl Key {
@@ -236,6 +240,13 @@ pub struct Character {
     lie_mirrors: bool,
     /// Pose turned round for the rolling keys: curled up, or squatting for upright figures.
     roll: Key,
+    /// Where the giant arm and leg leave the body in the `Reach` and `Leg` poses, as screen px
+    /// (forward, up) from the feet, facing right. None when the limb was not found.
+    pub reach_from: Option<(f32, f32)>,
+    pub leg_from: Option<(f32, f32)>,
+    /// Color of the sleeve and trouser leg where those limbs leave the body.
+    pub reach_cloth: Option<u32>,
+    pub leg_cloth: Option<u32>,
 }
 
 impl Character {
@@ -275,7 +286,11 @@ impl Character {
     }
 
     fn finish(set: FrameSet, scale: usize, head: (f32, f32)) -> Self {
-        let FrameSet { list: frames, map } = set;
+        let FrameSet { list: mut frames, mut map } = set;
+        let (reach, leg) = strip_limbs(&mut frames, &mut map);
+        let s = scale as f32;
+        let screen = |p: Option<((f32, f32), u32)>| p.map(|((x, y), _)| (x * s, y * s));
+        let cloth = |p: Option<((f32, f32), u32)>| p.map(|(_, c)| c);
         let max_w = frames.iter().map(|f| f.w).max().unwrap_or(1);
         let max_h = frames.iter().map(|f| f.h).max().unwrap_or(1);
         let body_h = frames[map[Key::Stand as usize] as usize].h * scale;
@@ -284,7 +299,7 @@ impl Character {
         let s = scale as f32;
         let st = &frames[map[Key::Stand as usize] as usize];
         let roll = if st.h as f32 > st.w as f32 * 1.3 { Key::Squat } else { Key::Curl };
-        let mut c = Character { frames, map, scale, head, max_w, max_h, ps, eyes: (e.0 * s, e.1 * s, e.2 * s), turn: Vec::new(), turn_map: [0; voxel::VIEWS], lie_mirrors: false, roll };
+        let mut c = Character { frames, map, scale, head, max_w, max_h, ps, eyes: (e.0 * s, e.1 * s, e.2 * s), turn: Vec::new(), turn_map: [0; voxel::VIEWS], lie_mirrors: false, roll, reach_from: screen(reach), leg_from: screen(leg), reach_cloth: cloth(reach), leg_cloth: cloth(leg) };
         c.room_to_roll();
         c
     }
@@ -318,8 +333,13 @@ impl Character {
             }
             turn.push((fs.list, fs.map));
         }
+        // `finish` strips the first view; the others are stripped here.
+        for (list, map) in turn.iter_mut().skip(1) {
+            strip_limbs(list, map);
+        }
         let (frames, map) = turn[0].clone();
         let mut c = Character::finish(FrameSet { list: frames, map }, scale, head);
+        turn[0] = (c.frames.clone(), c.map);
         c.max_w = turn.iter().flat_map(|v| v.0.iter()).map(|f| f.w).max().unwrap_or(1);
         c.max_h = turn.iter().flat_map(|v| v.0.iter()).map(|f| f.h).max().unwrap_or(1);
         c.turn = turn;
@@ -332,6 +352,7 @@ impl Character {
     /// left) or 8 (front, front-right, right, back-right, back, back-left, left, front-left).
     pub fn from_views(views: &[RgbaImage], style: Style, size: usize) -> Self {
         let chars: Vec<Character> = views.iter().map(|v| Character::from_cutout(v, style, size)).collect();
+        let limbs: Vec<_> = chars.iter().map(|c| (c.reach_from, c.leg_from, c.reach_cloth, c.leg_cloth)).collect();
         // Yaw (degrees) each view shows: 0 faces right, 90 faces the viewer, 180 left, 270 away.
         let yaws: &[f32] = if chars.len() >= 8 { &[90.0, 45.0, 0.0, 315.0, 270.0, 225.0, 180.0, 135.0] } else { &[90.0, 0.0, 270.0, 180.0] };
         let turn_map = std::array::from_fn(|v| {
@@ -349,6 +370,7 @@ impl Character {
         let side = yaws.iter().position(|y| *y == 0.0).unwrap_or(0).min(turn.len() - 1);
         base.frames = turn[side].0.clone();
         base.map = turn[side].1;
+        (base.reach_from, base.leg_from, base.reach_cloth, base.leg_cloth) = limbs[side];
         base.max_w = turn.iter().flat_map(|v| v.0.iter()).map(|f| f.w).max().unwrap_or(1);
         base.max_h = turn.iter().flat_map(|v| v.0.iter()).map(|f| f.h).max().unwrap_or(1);
         base.turn = turn;
@@ -1904,6 +1926,146 @@ fn shut_eyes(f: &Frame, eyes: &[Boxi]) -> Frame {
 
 /// Where the legs part: (first row of the gap between them, its column). None for a dress,
 /// a side view or legs drawn together.
+/// Pixels of `f` that `base` leaves empty, with both frames standing on the same spot (feet at
+/// bottom center).
+fn added(f: &Frame, base: &Frame) -> Vec<bool> {
+    let dx = base.w as i32 / 2 - f.w as i32 / 2;
+    let dy = base.h as i32 - f.h as i32;
+    (0..f.w * f.h)
+        .map(|i| {
+            let (x, y) = ((i % f.w) as i32, (i / f.w) as i32);
+            f.px[i] >> 24 >= 0x80 && base.get(x + dx, y + dy) >> 24 < 0x80
+        })
+        .collect()
+}
+
+/// The pixels set in `mask` joined to `seed` (8-connected).
+fn blob(mask: &[bool], w: usize, seed: usize) -> Vec<usize> {
+    let h = mask.len() / w;
+    let mut seen = vec![false; mask.len()];
+    let mut out = Vec::new();
+    let mut stack = vec![seed];
+    seen[seed] = true;
+    while let Some(i) = stack.pop() {
+        out.push(i);
+        let (x, y) = ((i % w) as i32, (i / w) as i32);
+        for (ox, oy) in [(-1, -1), (0, -1), (1, -1), (-1, 0), (1, 0), (-1, 1), (0, 1), (1, 1)] {
+            let (nx, ny) = (x + ox, y + oy);
+            if nx >= 0 && ny >= 0 && (nx as usize) < w && (ny as usize) < h {
+                let j = ny as usize * w + nx as usize;
+                if mask[j] && !seen[j] {
+                    seen[j] = true;
+                    stack.push(j);
+                }
+            }
+        }
+    }
+    out
+}
+
+/// The limb `pose` holds out that `base` does not: the blob of added pixels holding the most
+/// forward one in rows `rows`. Returns the blob and its root (the pixel farthest from the tip,
+/// where it leaves the body), or None when there is no clear limb.
+fn limb(pose: &Frame, base: &Frame, rows: std::ops::Range<usize>) -> Option<(Vec<usize>, usize)> {
+    let mask = added(pose, base);
+    let w = pose.w;
+    let tip = rows.flat_map(|y| (w / 2..w).map(move |x| y * w + x)).filter(|&i| mask[i]).max_by_key(|&i| (i % w, usize::MAX - i))?;
+    let part = blob(&mask, w, tip);
+    let solid = pose.px.iter().filter(|&&c| c >> 24 >= 0x80).count();
+    let d2 = |i: usize| {
+        let (dx, dy) = ((i % w) as f32 - (tip % w) as f32, (i / w) as f32 - (tip / w) as f32);
+        dx * dx + dy * dy
+    };
+    let root = *part.iter().max_by(|&&a, &&b| d2(a).total_cmp(&d2(b)))?;
+    let long = d2(root).sqrt() >= pose.h as f32 * 0.12;
+    // A limb held out never reaches the ground: that would be the leg the figure stands on.
+    let aloft = part.iter().all(|&i| i / w + 1 < pose.h);
+    (part.len() >= 6 && part.len() * 10 <= solid * 3 && long && aloft).then_some((part, root))
+}
+
+/// The front leg of a standing figure, below the gap between its legs (or, when the legs touch,
+/// the front half below the hips), and its hip.
+fn front_leg(f: &Frame) -> Option<(Vec<usize>, usize)> {
+    let (cy, gx) = find_crotch(f).unwrap_or((f.h as i32 * 62 / 100, f.w as i32 / 2 - 1));
+    let w = f.w;
+    let below = |i: usize| (i / w) as i32 >= cy && (i % w) as i32 > gx;
+    let mask: Vec<bool> = (0..f.px.len()).map(|i| below(i) && f.px[i] >> 24 >= 0x80).collect();
+    let bottom = (0..f.h).rev().find(|&y| (0..w).any(|x| mask[y * w + x]))?;
+    let seed = (0..w).map(|x| bottom * w + x).find(|&i| mask[i])?;
+    let part = blob(&mask, w, seed);
+    let top = part.iter().map(|&i| i / w).min()?;
+    let xs: Vec<usize> = part.iter().filter(|&&i| i / w == top).map(|&i| i % w).collect();
+    let hip = top * w + xs.iter().sum::<usize>() / xs.len().max(1);
+    Some((part, hip))
+}
+
+/// Takes the raised arm off the `Reach` frame and the front leg off the `Leg` frame, so the
+/// giant arm or leg drawn under the pet can leave from the shoulder or hip in a straight line.
+/// Returns those points as frame px (forward from the center, up from the feet), with the color
+/// the limb wears there.
+type LimbRoot = Option<((f32, f32), u32)>;
+
+fn strip_limbs(frames: &mut Vec<Frame>, map: &mut [u8; KEY_COUNT]) -> (LimbRoot, LimbRoot) {
+    let at = |f: &Frame, i: usize| ((i % f.w) as f32 + 0.5 - f.w as f32 / 2.0, (f.h - i / f.w) as f32 - 0.5);
+    let cut = |frames: &mut Vec<Frame>, map: &mut [u8; KEY_COUNT], k: Key, found: Option<(Vec<usize>, usize)>| {
+        let (part, root) = found?;
+        let mut f = frames[map[k as usize] as usize].clone();
+        let p = at(&f, root);
+        let cloth = limb_color(&f, &part, root);
+        for i in part {
+            f.px[i] = 0;
+        }
+        map[k as usize] = frames.len() as u8;
+        frames.push(f);
+        Some((p, cloth))
+    };
+    let get = |frames: &[Frame], map: &[u8; KEY_COUNT], k: Key| frames[map[k as usize] as usize].clone();
+    let reach = (map[Key::Reach as usize] != map[Key::Stand as usize])
+        .then(|| {
+            let pose = get(frames, map, Key::Reach);
+            let rows = 0..pose.h * 3 / 4;
+            // Animals reach from sitting: the smaller of the two differences is the paw.
+            [Key::Stand, Key::Sit]
+                .iter()
+                .filter_map(|&b| limb(&pose, &get(frames, map, b), rows.clone()))
+                .min_by_key(|(part, _)| part.len())
+        })
+        .flatten();
+    let reach = cut(frames, map, Key::Reach, reach);
+    let leg = if map[Key::Leg as usize] != map[Key::Stand as usize] {
+        let pose = get(frames, map, Key::Leg);
+        limb(&pose, &get(frames, map, Key::Stand), pose.h / 2..pose.h)
+    } else {
+        front_leg(&get(frames, map, Key::Stand))
+    };
+    let leg = cut(frames, map, Key::Leg, leg);
+    if leg.is_none() && map[Key::Leg as usize] == map[Key::Stand as usize] {
+        map[Key::Leg as usize] = map[Key::Tree as usize];
+    }
+    (reach, leg)
+}
+
+/// The most common color of a limb near its root (the third of it closest to the body), leaving
+/// out the dark outline.
+fn limb_color(f: &Frame, part: &[usize], root: usize) -> u32 {
+    let w = f.w;
+    let d2 = |i: usize| {
+        let (dx, dy) = ((i % w) as i32 - (root % w) as i32, (i / w) as i32 - (root / w) as i32);
+        dx * dx + dy * dy
+    };
+    let mut near: Vec<usize> = part.to_vec();
+    near.sort_by_key(|&i| d2(i));
+    near.truncate((near.len() / 3).max(1));
+    let mut count: std::collections::HashMap<u32, usize> = std::collections::HashMap::new();
+    for &i in &near {
+        let c = f.px[i] | 0xFF00_0000;
+        if ((c >> 16) & 255) + ((c >> 8) & 255) + (c & 255) > 150 {
+            *count.entry(c).or_default() += 1;
+        }
+    }
+    count.into_iter().max_by_key(|&(c, n)| (n, c)).map_or(0xFF8C_2F3A, |(c, _)| c)
+}
+
 fn find_crotch(f: &Frame) -> Option<(i32, i32)> {
     let bottom = (0..f.h).rev().find(|&y| row_span(f, y).is_some())? as i32;
     let h = f.h as i32;
