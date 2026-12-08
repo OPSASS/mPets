@@ -20,6 +20,11 @@ const A_CONTROL: u32 = 8;
 const A_EMOTE: u32 = 20;
 pub(crate) const LAN_ROOM: u32 = 860;
 const LAN_LEAVE: u32 = 861;
+/// Joins the VIP room, or opens it when nobody has.
+const LAN_VIP: u32 = 862;
+/// Gives a member's pet a nickname shown only here: `NICK0 + member - 1` (every slot of the
+/// per-member block is taken).
+const NICK0: u32 = 850;
 const LAN_HOME: u32 = 863;
 pub(crate) const LAN_CREATE: u32 = 866;
 pub(crate) const LAN_QUICK: u32 = 867;
@@ -92,6 +97,12 @@ const REMOTE: [(u32, &str); 7] = [
     (cmd::PRAISE, "Khen"),
 ];
 const RPS: [&str; 3] = ["Búa", "Kéo", "Bao"];
+/// Seconds to listen for the VIP room before opening it here (plus up to `VIP_JITTER`, so two
+/// computers starting together seldom both open it), and how long a VIP room that let us down
+/// is skipped.
+const VIP_LISTEN: f64 = 3.0;
+const VIP_JITTER: f32 = 2.0;
+const VIP_SKIP: f64 = 10.0;
 /// How long a pet stays when it visits another computer.
 const VISIT_SECS: f64 = 120.0;
 /// Sites a shared video opens from without asking.
@@ -111,6 +122,8 @@ pub(crate) struct Net {
     status_t: f32,
     /// Where typed messages go while the chat bubble is open for a LAN message (0 = everyone).
     pub chat_to: Option<u8>,
+    /// The member whose pet the typed text names (a nickname), while the bubble is open for it.
+    pub nick_for: Option<u8>,
     pub visitor: Option<Visitor>,
     /// Our pet is over at this member's screen until this time.
     pub away: Option<(u8, f64)>,
@@ -142,6 +155,14 @@ pub(crate) struct Net {
     ip: Option<String>,
     /// The movie theater on screen, if a video is playing.
     pub cinema: Option<Cinema>,
+    /// The other pets of the room, shown and kept in step here.
+    pub sync: crate::sync::Sync,
+    /// We stay in the VIP room: rejoined, or opened here, whenever we are out of it.
+    pub vip: bool,
+    /// When to look at the VIP room next.
+    vip_t: f64,
+    /// VIP rooms that could not be joined lately, skipped until then.
+    vip_skip: Vec<(std::net::SocketAddr, f64)>,
 }
 
 fn host_of(url: &str) -> Option<String> {
@@ -203,7 +224,7 @@ impl App {
     }
 
     /// How our pet looks, sent along when it visits another screen.
-    fn my_look(&self) -> lan::Look {
+    pub(crate) fn my_look(&self) -> lan::Look {
         let c = &self.cfg;
         let mut l = lan::Look {
             kind: "animal".into(),
@@ -231,7 +252,7 @@ impl App {
     }
 
     /// Builds a visiting pet's character from its description.
-    fn visitor_character(&self, l: &lan::Look) -> (Character, Companion) {
+    pub(crate) fn visitor_character(&self, l: &lan::Look) -> (Character, Companion) {
         let c = &self.cfg;
         match l.kind.as_str() {
             "photo" => {
@@ -282,6 +303,7 @@ impl App {
     /// Leaves the room and undoes everything it changed here.
     fn lan_leave(&mut self, why: Option<String>) {
         self.net.lan = None;
+        self.net.sync = Default::default();
         self.net.chat_to = None;
         self.net.seen.clear();
         self.net.ip = None;
@@ -311,6 +333,7 @@ impl App {
             v.tag.place(f.pet.x, f.pet.y - f.pet.body_h() - 6.0);
         }
         self.quick_join_tick(now);
+        self.vip_tick(now);
         if self.net.cinema.as_mut().is_some_and(|c| !c.tick(dt)) {
             self.net.cinema = None;
         }
@@ -329,8 +352,38 @@ impl App {
         }
     }
 
-    fn lan_name(&self, id: u8) -> String {
-        self.net.lan.as_ref().map(|l| l.name_of(id)).unwrap_or_default()
+    /// What we call a member's pet here: the nickname our user gave it, else its name.
+    pub(crate) fn lan_name(&self, id: u8) -> String {
+        let name = self.net.lan.as_ref().map(|l| l.name_of(id)).unwrap_or_default();
+        self.nickname(&name).map_or(name, str::to_string)
+    }
+
+    pub(crate) fn nickname(&self, name: &str) -> Option<&str> {
+        self.cfg.nicknames.iter().find(|(n, _)| n == name).map(|(_, nick)| nick.as_str())
+    }
+
+    /// Saves (or, for "-", clears) the nickname typed for member `id`'s pet.
+    fn set_nickname(&mut self, id: u8, text: &str) {
+        let Some(name) = self.net.lan.as_ref().map(|l| l.name_of(id)) else { return };
+        // '|' and '=' separate the saved nicknames.
+        let nick: String = text.chars().filter(|c| !matches!(c, '|' | '=') && !c.is_control()).take(24).collect::<String>().trim().to_string();
+        let nick = if nick == "-" { String::new() } else { nick };
+        let key: String = name.chars().filter(|c| !matches!(c, '|' | '=')).collect();
+        self.cfg.nicknames.retain(|(n, _)| *n != key);
+        if nick.is_empty() {
+            self.pet_says(format!("Đã bỏ biệt danh, gọi lại là {name}."));
+        } else {
+            self.pet_says(format!("Từ giờ gọi {name} là {nick} nhé!"));
+            self.cfg.nicknames.push((key, nick));
+        }
+        self.save();
+        let shown = self.lan_name(id);
+        self.rename_mirror(id, &shown);
+        if self.net.visitor.as_ref().is_some_and(|v| v.from == id) {
+            if let Some(v) = &mut self.net.visitor {
+                v.tag = NameTag::new(&shown, 0x8E6BD9, self.win.dpi_scale());
+            }
+        }
     }
 
     fn lan_event(&mut self, e: Event, now: f64) {
@@ -340,8 +393,15 @@ impl App {
         match e {
             Event::Ready { .. } => {
                 self.net.join_try = None;
-                self.net.finder = None;
-                if let Some(pin) = pin {
+                // The VIP room keeps listening, to merge with another VIP room opened at once.
+                if !self.net.vip {
+                    self.net.finder = None;
+                }
+                if self.net.vip && pin.as_deref() == Some(lan::VIP_PIN) {
+                    self.pet_says(format!("Đã mở phòng VIP, mã {}.", lan::VIP_PIN));
+                } else if self.net.vip && self.net.room_pin.as_deref() == Some(lan::VIP_PIN) {
+                    self.pet_says("Đã vào phòng VIP!".into());
+                } else if let Some(pin) = pin {
                     self.net.ip = self.net.lan.as_ref().and_then(|l| {
                         let ip = lan::local_ip()?;
                         Some(if l.port == lan::ROOM_PORT { ip.to_string() } else { format!("{ip}:{}", l.port) })
@@ -359,12 +419,25 @@ impl App {
             }
             Event::Failed(msg) => {
                 self.net.lan = None;
+                if self.net.vip {
+                    if let Some(a) = self.net.vip_skip.last_mut() {
+                        a.1 = now + VIP_SKIP;
+                    }
+                    self.net.vip_t = now + 1.0;
+                    return;
+                }
                 match &mut self.net.join_try {
                     Some((_, _, _, err)) => *err = Some(msg),
                     None => win::message(self.win.hwnd, &msg),
                 }
             }
-            Event::Closed(msg) => self.lan_leave(Some(msg)),
+            Event::Closed(msg) => {
+                self.lan_leave(Some(msg));
+                if self.net.vip {
+                    // Whoever had the room left: someone else opens it again in a moment.
+                    self.net.vip_t = now + 1.0 + self.rng.range(0.0, VIP_JITTER) as f64;
+                }
+            }
             Event::Members(_) => {
                 let ids: Vec<u8> = members.iter().map(|m| m.0).collect();
                 let first = self.net.seen.is_empty();
@@ -379,6 +452,7 @@ impl App {
                     }
                 }
                 self.net.voices.retain(|id, _| ids.contains(id));
+                self.sync_members(&ids, me);
                 if self.net.visitor.as_ref().is_some_and(|v| !ids.contains(&v.from)) {
                     self.end_visitor(false);
                 }
@@ -406,7 +480,7 @@ impl App {
                 let look = if busy { None } else { lan::Look::decode(&look) };
                 lan.answer_visit(from, look.is_some());
                 if let Some(l) = look {
-                    let who = if l.name.trim().is_empty() { self.lan_name(from) } else { l.name.clone() };
+                    let who = self.lan_name(from);
                     self.start_visitor(from, &who, &l, now);
                 }
             }
@@ -435,6 +509,10 @@ impl App {
                     self.sound.play_other(who, s, rec);
                 }
             }
+            Event::State { from, state } => self.mirror_state(from, state),
+            Event::Look { from, look } => self.mirror_look(from, &look),
+            Event::Effect { from, data } => self.mirror_effect(from, &data),
+            Event::Drag { from, phase, at } => self.carried(from, phase, at, now),
             Event::VisitOver { from } => {
                 if self.net.away.is_some_and(|(h, _)| h == from) {
                     self.come_home();
@@ -447,7 +525,7 @@ impl App {
 
     /// Something another user asked our pet to do; only the allowlisted commands run.
     fn remote_order(&mut self, from: u8, order: lan::Order, now: f64) {
-        let who = self.net.lan.as_ref().map(|l| l.name_of(from)).unwrap_or_default();
+        let who = self.lan_name(from);
         // Whoever did this hears how our pet reacts for a few seconds.
         self.net.echo = Some((from, now + 3.0, 0, None));
         match order {
@@ -517,7 +595,7 @@ impl App {
     /// Rock-paper-scissors: a challenge gets an automatic answer from our pet.
     fn remote_game(&mut self, from: u8, text: &str) {
         let Some(lan) = &self.net.lan else { return };
-        let who = lan.name_of(from);
+        let who = self.lan_name(from);
         let mut it = text.split('|');
         match (it.next(), it.next().and_then(|v| v.parse::<usize>().ok()), it.next().and_then(|v| v.parse::<usize>().ok())) {
             (Some("rps"), Some(theirs), None) if theirs < 3 => {
@@ -857,6 +935,81 @@ impl App {
     }
 
     /// Creates a room right away.
+    /// Turns staying in the VIP room on (looked for right away) or off.
+    pub(crate) fn set_vip(&mut self, on: bool) {
+        if self.cfg.vip != on {
+            self.cfg.vip = on;
+            self.save();
+        }
+        self.net.vip = on;
+        if !on {
+            return;
+        }
+        let now = self.now();
+        self.net.vip_t = now + VIP_LISTEN + self.rng.range(0.0, VIP_JITTER) as f64;
+        if self.net.lan.is_none() {
+            self.pet_says("Đang tìm phòng VIP...".into());
+        }
+    }
+
+    /// Keeps us in the VIP room: joins one heard on the network, else opens it here; of two
+    /// opened at once, the one on the lower address stays.
+    fn vip_tick(&mut self, now: f64) {
+        if !self.net.vip {
+            return;
+        }
+        match &mut self.net.finder {
+            Some((_, until)) => *until = f64::MAX,
+            None => self.net.finder = Some((Finder::start(), f64::MAX)),
+        }
+        if self.net.vip_t == 0.0 {
+            // Back in the VIP room at start: first listen for it.
+            self.net.vip_t = now + VIP_LISTEN + self.rng.range(0.0, VIP_JITTER) as f64;
+        }
+        if now < self.net.vip_t {
+            return;
+        }
+        self.net.vip_skip.retain(|(_, t)| now < *t);
+        let me = lan::local_ip();
+        let mut rooms: Vec<std::net::SocketAddr> = self
+            .net
+            .finder
+            .as_ref()
+            .map(|(f, _)| f.rooms())
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|r| r.vip && r.count < lan::MAX_PETS && Some(r.addr.ip()) != me && !self.net.vip_skip.iter().any(|(a, _)| *a == r.addr))
+            .map(|r| r.addr)
+            .collect();
+        rooms.sort();
+        self.net.vip_t = now + 3.0;
+        match &self.net.lan {
+            None => {
+                let wake = self.win.hwnd as usize;
+                if let Some(&addr) = rooms.first() {
+                    self.net.room_pin = Some(lan::VIP_PIN.into());
+                    // Skipped for a while if it does not let us in (see `Event::Failed`).
+                    self.net.vip_skip.push((addr, now));
+                    self.net.lan = Some(Lan::join(addr, lan::VIP_PIN, self.lan_member(), wake));
+                    self.net.vip_t = now + 10.0;
+                } else {
+                    match Lan::host_with(self.lan_member(), wake, Some(lan::VIP_PIN)) {
+                        Ok(l) => self.net.lan = Some(l),
+                        Err(_) => self.net.vip_t = now + 10.0,
+                    }
+                }
+            }
+            Some(l) if l.hosting && l.pin.as_deref() == Some(lan::VIP_PIN) && l.members.len() <= 1 => {
+                if rooms.iter().any(|a| me.is_some_and(|me| a.ip() < me)) {
+                    self.net.lan = None;
+                    self.net.sync = Default::default();
+                    self.net.vip_t = now;
+                }
+            }
+            _ => {}
+        }
+    }
+
     fn lan_create(&mut self) {
         if self.net.lan.is_some() {
             return;
@@ -925,12 +1078,15 @@ impl App {
             return vec![
                 Item::Info("Chơi cùng pet trên các máy chung mạng".into()),
                 Item::Cmd(LAN_ROOM, "Tạo phòng hoặc vào phòng", false),
+                Item::Cmd(LAN_VIP, if self.net.vip { "Đang tìm phòng VIP" } else { "Vào phòng VIP" }, self.net.vip),
             ];
         };
         if lan.me == 0 {
             return vec![Item::Info("Đang vào phòng".into()), Item::Cmd(LAN_LEAVE, "Hủy", false)];
         }
-        let mut v = vec![Item::Info(format!("Phòng của {}, {}/{} pet", lan.room_name(), lan.members.len(), lan::MAX_PETS))];
+        let vip = self.net.vip && (lan.pin.as_deref() == Some(lan::VIP_PIN) || self.net.room_pin.as_deref() == Some(lan::VIP_PIN));
+        let title = if vip { format!("Phòng VIP, {}/{} pet", lan.members.len(), lan::MAX_PETS) } else { format!("Phòng của {}, {}/{} pet", lan.room_name(), lan.members.len(), lan::MAX_PETS) };
+        let mut v = vec![Item::Info(title)];
         if let Some(pin) = &lan.pin {
             v.push(Item::Info(format!("Mã PIN: {pin}")));
             if let Some(ip) = lan::local_ip() {
@@ -948,6 +1104,7 @@ impl App {
             let mut sub: Vec<Item> = vec![Item::Info(format!("{}, {}", m.kind, m.status)), Item::Sep];
             sub.extend([
                 Item::Cmd(base + A_CHAT, "Nhắn tin", false),
+                Item::Cmd(NICK0 + id - 1, "Đặt biệt danh", false),
                 Item::Sub("Gửi biểu cảm", emotes(id)),
                 Item::Cmd(base + A_PET, "Vuốt ve", false),
                 Item::Cmd(base + A_HEART, "Thả tim", false),
@@ -957,12 +1114,15 @@ impl App {
                 Item::Sub("Phá hoại", PRANK_LABELS.iter().enumerate().map(|(i, t)| Item::Cmd(base + A_PRANK + i as u32, t, false)).collect()),
                 Item::Sub("Điều khiển", REMOTE.iter().enumerate().map(|(i, (_, t))| Item::Cmd(base + A_CONTROL + i as u32, t, false)).collect()),
                 Item::Sub("Oẳn tù tì", RPS.iter().enumerate().map(|(i, t)| Item::Cmd(base + A_RPS + i as u32, t, false)).collect()),
-                Item::Cmd(base + A_VISIT, "Sang chơi với pet này", false),
             ]);
+            // A pet already shown here in step needs no visit.
+            if !self.net.sync.mirrors.contains_key(&m.id) {
+                sub.push(Item::Cmd(base + A_VISIT, "Sang chơi với pet này", false));
+            }
             if lan.hosting {
                 sub.extend([Item::Sep, Item::Cmd(base + A_KICK, "Mời ra khỏi phòng", false)]);
             }
-            v.push(Item::Sub(&m.name, sub));
+            v.push(Item::Sub(self.nickname(&m.name).unwrap_or(&m.name), sub));
         }
         if lan.members.len() <= 1 {
             v.push(Item::Info("Chưa có ai khác trong phòng".into()));
@@ -981,9 +1141,21 @@ impl App {
 
     /// Runs a LAN menu command.
     pub(crate) fn lan_command(&mut self, id: u32) {
+        if (NICK0..NICK0 + lan::MAX_PETS as u32).contains(&id) {
+            let to = (id - NICK0 + 1) as u8;
+            self.net.nick_for = Some(to);
+            self.net.chat_to = None;
+            self.speech.open_input();
+            self.pet_says(format!("Gõ biệt danh cho {}, gõ - để bỏ biệt danh.", self.lan_name(to)));
+            return;
+        }
         match id {
             LAN_ROOM => return self.lan_connect(),
-            LAN_LEAVE => return self.lan_leave(Some("Đã rời phòng.".into())),
+            LAN_LEAVE => {
+                self.set_vip(false);
+                return self.lan_leave(Some("Đã rời phòng.".into()));
+            }
+            LAN_VIP => return self.set_vip(true),
             LAN_HOME => return self.come_home(),
             LAN_STEER => return self.set_manual(!self.pet.manual),
             LAN_CREATE => return self.lan_create(),
@@ -1002,7 +1174,7 @@ impl App {
         let Some(lan) = &self.net.lan else { return };
         let (member, action) = ((id - LAN0) / PER, (id - LAN0) % PER);
         let to = member as u8;
-        let who = if to == 0 { "cả phòng".to_string() } else { lan.name_of(to) };
+        let who = if to == 0 { "cả phòng".to_string() } else { self.lan_name(to) };
         match action {
             A_CHAT => {
                 self.net.chat_to = Some(to);
@@ -1148,9 +1320,13 @@ impl App {
     /// Text typed in the chat bubble: in a room it goes to everyone (or the one member picked).
     pub(crate) fn lan_send(&mut self, text: &str) -> bool {
         let Some(lan) = self.net.lan.as_ref().filter(|l| l.me != 0) else { return false };
+        if let Some(id) = self.net.nick_for.take() {
+            self.set_nickname(id, text);
+            return true;
+        }
         let to = self.net.chat_to.unwrap_or(0);
         lan.chat(to, text);
-        let who = if to == 0 { "cả phòng".to_string() } else { lan.name_of(to) };
+        let who = if to == 0 { "cả phòng".to_string() } else { self.lan_name(to) };
         self.speech.user_said(&if to == 0 { text.to_string() } else { format!("Gửi {who}: {text}") });
         true
     }

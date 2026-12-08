@@ -33,6 +33,9 @@ const HANDSHAKE: Duration = Duration::from_secs(8);
 const MAX_FAILS: u32 = 5;
 const LOCKOUT: Duration = Duration::from_secs(60);
 const HOST_ID: u8 = 1;
+/// The PIN of the VIP room: a room that is always open on the local network while any
+/// computer in it is on (see `Lan::host_with`).
+pub const VIP_PIN: &str = "363636";
 
 mod kind {
     pub const CHALLENGE: u8 = 1;
@@ -51,6 +54,10 @@ mod kind {
     pub const GAME: u8 = 14;
     pub const VOICE: u8 = 15;
     pub const SFX: u8 = 16;
+    pub const STATE: u8 = 17;
+    pub const LOOK: u8 = 18;
+    pub const EFFECT: u8 = 19;
+    pub const DRAG: u8 = 20;
 }
 
 const FIELD: char = '\u{1f}';
@@ -172,6 +179,57 @@ pub enum Event {
     Voice { from: u8, data: Vec<u8> },
     /// A sound another pet just made, for us to hear too: sound id and voice (`sound::Who::code`).
     Sfx { from: u8, sfx: u8, who: u8 },
+    /// Where another pet is and how it stands, so it is shown here too (see `PetState`).
+    State { from: u8, state: PetState },
+    /// How another pet looks (see `Look`), for showing it here.
+    Look { from: u8, look: Vec<u8> },
+    /// Something another pet did that shows on our screen (giant hand, thrown poop, a hit).
+    Effect { from: u8, data: Vec<u8> },
+    /// Someone carries our pet on their screen: 0 picked up, 1 moved, 2 let go, at `at`
+    /// (0..1 across and down their work area).
+    Drag { from: u8, phase: u8, at: (f32, f32) },
+}
+
+/// A pet's place and pose, as sent to the room: its feet at `at` (0..1 across and down its
+/// work area), the frame `key`, turned `yaw`, and whether it is shown and holding out a limb.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PetState {
+    pub at: (f32, f32),
+    pub key: u8,
+    pub yaw: f32,
+    pub visible: bool,
+    pub reaching: bool,
+}
+
+fn put_unit(v: &mut Vec<u8>, f: f32) {
+    v.extend_from_slice(&((f.clamp(0.0, 1.0) * 65535.0).round() as u16).to_le_bytes());
+}
+
+fn get_unit(d: &[u8], i: usize) -> Option<f32> {
+    Some(u16::from_le_bytes(d.get(i..i + 2)?.try_into().ok()?) as f32 / 65535.0)
+}
+
+impl PetState {
+    fn encode(&self) -> Vec<u8> {
+        let mut v = Vec::with_capacity(8);
+        put_unit(&mut v, self.at.0);
+        put_unit(&mut v, self.at.1);
+        v.push(self.key);
+        v.extend_from_slice(&((self.yaw.rem_euclid(std::f32::consts::TAU) * 1000.0) as u16).to_le_bytes());
+        v.push(self.visible as u8 | (self.reaching as u8) << 1);
+        v
+    }
+
+    fn decode(d: &[u8]) -> Option<PetState> {
+        let flags = *d.get(7)?;
+        Some(PetState {
+            at: (get_unit(d, 0)?, get_unit(d, 2)?),
+            key: *d.get(4)?,
+            yaw: u16::from_le_bytes(d.get(5..7)?.try_into().ok()?) as f32 / 1000.0,
+            visible: flags & 1 != 0,
+            reaching: flags & 2 != 0,
+        })
+    }
 }
 
 enum Ctl {
@@ -330,6 +388,10 @@ fn to_event(f: &Frame) -> Option<Event> {
         kind::VISIT_OVER => Event::VisitOver { from: f.from },
         kind::VOICE => Event::Voice { from: f.from, data: f.data.clone() },
         kind::SFX => Event::Sfx { from: f.from, sfx: *f.data.first()?, who: *f.data.get(1)? },
+        kind::STATE => Event::State { from: f.from, state: PetState::decode(&f.data)? },
+        kind::LOOK => Event::Look { from: f.from, look: f.data.clone() },
+        kind::EFFECT => Event::Effect { from: f.from, data: f.data[..f.data.len().min(32)].to_vec() },
+        kind::DRAG => Event::Drag { from: f.from, phase: *f.data.first()?, at: (get_unit(&f.data, 1)?, get_unit(&f.data, 3)?) },
         kind::MEMBERS => Event::Members(decode_members(&f.data)),
         _ => return None,
     })
@@ -355,9 +417,15 @@ pub struct Lan {
 impl Lan {
     /// Opens a room on this computer, announced on the local network.
     pub fn host(me: Member, wake: usize) -> io::Result<Lan> {
+        Lan::host_with(me, wake, None)
+    }
+
+    /// Opens a room with this PIN (else a new one); the VIP room is announced as such.
+    pub fn host_with(me: Member, wake: usize, pin: Option<&str>) -> io::Result<Lan> {
         let listener = TcpListener::bind((Ipv4Addr::UNSPECIFIED, ROOM_PORT)).or_else(|_| TcpListener::bind((Ipv4Addr::UNSPECIFIED, 0)))?;
         let port = listener.local_addr()?.port();
-        let pin = new_pin();
+        let pin = pin.map_or_else(new_pin, str::to_string);
+        let vip = if pin == VIP_PIN { format!("{FIELD}vip") } else { String::new() };
         let (etx, erx) = mpsc::channel();
         let (ctx, crx) = mpsc::channel();
         let stop = Arc::new(AtomicBool::new(false));
@@ -389,7 +457,7 @@ impl Lan {
                         let h = hub.lock().unwrap_or_else(|e| e.into_inner());
                         (h.me.name.clone(), h.peers.len() + 1)
                     };
-                    let msg = format!("{MAGIC}{FIELD}{name}{FIELD}{port}{FIELD}{count}");
+                    let msg = format!("{MAGIC}{FIELD}{name}{FIELD}{port}{FIELD}{count}{vip}");
                     let _ = sock.send_to(msg.as_bytes(), (Ipv4Addr::BROADCAST, DISCOVERY_PORT));
                     std::thread::sleep(Duration::from_secs(2));
                 }
@@ -558,6 +626,29 @@ impl Lan {
         self.send(kind::SFX, to, vec![sfx, who]);
     }
 
+    /// Tells everyone where our pet is and how it stands.
+    pub fn state(&self, st: &PetState) {
+        self.send(kind::STATE, 0, st.encode());
+    }
+
+    /// Shows one pet's user (or everyone, `to` 0) how our pet looks (see `Look::encode`).
+    pub fn look(&self, to: u8, look: Vec<u8>) {
+        self.send(kind::LOOK, to, look);
+    }
+
+    /// Something our pet did that shows on everyone else's screen.
+    pub fn effect(&self, data: Vec<u8>) {
+        self.send(kind::EFFECT, 0, data);
+    }
+
+    /// We carry pet `to` on our screen: see `Event::Drag`.
+    pub fn drag(&self, to: u8, phase: u8, at: (f32, f32)) {
+        let mut v = vec![phase];
+        put_unit(&mut v, at.0);
+        put_unit(&mut v, at.1);
+        self.send(kind::DRAG, to, v);
+    }
+
     pub fn visit_over(&self, to: u8) {
         self.send(kind::VISIT_OVER, to, Vec::new());
     }
@@ -679,7 +770,23 @@ fn guest(mut s: TcpStream, hub: Arc<Mutex<Hub>>) {
                 if f.kind == kind::PING {
                     continue;
                 }
-                if !matches!(f.kind, kind::STATUS | kind::CHAT | kind::ORDER | kind::VISIT | kind::VISIT_ANSWER | kind::VISIT_OVER | kind::MOVIE | kind::GAME | kind::VOICE | kind::SFX) {
+                if !matches!(
+                    f.kind,
+                    kind::STATUS
+                        | kind::CHAT
+                        | kind::ORDER
+                        | kind::VISIT
+                        | kind::VISIT_ANSWER
+                        | kind::VISIT_OVER
+                        | kind::MOVIE
+                        | kind::GAME
+                        | kind::VOICE
+                        | kind::SFX
+                        | kind::STATE
+                        | kind::LOOK
+                        | kind::EFFECT
+                        | kind::DRAG
+                ) {
                     continue;
                 }
                 f.from = id;
@@ -704,6 +811,8 @@ pub struct Found {
     pub name: String,
     pub addr: SocketAddr,
     pub count: usize,
+    /// The VIP room.
+    pub vip: bool,
     seen: Instant,
 }
 
@@ -765,7 +874,8 @@ fn parse_announce(data: &[u8], from: SocketAddr) -> Option<Found> {
     let name = clean(it.next()?, MAX_NAME);
     let port: u16 = it.next()?.parse().ok()?;
     let count: usize = it.next()?.parse().ok()?;
-    Some(Found { name, addr: SocketAddr::new(from.ip(), port), count: count.min(MAX_PETS), seen: Instant::now() })
+    let vip = it.next() == Some("vip");
+    Some(Found { name, addr: SocketAddr::new(from.ip(), port), count: count.min(MAX_PETS), vip, seen: Instant::now() })
 }
 
 /// How a visiting pet looks: a text header and up to 8 PNG pictures.
@@ -835,6 +945,24 @@ impl Look {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pet_state_survives_the_wire() {
+        let st = PetState { at: (0.25, 1.0), key: 70, yaw: 3.0, visible: true, reaching: true };
+        let back = PetState::decode(&st.encode()).unwrap();
+        assert!((back.at.0 - 0.25).abs() < 1e-4 && back.at.1 == 1.0);
+        assert_eq!((back.key, back.visible, back.reaching), (70, true, true));
+        assert!((back.yaw - 3.0).abs() < 1e-3);
+        assert!(PetState::decode(&[1, 2, 3]).is_none());
+    }
+
+    #[test]
+    fn vip_rooms_are_announced_as_such() {
+        let from: SocketAddr = "192.168.1.9:5000".parse().unwrap();
+        let vip = parse_announce(format!("{MAGIC}{FIELD}Mimi{FIELD}47822{FIELD}2{FIELD}vip").as_bytes(), from).unwrap();
+        let plain = parse_announce(format!("{MAGIC}{FIELD}Mimi{FIELD}47822{FIELD}2").as_bytes(), from).unwrap();
+        assert!(vip.vip && !plain.vip);
+    }
 
     fn wait(lan: &mut Lan, want: impl Fn(&Event) -> bool) -> Event {
         let end = Instant::now() + Duration::from_secs(5);

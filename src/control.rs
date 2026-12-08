@@ -19,7 +19,7 @@ const MAX_LOOSE: usize = 10;
 /// Seconds a screen capture is reused for the next picks nearby.
 const SCAN_KEEP: f64 = 1.5;
 /// Most cracks left on the screen at once.
-const MAX_CRACKS: usize = 6;
+pub(crate) const MAX_CRACKS: usize = 6;
 /// How far from the pet's fist or foot a window frame or screen edge still gets hit, screen px.
 const EDGE_REACH: f32 = 200.0;
 
@@ -193,6 +193,12 @@ impl App {
             self.sound.play(Sfx::Drop);
             return;
         }
+        // With pets of other computers shown here, the hit cracks their screens instead.
+        if self.synced() {
+            self.send_hit(kick);
+            self.sound.play(Sfx::Drop);
+            return;
+        }
         let Some(x) = self.edge_near(hit, dir) else { return };
         let size = (bh * 2.4).clamp(140.0, 340.0);
         if self.cracks.len() >= MAX_CRACKS {
@@ -207,7 +213,7 @@ impl App {
     }
 
     /// The nearest window side or screen edge ahead of `p` (facing `dir`), at its height.
-    fn edge_near(&self, p: (f32, f32), dir: f32) -> Option<f32> {
+    pub(crate) fn edge_near(&self, p: (f32, f32), dir: f32) -> Option<f32> {
         self.world
             .walls
             .iter()

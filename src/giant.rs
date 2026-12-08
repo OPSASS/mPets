@@ -68,6 +68,8 @@ pub enum Show {
     Paw(Gesture),
     /// A bouquet of flowers.
     Flowers,
+    /// The pet's own head, face on, a bouquet in its mouth (see `Giant::head`).
+    Head,
 }
 
 /// Seconds to reach out, and to pull back.
@@ -143,6 +145,14 @@ impl Giant {
 
     pub fn hwnd(&self) -> usize {
         self.win.hwnd as usize
+    }
+
+    /// The pet's own head (see `Character::face`) zooming out of it at `from` to fill much of
+    /// the screen, face on, a bouquet in its mouth.
+    pub fn head(face: &(Vec<u32>, usize, usize), area: RECT, from: (f32, f32), hold: f32, px: usize) -> Giant {
+        let mut g = Giant::new(Show::Head, area, from, 0, None, hold, px);
+        g.sprite = head_sprite(face, g.sprite.s);
+        g
     }
 
     /// Pulls back into the pet now.
@@ -223,6 +233,8 @@ fn motion(show: Show, calm: f32, wave: f32, away: f32, s: f32) -> (f32, f32, f32
     let gesture = match show {
         Show::Hand(g) | Show::Paw(g) => g,
         Show::Flowers => Gesture::Hi,
+        // A head nods gently from side to side.
+        Show::Head => return (wave * 0.06, 0.0, (calm * 3.0).sin() * 0.01 * s, 0.0),
     };
     let beat = (calm * 8.0).sin().abs() * calm.min(1.0);
     match gesture {
@@ -908,7 +920,8 @@ fn sprite(show: Show, skin: u32, s: f32) -> Sprite {
     let ctr = (n as f32 / 2.0, n as f32 / 2.0);
     let at = |fx: f32, fy: f32| (ctr.0 + fx * s, ctr.1 + (fy - 0.5) * s);
     let (joins, lean) = match show {
-        Show::Flowers => (vec![flowers(&mut c, ctr, s)], 0.0),
+        Show::Flowers => (vec![flowers(&mut c, ctr, s, true)], 0.0),
+        Show::Head => (Vec::new(), 0.0),
         Show::Paw(g) => {
             hand(&mut c, ctr, s, skin, true, 0.0, paw_toes(g));
             match g {
@@ -1483,10 +1496,9 @@ fn hand(c: &mut Canvas, ctr: P, s: f32, skin: u32, thumb_left: bool, spread: f32
 
 /// A bouquet centered at `c`, `s` px tall, with a fist holding the cone. Returns where the fist
 /// is, for the arm.
-fn flowers(c: &mut Canvas, ctr: P, s: f32) -> P {
+fn flowers(c: &mut Canvas, ctr: P, s: f32, fist: bool) -> P {
     let (cx, cy) = ctr;
     let y = |f: f32| cy + (f - 0.5) * s;
-    let fist = (cx, y(0.86));
     let green = 0xFF5C_B85C;
     let green_d = 0xFF3F_9E52;
     for &(dx, fy, a) in &[(-0.3, 0.42, -0.9), (0.3, 0.42, 0.9), (-0.18, 0.2, -0.4), (0.2, 0.22, 0.5), (0.0, 0.14, 0.1)] {
@@ -1538,17 +1550,61 @@ fn flowers(c: &mut Canvas, ctr: P, s: f32) -> P {
     }
     c.paint(|p| circle(p, (cx, by), 0.035 * s), mix(red, INK, 0.2), INK, 1.3);
     // The fist around the cone: a round block with four knuckle lines.
-    let dark = mix(FLOWER_SKIN, INK, 0.35);
-    c.paint(|p| round_box(p, fist, (0.11 * s, 0.075 * s), 0.05 * s), FLOWER_SKIN, INK, 1.6);
-    for i in 1..4 {
-        let x = fist.0 - 0.11 * s + i as f32 * 0.055 * s;
-        c.paint(|p| capsule(p, (x, fist.1 - 0.06 * s), (x, fist.1 - 0.01 * s), 0.006 * s), dark, dark, 0.0);
+    if fist {
+        let fist = (cx, y(0.86));
+        let dark = mix(FLOWER_SKIN, INK, 0.35);
+        c.paint(|p| round_box(p, fist, (0.11 * s, 0.075 * s), 0.05 * s), FLOWER_SKIN, INK, 1.6);
+        for i in 1..4 {
+            let x = fist.0 - 0.11 * s + i as f32 * 0.055 * s;
+            c.paint(|p| capsule(p, (x, fist.1 - 0.06 * s), (x, fist.1 - 0.01 * s), 0.006 * s), dark, dark, 0.0);
+        }
     }
     // A few hearts floating around.
     for &(dx, fy, r) in &[(-0.4, 0.12, 0.04), (0.38, 0.08, 0.05), (0.42, 0.4, 0.035), (-0.42, 0.5, 0.03)] {
         heart(c, (cx + dx * s, y(fy)), r * s);
     }
-    fist
+    if fist { (cx, y(0.86)) } else { (cx, y(0.98)) }
+}
+
+/// The pet's head (`face`: its pixel art, see `Character::face`) blown up face on, `s` px
+/// tall, the bouquet's cone in its mouth and the flowers leaning off to one side.
+fn head_sprite(face: &(Vec<u32>, usize, usize), s: f32) -> Sprite {
+    let n = (s * 1.5).ceil() as usize;
+    let mut c = Canvas::new(n, n, s / 90.0);
+    let ctr = (n as f32 / 2.0, n as f32 / 2.0);
+    let at = |fx: f32, fy: f32| (ctr.0 + fx * s, ctr.1 + (fy - 0.5) * s);
+    let (px, fw, fh) = face;
+    let (fw, fh) = ((*fw).max(1), (*fh).max(1));
+    // Blocky pixels, as the pet is drawn.
+    let k = (0.7 * s / fh as f32).min(0.9 * s / fw as f32);
+    let (w, h) = (fw as f32 * k, fh as f32 * k);
+    let (x0, y0) = (ctr.0 - w / 2.0, at(0.0, 0.8).1 - h);
+    for y in 0..h as usize {
+        for x in 0..w as usize {
+            let (sx, sy) = (((x as f32 + 0.5) / k) as usize, ((y as f32 + 0.5) / k) as usize);
+            let col = px[sy.min(fh - 1) * fw + sx.min(fw - 1)];
+            let (tx, ty) = (x0 as usize + x, y0 as usize + y);
+            if col >> 24 != 0 && tx < n && ty < n {
+                c.px[ty * n + tx] = col;
+            }
+        }
+    }
+    // The bouquet, drawn upright, turned about the tip of its cone into the mouth: the flowers
+    // hang down beside the chin, the face stays clear.
+    let mouth = (ctr.0, y0 + h * 0.82);
+    let bs = s * 0.5;
+    let mut b = Canvas::new(n, n, c.u);
+    let tip = flowers(&mut b, ctr, bs, false);
+    let (sn, cs) = 2.4f32.sin_cos();
+    for (i, o) in c.px.iter_mut().enumerate() {
+        let (dx, dy) = ((i % n) as f32 + 0.5 - mouth.0, (i / n) as f32 + 0.5 - mouth.1);
+        let q = (tip.0 + dx * cs + dy * sn, tip.1 - dx * sn + dy * cs);
+        let src = sample(&b.px, n, n, q.0, q.1);
+        if src != 0 {
+            *o = over(*o, src);
+        }
+    }
+    Sprite { px: c.px, w: n, h: n, s, pivot: at(0.0, 0.95), joins: Vec::new(), lean: 0.0, seam: false }
 }
 
 #[cfg(test)]
@@ -1623,7 +1679,8 @@ mod tests {
         use crate::character::{Character, Key};
         let dir = std::env::var("MPETS_PREVIEW").expect("MPETS_PREVIEW");
         let look = crate::look::Look::default();
-        let pets = [Character::person(1, &look), Character::person_3d(1, &look)];
+        let suit = crate::look::Look { outfit: 3, ..look };
+        let pets = [Character::person(1, &look), Character::person_3d(1, &look), Character::person(1, &suit), Character::person_3d(1, &suit)];
         let (w, h) = (640usize, 360usize);
         let cells = [(Key::Reach, Show::Hand(Gesture::Hi)), (Key::Reach, Show::Hand(Gesture::ThumbUp)), (Key::Leg, Show::Hand(Gesture::Foot))];
         let mut img = image::RgbaImage::from_pixel((w * cells.len()) as u32, (h * pets.len()) as u32, image::Rgba([40, 44, 52, 255]));
@@ -1632,8 +1689,14 @@ mod tests {
                 let f = pet.frame(key);
                 let sc = pet.scale;
                 let feet = (100.0, h as f32 - 10.0);
-                let (from, cloth) = if key == Key::Reach { (pet.reach_from, pet.reach_cloth) } else { (pet.leg_from, pet.leg_cloth) };
-                // 3D figures kick their leg out in place: no bare hip to start from.
+                let bh = pet.body_px().1;
+                // 3D figures kick their leg out in place: the leg starts at the hip, in the
+                // trousers' color, as in the app.
+                let (from, cloth) = if key == Key::Reach {
+                    (pet.reach_from, if pet.turns() { pet.shirt_color() } else { pet.reach_cloth.or_else(|| pet.shirt_color()) })
+                } else {
+                    (Some(pet.leg_from.unwrap_or((bh * 0.12, bh * 0.3))), pet.leg_cloth.or_else(|| pet.pants_color()))
+                };
                 let Some(from) = from else { continue };
                 let from = (feet.0 + from.0, feet.1 - from.1);
                 let arm = Arm { skin: HAND_SKIN, sleeve: cloth, thin: 1.6 * sc as f32 };
@@ -1654,6 +1717,30 @@ mod tests {
             }
         }
         img.save(format!("{dir}/reach.png")).unwrap();
+    }
+
+    /// The bouquet in the mouth of zoomed heads: `MPETS_PREVIEW=dir cargo test head_preview -- --ignored`
+    #[test]
+    #[ignore]
+    fn head_preview() {
+        use crate::character::Character;
+        use crate::look::Wear;
+        use crate::voxel::Species;
+        let dir = std::env::var("MPETS_PREVIEW").expect("MPETS_PREVIEW");
+        let pets: Vec<Character> = [Species::Cat, Species::Dog]
+            .iter()
+            .flat_map(|&sp| [Character::animal_2d(sp, 1, Wear::default()), Character::animal_3d(sp, 1, Wear::default())])
+            .collect();
+        let (w, h) = (360usize, 360usize);
+        let mut img = image::RgbaImage::from_pixel((w * pets.len()) as u32, h as u32, image::Rgba([40, 44, 52, 255]));
+        for (i, pet) in pets.iter().enumerate() {
+            let mut cv = Canvas::new(w, h, 1.0);
+            let sp = head_sprite(&pet.face(), 240.0);
+            let arm = Arm { skin: HAND_SKIN, sleeve: None, thin: 1.0 };
+            draw_frame(&mut cv, &sp, &arm, (0.0, h as f32), (w as f32 / 2.0, h as f32 / 2.0), 240.0, 0.0);
+            put(&mut img, &cv.px, w, i * w, 0);
+        }
+        img.save(format!("{dir}/head.png")).unwrap();
     }
 
     /// Three cracks: `MPETS_PREVIEW=dir cargo test crack_preview -- --ignored`

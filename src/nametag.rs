@@ -51,6 +51,14 @@ impl NameTag {
         self.place_top(cx, bottom - self.win.h as f32);
     }
 
+    /// Shows or hides the label; shown again, it is drawn at its next place.
+    pub fn show(&mut self, on: bool) {
+        self.win.set_visible(on);
+        if !on {
+            self.pos = (i32::MIN, 0);
+        }
+    }
+
     /// Centers the label on `cx` with its top at `top`.
     pub fn place_top(&mut self, cx: f32, top: f32) {
         let p = (cx as i32 - self.win.w / 2, top as i32);

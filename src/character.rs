@@ -290,7 +290,7 @@ impl Character {
         let (reach, leg) = strip_limbs(&mut frames, &mut map);
         let s = scale as f32;
         let screen = |p: Option<((f32, f32), u32)>| p.map(|((x, y), _)| (x * s, y * s));
-        let cloth = |p: Option<((f32, f32), u32)>| p.map(|(_, c)| c);
+        let cloth = |p: Option<((f32, f32), u32)>| p.and_then(|(_, c)| (c != 0).then_some(c));
         let max_w = frames.iter().map(|f| f.w).max().unwrap_or(1);
         let max_h = frames.iter().map(|f| f.h).max().unwrap_or(1);
         let body_h = frames[map[Key::Stand as usize] as usize].h * scale;
@@ -480,6 +480,95 @@ impl Character {
 
     /// View index for a yaw (0 = facing right, PI = facing left, PI/2 = facing the viewer).
     /// Flat art has two views: 0 and 1 (mirrored).
+    /// The pet's head seen face on (a turning figure's front view), cropped from its standing
+    /// frame: pixels, width, height. A side-on animal gives the front end of its body.
+    pub fn face(&self) -> (Vec<u32>, usize, usize) {
+        let f = if self.turns() { self.view_frame(Key::Stand, (voxel::VIEWS / 4) as u8).0 } else { self.frame(Key::Stand) };
+        let span = |y: usize| {
+            let row = &f.px[y * f.w..(y + 1) * f.w];
+            let l = row.iter().position(|&c| c >> 24 != 0)?;
+            let r = row.iter().rposition(|&c| c >> 24 != 0)?;
+            Some((l, r))
+        };
+        let rows: Vec<usize> = (0..f.h).filter(|&y| span(y).is_some()).collect();
+        let (Some(&top), Some(&bottom)) = (rows.first(), rows.last()) else { return (f.px.clone(), f.w, f.h) };
+        let fh = bottom - top + 1;
+        let widest = rows.iter().filter_map(|&y| span(y)).map(|(l, r)| r - l + 1).max().unwrap_or(1);
+        let (x0, x1, top, y1) = if !self.turns() && widest as f32 > fh as f32 * 1.3 {
+            // Side on: the head at the front of the body, back from its foremost upper pixel.
+            let side = (fh as f32 * 0.8).round() as usize;
+            let front = (top..=top + fh / 2).filter_map(span).map(|(_, r)| r).max().unwrap_or(f.w - 1);
+            let x0 = (front + 1).saturating_sub(side * 4 / 5);
+            (x0, front, top, (top + side * 9 / 10).min(bottom))
+        } else {
+            // Face on: from the top of the head (past a tail or antenna sticking up behind it)
+            // down to the neck, else over its upper part when no neck narrows the outline.
+            let width = |y: usize| span(y).map_or(0, |(l, r)| r - l + 1);
+            let top = (top..=bottom).find(|&y| width(y) * 2 >= widest).unwrap_or(top);
+            let fh = bottom - top + 1;
+            let neck = (top + fh / 8..=top + fh * 55 / 100).min_by_key(|&y| width(y));
+            let above = neck.map_or(0, |n| (top..n).map(width).max().unwrap_or(0));
+            // Eyes found: the chin is about as far below them as the top of the head is above.
+            let eyes = find_eyes(f);
+            let end = match (eyes.first(), eyes.last(), neck) {
+                (Some(a), Some(b), _) => {
+                    let eye = a.3.max(b.3).max(0) as usize;
+                    (eye + eye.saturating_sub(top) * 9 / 10).min(bottom)
+                }
+                (_, _, Some(n)) if width(n) * 20 < above * 17 => n.saturating_sub(1).max(top),
+                _ => top + fh * 6 / 10,
+            };
+            let (l, r) = (top..=end).filter_map(span).fold((f.w, 0), |(a, b), (l, r)| (a.min(l), b.max(r)));
+            (l, r, top, end)
+        };
+        let (w, h) = (x1 + 1 - x0, y1 + 1 - top);
+        let px = (top..=y1).flat_map(|y| f.px[y * f.w + x0..=y * f.w + x1].iter().copied()).collect();
+        (px, w, h)
+    }
+
+    /// The trousers' color of a standing person: the most common color inside the figure
+    /// between the hips and the shoes.
+    pub fn pants_color(&self) -> Option<u32> {
+        self.band_color(66, 86, None)
+    }
+
+    /// The shirt's color of a standing person: the most common color across its chest that is
+    /// not its skin (an arm may hang in front, seen from the side).
+    pub fn shirt_color(&self) -> Option<u32> {
+        let skin = self.band_color(16, 26, None);
+        self.band_color(36, 56, skin)
+    }
+
+    /// The most common color inside the standing figure, between `lo` and `hi` percent of its
+    /// height from the top, leaving out colors near `avoid`.
+    fn band_color(&self, lo: usize, hi: usize, avoid: Option<u32>) -> Option<u32> {
+        // A turning figure is read face on, its arms at its sides.
+        let f = if self.turns() { self.view_frame(Key::Stand, (voxel::VIEWS / 4) as u8).0 } else { self.frame(Key::Stand) };
+        let near = |c: u32| {
+            avoid.is_some_and(|a| {
+                let d = |s: u32| ((c >> s) & 255).abs_diff((a >> s) & 255);
+                d(16) + d(8) + d(0) < 60
+            })
+        };
+        let rows: Vec<usize> = (0..f.h).filter(|&y| (0..f.w).any(|x| f.px[y * f.w + x] >> 24 != 0)).collect();
+        let (top, bottom) = (*rows.first()?, *rows.last()?);
+        let h = bottom - top;
+        let opaque = |x: usize, y: usize| f.px[y * f.w + x] >> 24 == 0xFF;
+        let mut count: std::collections::HashMap<u32, usize> = std::collections::HashMap::new();
+        // The middle of the figure: no arms or hair at its sides.
+        let cols: Vec<usize> = (0..f.w).filter(|&x| (0..f.h).any(|y| f.px[y * f.w + x] >> 24 != 0)).collect();
+        let (l, r) = (*cols.first()?, *cols.last()?);
+        let (l, r) = ((l + (r - l) / 4).max(1), (r - (r - l) / 4).min(f.w.saturating_sub(2)));
+        for y in top + h * lo / 100..=top + h * hi / 100 {
+            for x in l..=r {
+                if opaque(x, y) && opaque(x - 1, y) && opaque(x + 1, y) && !near(f.px[y * f.w + x]) {
+                    *count.entry(f.px[y * f.w + x] | 0xFF00_0000).or_default() += 1;
+                }
+            }
+        }
+        count.into_iter().max_by_key(|&(c, n)| (n, c)).map(|(c, _)| c)
+    }
+
     pub fn view_of(&self, yaw: f32) -> u8 {
         if self.turns() { voxel::view_of(yaw) as u8 } else { (yaw.cos() < 0.0) as u8 }
     }
@@ -2056,14 +2145,18 @@ fn limb_color(f: &Frame, part: &[usize], root: usize) -> u32 {
     let mut near: Vec<usize> = part.to_vec();
     near.sort_by_key(|&i| d2(i));
     near.truncate((near.len() / 3).max(1));
+    // Only pixels inside the limb count: its edge is the outline, whatever the cloth's shade.
+    let inside: std::collections::HashSet<usize> = part.iter().copied().collect();
+    let interior = |i: usize| {
+        let (x, y) = (i % w, i / w);
+        x > 0 && y > 0 && [i - 1, i + 1, i - w, i + w].iter().all(|j| inside.contains(j))
+    };
     let mut count: std::collections::HashMap<u32, usize> = std::collections::HashMap::new();
-    for &i in &near {
-        let c = f.px[i] | 0xFF00_0000;
-        if ((c >> 16) & 255) + ((c >> 8) & 255) + (c & 255) > 150 {
-            *count.entry(c).or_default() += 1;
-        }
+    for &i in near.iter().filter(|&&i| interior(i)) {
+        *count.entry(f.px[i] | 0xFF00_0000).or_default() += 1;
     }
-    count.into_iter().max_by_key(|&(c, n)| (n, c)).map_or(0xFF8C_2F3A, |(c, _)| c)
+    // 0: the limb is too thin to tell.
+    count.into_iter().max_by_key(|&(c, n)| (n, c)).map_or(0, |(c, _)| c)
 }
 
 fn find_crotch(f: &Frame) -> Option<(i32, i32)> {
@@ -3183,3 +3276,4 @@ mod photo_rig {
         }
     }
 }
+

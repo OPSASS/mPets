@@ -1143,3 +1143,19 @@ fn a_punched_pet_flies_off_rolls_and_likes_its_user_less() {
     assert!(hit.pet.x > x0 + 40.0, "sent flying: {x0} -> {}", hit.pet.x);
     assert!(hit.pet.brain.affection < love);
 }
+
+#[test]
+fn chase_prank_runs_up_to_the_cursor_when_roaming() {
+    let mut s = Sim::new(false);
+    let v = s.world.virt;
+    s.pet.roam = true;
+    s.pet.roam_area = [v.left as f32, v.top as f32, v.right as f32, s.pet.y];
+    let start = (s.pet.x, s.pet.y);
+    // The cursor sits up and to the right of the pet.
+    s.inp.cursor = (start.0 + 300.0, start.1 - 400.0);
+    s.pet.prank(2, &mut s.props, &mut s.mis);
+    assert_eq!(s.pet.mode, Mode::Chase);
+    let mut caught = false;
+    s.run(3.0, |p, _, inp, _| caught |= p.mode == Mode::Happy && (p.y - p.body_h * 0.5 - inp.cursor.1).abs() < 30.0);
+    assert!(caught, "reaches the cursor above it, not only its column: pet at ({:.0}, {:.0})", s.pet.x, s.pet.y);
+}

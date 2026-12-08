@@ -124,8 +124,8 @@ impl Stunt {
 
 const HOLD_OUT_PAW: Seq = &[(Key::Reach, 4.6), (Key::Happy, 0.6)];
 const HOLD_OUT_ARMS: Seq = &[(Key::Reach, 4.6), (Key::Happy, 0.6)];
-const GIVE_PAW: Seq = &[(Key::Reach, 4.6), (Key::Shy, 1.0)];
-const GIVE_ARMS: Seq = &[(Key::Reach, 4.6), (Key::Shy, 1.0)];
+const GIVE_PAW: Seq = &[(Key::Shy, 4.6), (Key::Happy, 1.0)];
+const GIVE_ARMS: Seq = &[(Key::Shy, 4.6), (Key::Happy, 1.0)];
 const THROW_PAW: Seq = &[(Key::Crouch, 0.35), (Key::Paw, 0.3), (Key::Happy, 1.2)];
 const THROW_ARMS: Seq = &[(Key::Squat, 0.35), (Key::ArmsUp, 0.3), (Key::Happy, 1.2)];
 const FOOT_ARMS: Seq = &[(Key::Leg, 4.6), (Key::Happy, 0.6)];
@@ -3050,6 +3050,28 @@ impl Pet {
                     } else {
                         self.set_mode(Mode::Idle, 1.0);
                     }
+                }
+            }
+            // Free-roaming: runs straight at the cursor, up and down too, until it gets there.
+            Mode::Chase if self.roam => {
+                let (dx, dy) = (cx - self.x, cy + self.body_h * 0.5 - self.y);
+                let d = dx.hypot(dy);
+                if d < 14.0 {
+                    self.roam_yaw = None;
+                    self.set_mode(Mode::Happy, 1.2);
+                } else if self.timer <= 0.0 {
+                    self.roam_yaw = None;
+                    self.set_mode(Mode::Idle, rng.range(1.0, 2.0));
+                } else {
+                    self.path = None;
+                    let k = (self.run_speed() * dt / d).min(1.0);
+                    self.x += dx * k;
+                    self.y += dy * k;
+                    if dx.abs() > 0.5 {
+                        self.facing = dx.signum();
+                    }
+                    self.roam_yaw = Some(dy.atan2(dx));
+                    self.roam_ground();
                 }
             }
             Mode::Chase => {

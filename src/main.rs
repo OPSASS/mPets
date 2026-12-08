@@ -15,6 +15,7 @@ mod look;
 mod mischief;
 mod nametag;
 mod net;
+mod sync;
 mod giant;
 mod pad;
 mod needs;
@@ -490,6 +491,119 @@ fn is_builtin_person(cfg: &Config) -> bool {
     cfg.character.as_ref().is_some_and(|p| p.as_os_str() == BUILTIN_PERSON)
 }
 
+/// Where a giant arm (or leg) leaves a pet with feet at `p` holding out trick `st` toward
+/// `toward` (-1 left, 1 right): the shoulder (or hip) its pose left bare, in one straight line,
+/// else the tip of its raised hand, hidden under it.
+fn stunt_shoulder(ch: &Character, human: bool, st: pet::Stunt, p: (f32, f32), toward: f32) -> (f32, f32) {
+    let (bw, bh) = ch.body_px();
+    let (px, py) = p;
+    let at = |(x, y): (f32, f32)| (px + toward * x, py - y);
+    match (st, human) {
+        (pet::Stunt::Throw, _) => (px + toward * bw * 0.3, py - bh * 0.55),
+        (pet::Stunt::Foot, true) => ch.leg_from.map_or((px + toward * bh * 0.12, py - bh * 0.3), at),
+        (pet::Stunt::Foot, false) => (px, py - bh * 0.35),
+        _ => ch.reach_from.map_or_else(
+            || {
+                // A pixel back from the tip, so the arm's thin end hides under the pet's hand.
+                let (hx, hy) = ch.hand_tip(Key::Reach);
+                let back = ch.scale as f32;
+                (px + toward * (hx - back), py - hy + back)
+            },
+            at,
+        ),
+    }
+}
+
+/// The giant limb (or, for the bouquet, the zoomed head) a pet with feet at `p` holds out at
+/// the viewer for trick `st`, toward `toward`.
+fn make_giant(ch: &Character, human: bool, st: pet::Stunt, p: (f32, f32), toward: f32, area: RECT, hold: f32) -> giant::Giant {
+    // An animal brings the bouquet in its mouth; a person holds it out in a giant hand.
+    if st == pet::Stunt::Flowers && !human {
+        let head = (p.0, p.1 - ch.body_px().1 * 0.75);
+        return giant::Giant::head(&ch.face(), area, head, hold, ch.scale);
+    }
+    let shoulder = stunt_shoulder(ch, human, st, p, toward);
+    let (skin, sleeve) = limb_colors(ch, human, st);
+    giant::Giant::new(stunt_show(st, human), area, shoulder, skin, sleeve, hold, ch.scale)
+}
+
+/// What the pet says as it does trick `st`.
+fn stunt_line(st: pet::Stunt) -> Option<&'static str> {
+    match st {
+        pet::Stunt::Hi => Some("Hi!"),
+        pet::Stunt::Fist => Some("Cố lên nào!"),
+        pet::Stunt::Point => Some("Bạn đó!"),
+        pet::Stunt::Shush => Some("Suỵt!"),
+        pet::Stunt::Foot => Some("Hihi, chân nè!"),
+        pet::Stunt::Flex => Some("Khỏe chưa!"),
+        pet::Stunt::You => Some("Chính bạn đó!"),
+        pet::Stunt::FingerHeart => Some("Thương bạn!"),
+        pet::Stunt::Ok => Some("Ổn áp!"),
+        pet::Stunt::ThumbUp => Some("Tuyệt vời!"),
+        pet::Stunt::ThumbDown => Some("Chán ghê!"),
+        pet::Stunt::Back => Some("Bye bye!"),
+        pet::Stunt::Bump => Some("Bùm!"),
+        pet::Stunt::Heart => Some("Yêu bạn nhiều!"),
+        pet::Stunt::Peace => Some("Yeah!"),
+        _ => None,
+    }
+}
+
+/// What a pet holds out for trick `st`: a person's hand, an animal's paw, or the bouquet.
+fn stunt_show(st: pet::Stunt, human: bool) -> giant::Show {
+    let g = match st {
+        pet::Stunt::Hi => giant::Gesture::Hi,
+        pet::Stunt::Fist => giant::Gesture::Fist,
+        pet::Stunt::Point => giant::Gesture::Point,
+        pet::Stunt::Shush => giant::Gesture::Shush,
+        pet::Stunt::Foot => giant::Gesture::Foot,
+        pet::Stunt::Flex => giant::Gesture::Flex,
+        pet::Stunt::You => giant::Gesture::You,
+        pet::Stunt::FingerHeart => giant::Gesture::FingerHeart,
+        pet::Stunt::Ok => giant::Gesture::Ok,
+        pet::Stunt::ThumbUp => giant::Gesture::ThumbUp,
+        pet::Stunt::ThumbDown => giant::Gesture::ThumbDown,
+        pet::Stunt::Back => giant::Gesture::Back,
+        pet::Stunt::Bump => giant::Gesture::Punch,
+        pet::Stunt::Heart => giant::Gesture::Heart,
+        pet::Stunt::Peace => giant::Gesture::Peace,
+        _ => giant::Gesture::Spread,
+    };
+    match st {
+        pet::Stunt::Flowers => giant::Show::Flowers,
+        _ if human => giant::Show::Hand(g),
+        _ => giant::Show::Paw(g),
+    }
+}
+
+/// The giant limb's skin (hand or fur) and, for people, the sleeve (or trouser leg) it comes
+/// out of: its color, else a dark red one.
+fn limb_colors(ch: &Character, human: bool, st: pet::Stunt) -> (u32, Option<u32>) {
+    let skin = if human { giant::HAND_SKIN } else { fur_color(ch) };
+    // A turning (3D) figure's arm is too thin and shaded to read its sleeve from: its shirt is.
+    let cloth = match st {
+        pet::Stunt::Foot => ch.leg_cloth.or_else(|| ch.pants_color()),
+        _ if ch.turns() => ch.shirt_color(),
+        _ => ch.reach_cloth.or_else(|| ch.shirt_color()),
+    };
+    (skin, human.then(|| cloth.unwrap_or(0xFF8C_2F3A)))
+}
+
+/// The most common bright color of a standing pet (its fur).
+fn fur_color(ch: &Character) -> u32 {
+    let f = ch.frame(Key::Stand);
+    let mut count: HashMap<u32, usize> = HashMap::new();
+    for &c in &f.px {
+        if c >> 24 == 0xFF {
+            let (r, g, b) = ((c >> 16) & 255, (c >> 8) & 255, c & 255);
+            if r + g + b > 180 {
+                *count.entry(c).or_default() += 1;
+            }
+        }
+    }
+    count.into_iter().max_by_key(|(_, n)| *n).map_or(0xFFF4_A259, |(c, _)| c)
+}
+
 /// The friend as a person: from its photo, else a built-in figure dressed unlike the pet.
 fn friend_character(cfg: &Config, female: bool, photo: Option<&PathBuf>, three_d: bool) -> Character {
     if let Some(p) = photo {
@@ -684,6 +798,7 @@ impl App {
         app.tray.set_tip(&format!("MPets - {}", app.cfg.name));
         app.apply_character();
         app.pet.summon(cx, top as f32);
+        app.net.vip = app.cfg.vip;
         app
     }
 
@@ -944,6 +1059,7 @@ impl App {
         self.tray.set_icon(win::make_icon(&self.ch.icon_pixels()));
         self.tray.set_tip(&format!("MPets - {}", self.cfg.name));
         self.apply_character();
+        self.sync_look_all();
     }
 
     /// Opens one of the tabbed windows (profile, shop, sound, support), then each tab clicked in
@@ -1265,7 +1381,7 @@ impl App {
         if self.net.cinema.as_ref().is_some_and(|c| c.animating()) {
             iv = iv.min(1.0 / 20.0);
         }
-        if self.pads_busy() || self.giant.is_some() || !self.splats.is_empty() || self.glitch.is_some() {
+        if self.pads_busy() || self.giant.is_some() || !self.splats.is_empty() || self.glitch.is_some() || self.mirrors_busy() {
             iv = iv.min(1.0 / 60.0);
         }
         if !self.cracks.is_empty() {
@@ -1341,6 +1457,9 @@ impl App {
             g.event(ev.kind);
             return;
         }
+        if self.mirror_event(&ev, c, now) {
+            return;
+        }
         if let Some(sp) = self.splats.iter_mut().find(|sp| sp.hwnd() == ev.hwnd) {
             sp.event(ev.kind);
             return;
@@ -1370,7 +1489,10 @@ impl App {
                         self.chat(text);
                     }
                 }
-                Some(InputAction::Close) => self.net.chat_to = None,
+                Some(InputAction::Close) => {
+                    self.net.chat_to = None;
+                    self.net.nick_for = None;
+                }
                 None => {}
             }
             return;
@@ -1817,6 +1939,7 @@ impl App {
     fn tick(&mut self, dt: f32) {
         self.update_tick(dt);
         self.lan_tick(dt);
+        self.sync_tick(dt);
         self.steer_tick(dt);
         self.stunt_tick(dt);
         self.hit_tick(dt);
@@ -1839,6 +1962,7 @@ impl App {
                     f.shown = !fs;
                     f.last = None;
                 }
+                self.hide_mirrors();
                 self.pet_shown = !fs && self.pet.visible();
                 if fs {
                     self.prop_views.clear();
@@ -2252,7 +2376,7 @@ impl App {
         if visible {
             let sink = self.pet.sink_px(s).round() as i32;
             let content = Content {
-                key: self.pet.key(),
+                key: self.local_key(self.pet.key()),
                 view: self.ch.view_of(self.pet.yaw),
                 dirt: self.pet.needs.look_dirt(),
                 parts: self
@@ -2322,6 +2446,8 @@ impl App {
                 .unwrap_or(self.world.virt);
             self.speech.layout(head, self.ch.body_px().0 / 2.0, area);
         }
+
+        self.render_mirrors();
 
         if let Some(b) = &mut self.bubble {
             b.present();
@@ -3164,6 +3290,10 @@ impl App {
                 if user && st != pet::Stunt::Throw {
                     g.leave();
                 }
+            } else if self.net.sync.stunt_end.is_some() {
+                if user && st != pet::Stunt::Throw {
+                    self.end_sent_stunt();
+                }
             } else if st == pet::Stunt::Throw && self.splats.len() >= MAX_SPLATS {
                 if user {
                     self.pet_says("Hết phân để ném rồi!".into());
@@ -3182,6 +3312,9 @@ impl App {
             self.giant = None;
             self.pet.stunt_over();
         }
+        if self.net.sync.stunt_end.is_some_and(|end| self.now() > end || self.pet.mode != Mode::Act) {
+            self.end_sent_stunt();
+        }
         let mut splash = false;
         self.splats.retain_mut(|sp| {
             let alive = sp.tick(dt);
@@ -3194,31 +3327,22 @@ impl App {
     }
 
     fn start_stunt(&mut self, st: pet::Stunt, user: bool) {
-        let (bw, bh) = self.ch.body_px();
         let area = self.world.monitor_at(self.pet.x as i32, self.pet.y as i32 - 1).map_or(self.world.virt, |m| m.work);
         let mid = (area.left + area.right) as f32 / 2.0;
         // The hand goes to the far half of the screen.
         let toward = if self.pet.x < mid { 1.0 } else { -1.0 };
-        // The giant arm leaves from the shoulder (or hip) the pet's pose left bare, in one
-        // straight line; else from the tip of its raised hand, hidden under it.
-        let (px, py) = (self.pet.x, self.pet.y);
-        let at = |(x, y): (f32, f32)| (px + toward * x, py - y);
-        let shoulder = match (st, self.pet.human) {
-            (pet::Stunt::Throw, _) => (px + toward * bw * 0.3, py - bh * 0.55),
-            (pet::Stunt::Foot, true) => self.ch.leg_from.map_or((px + toward * bh * 0.12, py - bh * 0.3), at),
-            (pet::Stunt::Foot, false) => (px, py - bh * 0.35),
-            _ => self.ch.reach_from.map_or_else(
-                || {
-                    // A pixel back from the tip, so the arm's thin end hides under the pet's hand.
-                    let (hx, hy) = self.ch.hand_tip(Key::Reach);
-                    let back = self.ch.scale as f32;
-                    (px + toward * (hx - back), py - hy + back)
-                },
-                at,
-            ),
-        };
+        let shoulder = stunt_shoulder(&self.ch, self.pet.human, st, (self.pet.x, self.pet.y), toward);
         let hold = if user { pet::STUNT_HOLD_USER } else { pet::STUNT_HOLD };
         self.pet.act_stunt(st, toward, hold);
+        // With pets of other computers shown here, the trick lands on their screens instead:
+        // here the pet only strikes the pose.
+        if self.synced() {
+            self.send_stunt(st, hold);
+            if let Some(l) = stunt_line(st) {
+                self.pet_says(l.into());
+            }
+            return;
+        }
         match st {
             pet::Stunt::Throw => {
                 let ah = (area.bottom - area.top) as f32;
@@ -3228,76 +3352,16 @@ impl App {
                 self.sound.play(Sfx::Drop);
             }
             _ => {
-                let g = match st {
-                    pet::Stunt::Hi => giant::Gesture::Hi,
-                    pet::Stunt::Fist => giant::Gesture::Fist,
-                    pet::Stunt::Point => giant::Gesture::Point,
-                    pet::Stunt::Shush => giant::Gesture::Shush,
-                    pet::Stunt::Foot => giant::Gesture::Foot,
-                    pet::Stunt::Flex => giant::Gesture::Flex,
-                    pet::Stunt::You => giant::Gesture::You,
-                    pet::Stunt::FingerHeart => giant::Gesture::FingerHeart,
-                    pet::Stunt::Ok => giant::Gesture::Ok,
-                    pet::Stunt::ThumbUp => giant::Gesture::ThumbUp,
-                    pet::Stunt::ThumbDown => giant::Gesture::ThumbDown,
-                    pet::Stunt::Back => giant::Gesture::Back,
-                    pet::Stunt::Bump => giant::Gesture::Punch,
-                    pet::Stunt::Heart => giant::Gesture::Heart,
-                    pet::Stunt::Peace => giant::Gesture::Peace,
-                    _ => giant::Gesture::Spread,
-                };
-                let show = match st {
-                    pet::Stunt::Flowers => giant::Show::Flowers,
-                    _ if self.pet.human => giant::Show::Hand(g),
-                    _ => giant::Show::Paw(g),
-                };
-                let line = match st {
-                    pet::Stunt::Hi => Some("Hi!"),
-                    pet::Stunt::Fist => Some("Cố lên nào!"),
-                    pet::Stunt::Point => Some("Bạn đó!"),
-                    pet::Stunt::Shush => Some("Suỵt!"),
-                    pet::Stunt::Foot => Some("Hihi, chân nè!"),
-                    pet::Stunt::Flex => Some("Khỏe chưa!"),
-                    pet::Stunt::You => Some("Chính bạn đó!"),
-                    pet::Stunt::FingerHeart => Some("Thương bạn!"),
-                    pet::Stunt::Ok => Some("Ổn áp!"),
-                    pet::Stunt::ThumbUp => Some("Tuyệt vời!"),
-                    pet::Stunt::ThumbDown => Some("Chán ghê!"),
-                    pet::Stunt::Back => Some("Bye bye!"),
-                    pet::Stunt::Bump => Some("Bùm!"),
-                    pet::Stunt::Heart => Some("Yêu bạn nhiều!"),
-                    pet::Stunt::Peace => Some("Yeah!"),
-                    _ => None,
-                };
-                if let Some(l) = line {
+                if let Some(l) = stunt_line(st) {
                     self.pet_says(l.into());
                 }
-                let skin = if self.pet.human { giant::HAND_SKIN } else { self.fur_color() };
-                // People's arms come out of their sleeve (or trouser leg): its color, else a
-                // dark red one.
-                let cloth = if st == pet::Stunt::Foot { self.ch.leg_cloth } else { self.ch.reach_cloth };
-                let sleeve = self.pet.human.then(|| cloth.unwrap_or(0xFF8C_2F3A));
-                self.giant = Some(giant::Giant::new(show, area, shoulder, skin, sleeve, hold, self.ch.scale));
+                self.giant = Some(make_giant(&self.ch, self.pet.human, st, (self.pet.x, self.pet.y), toward, area, hold));
             }
         }
         // The pet stays in front of its own arm.
         self.win.keep_on_top();
     }
 
-    /// The most common bright color of the standing pet (its fur).
-    fn fur_color(&self) -> u32 {
-        let f = self.ch.frame(Key::Stand);
-        let mut count: HashMap<u32, usize> = HashMap::new();
-        for &c in &f.px {
-            if c >> 24 == 0xFF {
-                let (r, g, b) = ((c >> 16) & 255, (c >> 8) & 255, c & 255);
-                if r + g + b > 180 {
-                    *count.entry(c).or_default() += 1;
-                }
-            }
-        }
-        count.into_iter().max_by_key(|(_, n)| *n).map_or(0xFFF4_A259, |(c, _)| c)
-    }
 
     fn update_tick(&mut self, dt: f32) {
         self.update_t -= dt;
