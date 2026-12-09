@@ -41,6 +41,8 @@ pub(crate) struct Mirror {
     giant: Option<giant::Giant>,
     /// The copy of what it picked up, held here in its hands.
     held: Option<u32>,
+    /// Its own speech bubble: its user's chat and its lines while we steer it.
+    speech: crate::speech::Speech,
 }
 
 /// Keeping our pet and the room's other pets in step on every screen.
@@ -161,7 +163,7 @@ impl App {
         let old = self.net.sync.mirrors.remove(&from);
         let (x, y, state, held) = old.as_ref().map_or((0.0, 0.0, None, None), |m| (m.x, m.y, m.state, m.held));
         let tag = NameTag::new(&who, 0x8E6BD9, self.win.dpi_scale());
-        let mut m = Mirror { ch, win, tag, human, state, x, y, last: None, pos: (i32::MIN, 0), shown: true, drag: None, giant: None, held };
+        let mut m = Mirror { ch, win, tag, human, state, x, y, last: None, pos: (i32::MIN, 0), shown: true, drag: None, giant: None, held, speech: crate::speech::Speech::new(self.win.dpi_scale()) };
         m.win.set_visible(false);
         m.tag.show(false);
         m.shown = false;
@@ -169,6 +171,18 @@ impl App {
             self.pet_says(format!("{who} đã có mặt trên màn hình!"));
         }
         self.net.sync.mirrors.insert(from, m);
+    }
+
+    /// Shows `text` in a bubble over the pet of member `id` when it is on screen here; false
+    /// when it is not (the caller shows it some other way).
+    pub(crate) fn mirror_says(&mut self, id: u8, text: &str) -> bool {
+        match self.net.sync.mirrors.get_mut(&id) {
+            Some(m) if m.shown && !self.hidden => {
+                m.speech.say(text);
+                true
+            }
+            _ => false,
+        }
     }
 
     /// Shows another name over pet `id` (a nickname given here).
@@ -376,6 +390,7 @@ impl App {
             if m.giant.as_mut().is_some_and(|g| !g.tick(dt)) {
                 m.giant = None;
             }
+            m.speech.update(dt);
             if let Some(id) = m.held {
                 if self.mis.state(id) == Some(mischief::GrabState::Held) {
                     let (x, y) = mirror_hands(m);
@@ -392,6 +407,7 @@ impl App {
         let area = self.home_area();
         self.net.sync.mirrors.values().any(|m| {
             m.giant.is_some()
+                || m.speech.active()
                 || m.state.is_some_and(|s| {
                     let (tx, ty) = place(area, s.at);
                     (tx - m.x).abs() + (ty - m.y).abs() > 0.5
@@ -400,7 +416,9 @@ impl App {
     }
 
     pub(crate) fn hide_mirrors(&mut self) {
+        let k = self.win.dpi_scale();
         for m in self.net.sync.mirrors.values_mut() {
+            m.speech = crate::speech::Speech::new(k);
             m.win.set_visible(false);
             m.tag.show(false);
             m.shown = false;
@@ -410,6 +428,8 @@ impl App {
 
     pub(crate) fn render_mirrors(&mut self) {
         let hidden = self.hidden;
+        let k = self.win.dpi_scale();
+        let area = self.home_area();
         for m in self.net.sync.mirrors.values_mut() {
             let visible = !hidden && m.state.is_some_and(|s| s.visible);
             if visible != m.shown {
@@ -417,6 +437,9 @@ impl App {
                 m.win.set_visible(visible);
                 m.tag.show(visible);
                 m.last = None;
+                if !visible {
+                    m.speech = crate::speech::Speech::new(k);
+                }
             }
             let Some(s) = m.state.filter(|_| visible) else { continue };
             let key: Key = if (s.key as usize) < KEY_COUNT { unsafe { std::mem::transmute::<u8, Key>(s.key) } } else { Key::Stand };
@@ -433,7 +456,12 @@ impl App {
                 m.win.move_to(pos.0, pos.1);
                 m.pos = pos;
             }
-            m.tag.place(m.x, m.y - m.ch.body_px().1 - 6.0);
+            let (bw, bh) = m.ch.body_px();
+            m.tag.place(m.x, m.y - bh - 6.0);
+            if m.speech.active() {
+                // Above the name tag.
+                m.speech.layout((m.x, m.y - bh - 26.0 * k), bw / 2.0, area);
+            }
         }
     }
 

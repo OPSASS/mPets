@@ -481,11 +481,15 @@ impl App {
             Event::Chat { from, text, all } => {
                 let who = self.lan_name(from);
                 let _ = all;
-                self.show_says(format!("{who}: {text}"));
+                if !self.mirror_says(from, &text) {
+                    self.show_says(format!("{who}: {text}"));
+                }
             }
             Event::Say { from, text } => {
                 let who = self.lan_name(from);
-                self.show_says(format!("Pet của {who}: {text}"));
+                if !self.mirror_says(from, &text) {
+                    self.show_says(format!("Pet của {who}: {text}"));
+                }
             }
             Event::Held { from, w, h, boxy, px } => self.mirror_held(from, w, h, boxy, px),
             Event::Order { from, order } => self.remote_order(from, order, now),
