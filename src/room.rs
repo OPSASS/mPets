@@ -12,6 +12,8 @@ use crate::win::{self, Dib, EvKind, PetWindow, WinKind};
 pub enum Choice {
     Host,
     Join { addr: SocketAddr, pin: String },
+    /// The VIP room's PIN with no room picked: join it wherever it is open, else open it here.
+    Vip,
 }
 
 const W: i32 = 280;
@@ -128,7 +130,7 @@ impl Ui {
             let on = focus == Some(f);
             self.panel(r, if on { 0xEEF7FF } else { WHITE }, if on { FOCUS } else { INK });
         }
-        let can_join = pin.len() == 6 && (pick.is_some() || lan::parse_addr(ip).is_some());
+        let can_join = pin.len() == 6 && (pick.is_some() || lan::parse_addr(ip).is_some() || pin == lan::VIP_PIN);
         self.button(JOIN_BTN, hover == Some(Hit::Join), can_join, (YELLOW, 0xFFE590, YELLOW_D));
 
         self.text("Kết nối LAN", 10, 2, self.big, WHITE);
@@ -273,6 +275,7 @@ pub fn run() -> Option<Choice> {
             match addr {
                 _ if pin.len() != 6 => note = "Nhập đủ 6 số mã PIN.".into(),
                 Some(addr) => done = Some(Some(Choice::Join { addr, pin: pin.clone() })),
+                None if pin == lan::VIP_PIN => done = Some(Some(Choice::Vip)),
                 None if ip.is_empty() => note = "Chọn một phòng hoặc nhập IP.".into(),
                 None => note = "IP phải thuộc mạng nội bộ, vd 192.168.1.5".into(),
             }

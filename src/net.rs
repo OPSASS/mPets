@@ -294,6 +294,7 @@ impl App {
                 Ok(l) => self.net.lan = Some(l),
                 Err(e) => win::message(self.win.hwnd, &format!("Không mở được phòng: {e}")),
             },
+            room::Choice::Vip => self.set_vip(true),
             room::Choice::Join { addr, pin } => {
                 self.net.room_pin = Some(pin.clone());
                 self.net.lan = Some(Lan::join(addr, &pin, self.lan_member(), wake));
