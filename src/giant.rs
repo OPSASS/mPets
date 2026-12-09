@@ -74,6 +74,9 @@ pub enum Show {
 /// Seconds to reach out, and to pull back.
 const RISE: f32 = 0.4;
 const SINK: f32 = 0.3;
+/// Pixels across a hand's square canvas: the arm and the hand are drawn that coarse on one grid
+/// and blown up, about two of them to a pixel of the hand art.
+const GRAIN: f32 = 112.0;
 /// Outline of the giant hands, paws and bouquet: a dark reddish brown.
 const INK: u32 = 0xFF5E_3234;
 
@@ -108,8 +111,8 @@ impl Giant {
     #[allow(clippy::too_many_arguments)]
     pub fn new(show: Show, area: RECT, shoulder: (f32, f32), skin: u32, sleeve: Option<u32>, hold: f32, px: usize) -> Giant {
         let (aw, ah) = ((area.right - area.left) as f32, (area.bottom - area.top) as f32);
-        let k = (ah / 1000.0).round().max(1.0) as usize;
         let size = ah * 0.55;
+        let k = ((size * 1.5 / GRAIN).round() as usize).max(1);
         // The hand goes to the middle of the half of the screen away from the pet.
         let right = shoulder.0 < area.left as f32 + aw / 2.0;
         let hx = area.left as f32 + aw * if right { 0.66 } else { 0.34 };
@@ -158,6 +161,7 @@ impl Giant {
     /// `fur`, its cream fur turns that color.
     pub fn picture(&mut self, img: image::RgbaImage, fur: Option<u32>) {
         self.sprite.px = drawn_over(img, self.sprite.w, fur);
+        fit_wrists(&mut self.sprite, self.show);
         self.drawn = -1.0;
     }
 
@@ -781,6 +785,11 @@ fn over(dst: u32, src: u32) -> u32 {
     (ch(24) << 24) | (ch(16) << 16) | (ch(8) << 8) | ch(0)
 }
 
+/// The pixel of a picture at (x, y) px, transparent outside it.
+fn nearest(px: &[u32], w: usize, h: usize, x: f32, y: f32) -> u32 {
+    if x < 0.0 || y < 0.0 || x >= w as f32 || y >= h as f32 { 0 } else { px[y as usize * w + x as usize] }
+}
+
 /// Bilinear sample of a premultiplied picture at (x, y) px (pixel centers at .5).
 fn sample(px: &[u32], w: usize, h: usize, x: f32, y: f32) -> u32 {
     let (x, y) = (x - 0.5, y - 0.5);
@@ -826,9 +835,9 @@ const CUFF: f32 = 0.3;
 /// With `seam`, paints only the inside of its last stretch, fading out at `to`, over the hand
 /// already drawn and only where the hand covers: the wrist then runs into the hand with no
 /// outline across it.
-fn draw_arm(c: &mut Canvas, arm: &Arm, from: P, to: P, s: f32, seam: Option<&Cover>) {
-    let (ra, rb) = (arm.thin, s * 0.17);
-    let lw_end = (s / 48.0).max(1.0);
+fn draw_arm(c: &mut Canvas, arm: &Arm, end: &Wrist, from: P, to: P, s: f32, seam: Option<&Cover>) {
+    let (ra, rb) = (arm.thin.max(0.6), end.r);
+    let lw_end = (s / 40.0).max(1.0);
     let ba = (to.0 - from.0, to.1 - from.1);
     let l2 = (ba.0 * ba.0 + ba.1 * ba.1).max(1e-6);
     let len_ = l2.sqrt();
@@ -839,7 +848,7 @@ fn draw_arm(c: &mut Canvas, arm: &Arm, from: P, to: P, s: f32, seam: Option<&Cov
     let y0 = (from.1.min(to.1) - pad).max(0.0) as usize;
     let x1 = ((from.0.max(to.0) + pad) as usize + 1).min(c.w);
     let y1 = ((from.1.max(to.1) + pad) as usize + 1).min(c.h);
-    let skin_shade = mix(arm.skin, INK, 0.16);
+    let skin_shade = mix(end.skin, end.ink, 0.16);
     let sleeve = arm.sleeve.map(|sl| (sl, mix(sl, INK, 0.3), mix(sl, INK, 0.5)));
     for y in y0..y1 {
         for x in x0..x1 {
@@ -862,7 +871,7 @@ fn draw_arm(c: &mut Canvas, arm: &Arm, from: P, to: P, s: f32, seam: Option<&Cov
             let r = ra + (rb - ra) * t;
             let (ex, ey) = (p.0 - ba.0 * t, p.1 - ba.1 * t);
             let d = ex.hypot(ey) - r;
-            if d > 0.5 {
+            if d > 0.0 || fade_in < 0.5 {
                 continue;
             }
             let lw = 1.0 + (lw_end - 1.0) * t;
@@ -871,16 +880,21 @@ fn draw_arm(c: &mut Canvas, arm: &Arm, from: P, to: P, s: f32, seam: Option<&Cov
             }
             // Across the arm: -1 on its upper edge .. 1 on its lower one.
             let across = (ex * ba.1 - ey * ba.0) / len_ / r.max(0.5) * -down;
-            let shade = ((across - 0.3) / 0.35).clamp(0.0, 1.0);
+            let shaded = across > 0.45;
             let base = match sleeve {
                 Some((sl, sh, cuff)) if t < CUFF => {
-                    if (CUFF - t) * len_ < lw_end * 2.5 { cuff } else { mix(sl, sh, shade) }
+                    if (CUFF - t) * len_ < lw_end * 2.5 {
+                        cuff
+                    } else if shaded {
+                        sh
+                    } else {
+                        sl
+                    }
                 }
-                _ => mix(arm.skin, skin_shade, shade),
+                _ if shaded => skin_shade,
+                _ => end.skin,
             };
-            let col = mix(INK, base, (-d - lw + 0.5).clamp(0.0, 1.0));
-            let o = &mut c.px[y * c.w + x];
-            *o = over(*o, fade(col, (0.5 - d).clamp(0.0, 1.0) * fade_in));
+            c.px[y * c.w + x] = if -d < lw { end.ink } else { base };
         }
     }
 }
@@ -906,6 +920,100 @@ pub(crate) struct Sprite {
     lean: f32,
     /// The arm runs into the hand with no outline across the wrist.
     seam: bool,
+    /// The wrist found in the hand art, which the arm matches.
+    wrist: Option<Wrist>,
+}
+
+/// The end of the arm at the hand: its radius in sprite px, skin and outline.
+#[derive(Clone, Copy)]
+struct Wrist {
+    r: f32,
+    skin: u32,
+    ink: u32,
+}
+
+/// Where the arm meets a hand picture: a little inside its lowest edge (its edge toward the arm
+/// with `side`), one join per separate wrist, with the wrist's half width and the skin and
+/// outline colors found there.
+fn find_wrists(px: &[u32], n: usize, side: bool) -> Option<(Vec<P>, Wrist)> {
+    // `u` runs across the wrist, `v` toward the arm.
+    let pos = |u: usize, v: usize| if side { (n - 1 - v, u) } else { (u, v) };
+    let filled = |u: usize, v: usize| {
+        let (x, y) = pos(u, v);
+        px[y * n + x] >> 24 == 255
+    };
+    let edge = (0..n).rev().find(|&v| (0..n).any(|u| filled(u, v)))?;
+    let depth = (n / 25).max(2);
+    let v = edge.checked_sub(depth)?;
+    let mut runs = Vec::new();
+    let mut u = 0;
+    while u < n {
+        if !filled(u, v) {
+            u += 1;
+            continue;
+        }
+        let a = u;
+        while u < n && filled(u, v) {
+            u += 1;
+        }
+        if u - a >= (n / 20).max(2) {
+            runs.push((a, u));
+        }
+    }
+    if side {
+        // A thumb hanging down the arm's side of a fist is not part of the wrist.
+        for r in &mut runs {
+            r.1 = r.1.min(r.0 + n * 2 / 9);
+        }
+    }
+    if runs.is_empty() {
+        return None;
+    }
+    let mut band = Vec::new();
+    for &(a, b) in &runs {
+        for u in a..b {
+            for vv in v.saturating_sub(depth)..=edge {
+                let (x, y) = pos(u, vv);
+                if px[y * n + x] >> 24 == 255 {
+                    band.push(px[y * n + x]);
+                }
+            }
+        }
+    }
+    let lum = |c: u32| ((c >> 16) & 255) + ((c >> 8) & 255) + (c & 255);
+    let mean = |cs: &mut dyn Iterator<Item = u32>| {
+        let (mut sum, mut k) = ([0u32; 3], 0u32);
+        for c in cs {
+            for (i, v) in sum.iter_mut().enumerate() {
+                *v += (c >> (16 - 8 * i)) & 255;
+            }
+            k += 1;
+        }
+        (k > 0).then(|| 0xFF00_0000 | ((sum[0] / k) << 16) | ((sum[1] / k) << 8) | (sum[2] / k))
+    };
+    // Skin: the bright half of the wrist; outline: what is much darker than it.
+    let top = band.iter().map(|&c| lum(c)).max()?;
+    let skin = mean(&mut band.iter().copied().filter(|&c| lum(c) * 10 >= top * 8))?;
+    let ink = mean(&mut band.iter().copied().filter(|&c| lum(c) * 10 < lum(skin) * 6)).unwrap_or(INK);
+    let r = runs.iter().map(|&(a, b)| (b - a) as f32).sum::<f32>() / runs.len() as f32 * 0.5;
+    let joins = runs
+        .iter()
+        .map(|&(a, b)| {
+            let (x, y) = pos((a + b) / 2, v);
+            (x as f32 + 0.5, y as f32 + 0.5)
+        })
+        .collect();
+    Some((joins, Wrist { r, skin, ink }))
+}
+
+/// Joins the arm to the wrists of the hand art in `sp`, when it has any.
+fn fit_wrists(sp: &mut Sprite, show: Show) {
+    let side = matches!(show, Show::Hand(Gesture::ThumbDown | Gesture::Flex));
+    if let Some((joins, w)) = find_wrists(&sp.px, sp.w, side) {
+        sp.joins = joins;
+        sp.wrist = Some(w);
+        sp.seam = true;
+    }
 }
 
 /// Paws for the gestures: how far each of the four toes is out.
@@ -924,6 +1032,7 @@ fn sprite(show: Show, skin: u32, s: f32) -> Sprite {
     let mut sp = drawn_sprite(show, skin, s);
     if let Some(img) = art_name(show).and_then(|name| crate::mods::art::image(&name)) {
         sp.px = drawn_over(img, sp.w, matches!(show, Show::Paw(_)).then_some(skin));
+        fit_wrists(&mut sp, show);
     }
     sp
 }
@@ -966,7 +1075,7 @@ pub(crate) fn drawn_sprite(show: Show, skin: u32, s: f32) -> Sprite {
             (person_hand(&mut c, ctr, s, g), lean)
         }
     };
-    Sprite { px: c.px, w: n, h: n, s, pivot: at(0.0, 0.95), joins, lean, seam: matches!(show, Show::Hand(_) | Show::Flowers) }
+    Sprite { px: c.px, w: n, h: n, s, pivot: at(0.0, 0.95), joins, lean, seam: matches!(show, Show::Hand(_) | Show::Flowers), wrist: None }
 }
 
 /// Fur of the paws in the art files, turned into each pet's own fur.
@@ -1001,11 +1110,27 @@ fn drawn_over(mut img: image::RgbaImage, n: usize, fur: Option<u32>) -> Vec<u32>
     }
     let (iw, ih) = (img.width() as usize, img.height() as usize);
     let px: Vec<u32> = img.pixels().map(|p| crate::mods::art::premultiply(p.0)).collect();
+    // Each pixel averages the art it covers, then is kept whole or dropped: crisp pixels.
+    let span = |i: usize, len: usize| (i * len / n, ((i + 1) * len).div_ceil(n).max(i * len / n + 1).min(len));
     let mut out = vec![0; n * n];
     for y in 0..n {
+        let (y0, y1) = span(y, ih);
         for x in 0..n {
-            let (qx, qy) = ((x as f32 + 0.5) * iw as f32 / n as f32, (y as f32 + 0.5) * ih as f32 / n as f32);
-            out[y * n + x] = sample(&px, iw, ih, qx, qy);
+            let (x0, x1) = span(x, iw);
+            let mut sum = [0u32; 4];
+            for row in px[y0 * iw..y1 * iw].chunks(iw) {
+                for &c in &row[x0..x1] {
+                    for (i, v) in sum.iter_mut().enumerate() {
+                        *v += (c >> (24 - 8 * i)) & 255;
+                    }
+                }
+            }
+            let k = ((y1 - y0) * (x1 - x0)) as u32;
+            let a = sum[0] / k;
+            if a >= 128 {
+                let ch = |v: u32| (v * 255 / sum[0].max(1)).min(255);
+                out[y * n + x] = 0xFF00_0000 | (ch(sum[1]) << 16) | (ch(sum[2]) << 8) | ch(sum[3]);
+            }
         }
     }
     out
@@ -1022,8 +1147,9 @@ fn draw_frame(cv: &mut Canvas, sp: &Sprite, arm: &Arm, from: P, c: P, s: f32, ti
         let (x, y) = ((q.0 - sp.pivot.0) * k * side, (q.1 - sp.pivot.1) * k);
         (wrist.0 + x * cs - y * sn, wrist.1 + x * sn + y * cs)
     };
+    let end = sp.wrist.map_or(Wrist { r: s * 0.17, skin: arm.skin, ink: INK }, |w| Wrist { r: w.r * k, ..w });
     for &j in &sp.joins {
-        draw_arm(cv, arm, from, fwd(j), s, None);
+        draw_arm(cv, arm, &end, from, fwd(j), s, None);
     }
     let corners = [(0.0, 0.0), (sp.w as f32, 0.0), (0.0, sp.h as f32), (sp.w as f32, sp.h as f32)].map(fwd);
     let lo = |f: fn(&P) -> f32| corners.iter().map(f).fold(f32::MAX, f32::min);
@@ -1038,7 +1164,7 @@ fn draw_frame(cv: &mut Canvas, sp: &Sprite, arm: &Arm, from: P, c: P, s: f32, ti
             let (dx, dy) = (x as f32 + 0.5 - wrist.0, y as f32 + 0.5 - wrist.1);
             let (lx, ly) = (dx * cs + dy * sn, -dx * sn + dy * cs);
             let q = (sp.pivot.0 + lx * side / k, sp.pivot.1 + ly / k);
-            let src = sample(&sp.px, sp.w, sp.h, q.0, q.1);
+            let src = nearest(&sp.px, sp.w, sp.h, q.0, q.1);
             if src != 0 {
                 cover.a[(y - y0) * cover.w + x - x0] = (src >> 24) as f32 / 255.0;
                 let o = &mut cv.px[y * cv.w + x];
@@ -1048,7 +1174,7 @@ fn draw_frame(cv: &mut Canvas, sp: &Sprite, arm: &Arm, from: P, c: P, s: f32, ti
     }
     if sp.seam {
         for &j in &sp.joins {
-            draw_arm(cv, arm, from, fwd(j), s, Some(&cover));
+            draw_arm(cv, arm, &end, from, fwd(j), s, Some(&cover));
         }
     }
 }
@@ -1660,7 +1786,7 @@ fn head_sprite(face: &(Vec<u32>, usize, usize), s: f32) -> Sprite {
             *o = over(*o, src);
         }
     }
-    Sprite { px: c.px, w: n, h: n, s, pivot: at(0.0, 0.95), joins: Vec::new(), lean: 0.0, seam: false }
+    Sprite { px: c.px, w: n, h: n, s, pivot: at(0.0, 0.95), joins: Vec::new(), lean: 0.0, seam: false, wrist: None }
 }
 
 #[cfg(test)]
@@ -1677,14 +1803,17 @@ mod tests {
     }
 
     /// A scene of `w` x `h` px: the arm from the bottom left corner, `None` the splat.
+    /// Drawn on the coarse grid the app uses, then blown up.
     fn scene(show: Option<Show>, w: usize, h: usize) -> Vec<u32> {
         let Some(show) = show else { return draw_splat(w, h) };
-        let (from, to, s) = ((w as f32 * 0.06, h as f32 * 0.94), (w as f32 * 0.6, h as f32 * 0.47), h as f32 * 0.6);
+        let k = ((h as f32 * 0.6 * 1.5 / GRAIN).round() as usize).max(1);
+        let (lw, lh) = (w / k, h / k);
+        let (from, to, s) = ((lw as f32 * 0.06, lh as f32 * 0.94), (lw as f32 * 0.6, lh as f32 * 0.47), lh as f32 * 0.6);
         let (skin, sleeve) = if matches!(show, Show::Paw(_)) { (0xFFF7_E6D2, None) } else { (HAND_SKIN, Some(0xFF8C_2F3A)) };
-        let arm = Arm { skin: if show == Show::Flowers { FLOWER_SKIN } else { skin }, sleeve, thin: 3.0 };
-        let mut cv = Canvas::new(w, h, 1.0);
+        let arm = Arm { skin: if show == Show::Flowers { FLOWER_SKIN } else { skin }, sleeve, thin: 1.0 };
+        let mut cv = Canvas::new(lw, lh, 1.0);
         draw_frame(&mut cv, &sprite(show, skin, s), &arm, from, to, s, 0.0);
-        cv.px
+        (0..w * h).map(|i| cv.px[((i / w) / k).min(lh - 1) * lw + ((i % w) / k).min(lw - 1)]).collect()
     }
 
     /// Writes premultiplied pixels into `img` at (x0, y0), over its background.
@@ -1716,7 +1845,7 @@ mod tests {
     #[ignore]
     fn giant_preview() {
         let dir = std::env::var("MPETS_PREVIEW").expect("MPETS_PREVIEW");
-        let (w, h) = (320usize, 240usize);
+        let (w, h) = (480usize, 360usize);
         let cols = 8;
         let all = shows();
         let rows = all.len().div_ceil(cols);

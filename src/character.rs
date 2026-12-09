@@ -914,7 +914,7 @@ fn glyph(g: Glyph) -> &'static [&'static str] {
         Glyph::Zed => &["BBBB", "..B.", ".B..", "BBBB"],
         Glyph::Bang => &[".K.", "KYK", "KYK", "KYK", ".K.", "KYK", ".K."],
         Glyph::Coin => &[".KKK.", "KYYYK", "KYHYK", "KYYYK", ".KKK."],
-        Glyph::Anger => &["RR.RR", "R...R", ".....", "R...R", "RR.RR"],
+        Glyph::Anger => &[".R.R.", "RR.RR", ".....", "RR.RR", ".R.R."],
         Glyph::Bubble => &[".BB.", "BH.B", "B..B", ".BB."],
         Glyph::Drop => &[".B.", "BBB", ".B."],
         Glyph::Fish => &["..KKK.K", ".KUUUKK", "KUHUUUK", ".KUUUKK", "..KKK.K"],

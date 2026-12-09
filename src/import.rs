@@ -7,6 +7,7 @@ use windows_sys::Win32::Graphics::Gdi::{HDC, HFONT};
 use crate::character::{Character, Key};
 use crate::mods::Base;
 use crate::setup::{blend, BG, GREEN, GREEN_D, INK, PINK, PINK_D, PINK_L, RED, SKY, SKY_D, SOFT, WHITE, YELLOW, YELLOW_D};
+use crate::tabs::{Switch, Tab, TabRow};
 use crate::win::{self, Dib, EvKind, PetWindow, WinKind};
 
 /// What the user picked in the import window.
@@ -137,7 +138,16 @@ struct Fonts {
 }
 
 impl Layout {
-    fn new(dc: HDC, f: &Fonts) -> Self {
+    /// The layout at most `max_h` units tall: the prompt box shrinks (and scrolls) to fit.
+    fn new(dc: HDC, f: &Fonts, max_h: i32) -> Self {
+        let lay = Layout::with_prompt(dc, f, None);
+        if lay.h <= max_h {
+            return lay;
+        }
+        Layout::with_prompt(dc, f, Some((lay.prompt.3 - (lay.h - max_h)).max(60)))
+    }
+
+    fn with_prompt(dc: HDC, f: &Fonts, cap: Option<i32>) -> Self {
         let tall = |s: &str, font: HFONT, w: i32| win::measure_text(dc, font, s, w).1;
         let full = W - 24;
         let tabs = [(12, 44, 42, 18), (58, 44, 42, 18), (104, 44, 84, 18)];
@@ -149,7 +159,8 @@ impl Layout {
         y += step1.3 + 3;
         let text_w = full - 8;
         let sheets = Base::ALL.iter().map(|&b| tall(&sheet_prompt(b), f.small, text_w));
-        let prompt_h = (0..8).map(|i| tall(&prompt(i & 1 != 0, i & 2 != 0, i & 4 != 0), f.small, text_w)).chain(sheets).max().unwrap_or(60) + 8;
+        let full_h = (0..8).map(|i| tall(&prompt(i & 1 != 0, i & 2 != 0, i & 4 != 0), f.small, text_w)).chain(sheets).max().unwrap_or(60) + 8;
+        let prompt_h = cap.map_or(full_h, |c| c.min(full_h));
         let prompt = (12, y, full, prompt_h);
         y += prompt_h + 6;
         let copy = (W - 104, y, 92, 18);
@@ -231,6 +242,9 @@ struct Ui {
     f: Fonts,
     lay: Layout,
     logo: (usize, usize, Vec<u32>),
+    /// The row of tabs, when opened as one of the tabbed windows.
+    tabs: Option<TabRow>,
+    tab_hover: Option<Tab>,
 }
 
 struct State {
@@ -242,6 +256,8 @@ struct State {
     real: bool,
     copied: Option<Instant>,
     saved: Option<Instant>,
+    /// How far the prompt is scrolled up, in units.
+    scroll: i32,
 }
 
 impl State {
@@ -283,6 +299,13 @@ impl Ui {
         self.text(s, (x + (w - tw) / 2, y + (h - th) / 2, tw + 2, th), font, color);
     }
 
+    /// Units of the current prompt hidden below its box.
+    fn prompt_overflow(&self, st: &State) -> i32 {
+        let pr = self.lay.prompt;
+        let tall = win::measure_text(self.dib.dc(), self.f.small, &st.prompt(), pr.2 - 14).1;
+        (tall - (pr.3 - 7)).max(0)
+    }
+
     fn draw(&mut self, st: &State, hover: Option<Hit>) {
         let l = &self.lay;
         let h = l.h;
@@ -300,6 +323,9 @@ impl Ui {
                 Ui::rect(px, x, 31, 4, 2, PINK_L);
             }
             Ui::panel(px, (W - 22, 7, 15, 15), if hover == Some(Hit::Close) { RED } else { PINK_L }, INK, None);
+            if let Some(t) = &self.tabs {
+                t.paint(px, W, self.tab_hover);
+            }
             for (i, r) in l.tabs.iter().enumerate() {
                 let on = tab_of(st) == i;
                 Ui::panel(px, *r, if on { YELLOW } else { WHITE }, INK, Some(if on { YELLOW_D } else { 0xE8D8B8 }));
@@ -328,8 +354,13 @@ impl Ui {
         }
         let (font, small, bold, big) = (self.f.font, self.f.small, self.f.bold, self.f.big);
         let l = &self.lay;
-        self.text("Tạo nhân vật bằng AI", (38, 2, 260, 18), big, WHITE);
-        self.text("Nhờ ChatGPT / Gemini vẽ, rồi nhập vào MPets", (38, 19, 280, 14), font, INK);
+        if let Some(t) = &self.tabs {
+            self.text("Nhân vật AI", (38, 2, 260, 18), big, WHITE);
+            t.label(self.dib.dc(), font);
+        } else {
+            self.text("Tạo nhân vật bằng AI", (38, 2, 260, 18), big, WHITE);
+            self.text("Nhờ ChatGPT / Gemini vẽ, rồi nhập vào MPets", (38, 19, 280, 14), font, INK);
+        }
         self.text("×", (W - 18, 6, 12, 14), bold, INK);
         self.center("2D", l.tabs[0], bold, INK);
         self.center("3D", l.tabs[1], bold, INK);
@@ -350,7 +381,19 @@ impl Ui {
         }
         self.text(if st.sheet { STEP1_SHEET } else { STEP1 }, l.step1, bold, INK);
         let pr = l.prompt;
-        self.text(&st.prompt(), (pr.0 + 4, pr.1 + 4, pr.2 - 8, pr.3 - 6), small, INK);
+        let over = self.prompt_overflow(st);
+        let tw = if over > 0 { pr.2 - 14 } else { pr.2 - 8 };
+        let box_ = RECT { left: pr.0 + 4, top: pr.1 + 4, right: pr.0 + 4 + tw, bottom: pr.1 + pr.3 - 3 };
+        win::draw_text_scrolled(self.dib.dc(), small, &st.prompt(), box_, INK, st.scroll);
+        if over > 0 {
+            // A thin bar on the right shows how much is hidden and where the view is.
+            let track = pr.3 - 8;
+            let thumb = (track * (pr.3 - 7) / (pr.3 - 7 + over)).max(10);
+            let at = (track - thumb) * st.scroll / over;
+            let px = self.dib.buffer();
+            Ui::rect(px, pr.0 + pr.2 - 7, pr.1 + 4, 3, track, 0xEFE3CC);
+            Ui::rect(px, pr.0 + pr.2 - 7, pr.1 + 4 + at, 3, thumb, SOFT);
+        }
         let copied = st.copied.is_some_and(|t| t.elapsed() < Duration::from_secs(2));
         let c = l.copy;
         self.center(if copied { "ĐÃ CHÉP!" } else { "SAO CHÉP" }, (c.0, c.1, c.2, c.3 - 2), bold, INK);
@@ -395,11 +438,13 @@ fn tab_of(st: &State) -> usize {
 
 /// The "create a character with AI" window. Returns the downloaded image the user picked.
 /// `base` is the figure the pose sheet tab starts on (the pet's own).
-pub fn run(human: bool, base: Base) -> Option<Request> {
-    run_tab(human, 0, base)
+/// The window on its own (`at` None, no tabs) or as the AI tab of the tabbed windows, opened
+/// where the last one was centered.
+pub fn run(human: bool, base: Base, tabbed: bool, at: Option<(i32, i32)>) -> (Option<Request>, Switch) {
+    run_tab(human, 0, base, tabbed, at)
 }
 
-fn run_tab(human: bool, tab: u8, base: Base) -> Option<Request> {
+fn run_tab(human: bool, tab: u8, base: Base, tabbed: bool, at: Option<(i32, i32)>) -> (Option<Request>, Switch) {
     let dib = Dib::new(W, MAX_H);
     let f = Fonts {
         font: win::pixel_font(10, false),
@@ -407,19 +452,23 @@ fn run_tab(human: bool, tab: u8, base: Base) -> Option<Request> {
         bold: win::pixel_font(10, true),
         big: win::pixel_font(15, true),
     };
-    let lay = Layout::new(dib.dc(), &f);
-    let p = fit_scale(W, lay.h);
+    // The same pixel size as the other windows; the prompt box gives way to fit the screen.
     let area = win::work_area();
+    let p = crate::tabs::scale();
+    let lay = Layout::new(dib.dc(), &f, ((area.bottom - area.top - 16) / p).min(MAX_H));
+    let p = p.min(fit_scale(W, lay.h));
     let (sw, sh) = (W * p, lay.h * p);
-    let (mut wx, mut wy) = ((area.left + area.right - sw) / 2, (area.top + area.bottom - sh) / 2);
+    let (mut wx, mut wy) = crate::tabs::origin(at, sw, sh);
     let mut window = PetWindow::create(WinKind::Dialog);
     window.set_title("MPets - Nhân vật");
     window.resize(sw, sh);
     let hwnd = window.hwnd as usize;
     let logo = Character::cat(0).mini(Key::Happy, 28 * p as usize);
-    let mut ui = Ui { win: window, dib, p, f, lay, logo };
+    let tabs = tabbed.then(|| TabRow::new(dib.dc(), f.font, 38, Tab::Ai));
+    let mut ui = Ui { win: window, dib, p, f, lay, logo, tabs, tab_hover: None };
+    let mut switch = None;
     let base = Base::ALL.iter().position(|&b| b == base).unwrap_or(0);
-    let mut st = State { three_d: tab == 1, sheet: tab == 2, base, human, real: false, copied: None, saved: None };
+    let mut st = State { three_d: tab == 1, sheet: tab == 2, base, human, real: false, copied: None, saved: None, scroll: 0 };
     let mut others = Vec::new();
     let mut drag: Option<(f32, f32)> = None;
     let mut hover = None;
@@ -440,6 +489,10 @@ fn run_tab(human: bool, tab: u8, base: Base) -> Option<Request> {
             }
             dirty = true;
             match ev.kind {
+                EvKind::LDown if ui.tabs.as_ref().and_then(|t| t.hit(ux, uy)).is_some() => {
+                    switch = ui.tabs.as_ref().and_then(|t| t.hit(ux, uy)).map(|t| (t, (wx + sw / 2, wy + sh / 2)));
+                    done = Some(None);
+                }
                 EvKind::LDown => match ui.lay.hit(ux, uy, st.sheet) {
                     Some(Hit::Header) => drag = Some((c.0 - wx as f32, c.1 - wy as f32)),
                     Some(Hit::Close) => done = Some(None),
@@ -476,17 +529,22 @@ fn run_tab(human: bool, tab: u8, base: Base) -> Option<Request> {
                         ui.win.move_to(wx, wy);
                     }
                 }
+                EvKind::Wheel(d) if inside(ui.lay.prompt, ux, uy) => st.scroll -= d as i32 * 30 / 120,
                 EvKind::LUp | EvKind::CaptureLost => drag = None,
                 EvKind::Escape | EvKind::Close => done = Some(None),
                 _ => {}
             }
         }
+        let over = ui.prompt_overflow(&st);
+        st.scroll = st.scroll.clamp(0, over);
         if let Some(r) = done {
             break r;
         }
         let h = ui.lay.hit(ux, uy, st.sheet).filter(|h| *h != Hit::Header);
-        if h != hover {
+        let th = ui.tabs.as_ref().and_then(|t| t.hit(ux, uy));
+        if h != hover || th != ui.tab_hover {
             hover = h;
+            ui.tab_hover = th;
             dirty = true;
         }
         if st.copied.is_some_and(|t| t.elapsed() > Duration::from_secs(2)) {
@@ -513,7 +571,7 @@ fn run_tab(human: bool, tab: u8, base: Base) -> Option<Request> {
     }
     drop(ui);
     win::requeue(others);
-    result
+    (result, switch)
 }
 
 #[cfg(test)]
@@ -532,7 +590,7 @@ mod tests {
     #[test]
     fn layout_keeps_every_block_apart_and_reachable() {
         let dib = Dib::new(W, MAX_H);
-        let l = Layout::new(dib.dc(), &fonts());
+        let l = Layout::new(dib.dc(), &fonts(), MAX_H);
         // Top to bottom without overlaps.
         let blocks = [l.step1, l.prompt, l.note, l.step2, l.chatgpt, l.step3, l.pick];
         for w in blocks.windows(2) {
@@ -568,7 +626,7 @@ mod tests {
             );
         }
         let dib = Dib::new(W, MAX_H);
-        let h = Layout::new(dib.dc(), &fonts()).h;
+        let h = Layout::new(dib.dc(), &fonts(), MAX_H).h;
         for (name, tab) in [("import_2d", 0u8), ("import_3d", 1), ("import_sheet", 2)] {
             let dir = dir.clone();
             let shot = std::thread::spawn(move || {
@@ -592,7 +650,7 @@ mod tests {
                     keybd_event(VK_ESCAPE as u8, 0, KEYEVENTF_KEYUP, 0);
                 }
             });
-            assert!(run_tab(true, tab, Base::ALL[2]).is_none());
+            assert!(run_tab(true, tab, Base::ALL[2], false, None).0.is_none());
             shot.join().unwrap();
         }
     }

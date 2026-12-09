@@ -14,6 +14,8 @@ const FX_GIANT: u8 = 1;
 const FX_THROW: u8 = 2;
 const FX_HIT: u8 = 3;
 const FX_LEAVE: u8 = 4;
+/// What our pet held is dropped, thrown at this speed (logical px a second, i16 each).
+const FX_DROP: u8 = 5;
 /// Trick code of the bouquet (the hand gestures go by their index in `Stunt::GESTURES`).
 const FLOWERS: u8 = 100;
 /// Drag phases (see `lan::Event::Drag`).
@@ -37,6 +39,8 @@ pub(crate) struct Mirror {
     /// Carried by our user: cursor minus feet, and when its place last went out.
     drag: Option<((f32, f32), f64)>,
     giant: Option<giant::Giant>,
+    /// The copy of what it picked up, held here in its hands.
+    held: Option<u32>,
 }
 
 /// Keeping our pet and the room's other pets in step on every screen.
@@ -50,6 +54,8 @@ pub(crate) struct Sync {
     /// Our pet's giant hand, out on the other screens, is due back then; its pose here ends
     /// with it.
     pub stunt_end: Option<f64>,
+    /// What our pet holds, as last shown to the room.
+    held_sent: Option<u32>,
 }
 
 fn trick_code(st: pet::Stunt) -> Option<u8> {
@@ -64,6 +70,13 @@ fn trick_of(code: u8) -> Option<pet::Stunt> {
         return Some(pet::Stunt::Flowers);
     }
     pet::Stunt::GESTURES.get(code as usize).copied()
+}
+
+/// Where a pet of another computer holds what it picked up: in front, at chest height.
+fn mirror_hands(m: &Mirror) -> (f32, f32) {
+    let (bw, bh) = m.ch.body_px();
+    let dir = if m.state.is_some_and(|s| s.yaw.cos() < 0.0) { -1.0 } else { 1.0 };
+    (m.x + dir * bw * 0.3, m.y - bh * 0.25)
 }
 
 fn unit(area: RECT, p: (f32, f32)) -> (f32, f32) {
@@ -107,7 +120,11 @@ impl App {
     /// Our look goes to members who have not had it, and pets that left are taken away.
     pub(crate) fn sync_members(&mut self, ids: &[u8], me: u8) {
         let s = &mut self.net.sync;
-        s.mirrors.retain(|id, _| ids.contains(id));
+        for (_, m) in s.mirrors.extract_if(|id, _| !ids.contains(id)) {
+            if let Some(h) = m.held {
+                self.mis.discard(h);
+            }
+        }
         s.looked.retain(|id| ids.contains(id));
         let new: Vec<u8> = ids.iter().copied().filter(|id| *id != me && !s.looked.contains(id)).collect();
         if new.is_empty() {
@@ -142,9 +159,9 @@ impl App {
         win.resize(w as i32, h as i32);
         let human = matches!(kind, Companion::Person { .. });
         let old = self.net.sync.mirrors.remove(&from);
-        let (x, y, state) = old.as_ref().map_or((0.0, 0.0, None), |m| (m.x, m.y, m.state));
+        let (x, y, state, held) = old.as_ref().map_or((0.0, 0.0, None, None), |m| (m.x, m.y, m.state, m.held));
         let tag = NameTag::new(&who, 0x8E6BD9, self.win.dpi_scale());
-        let mut m = Mirror { ch, win, tag, human, state, x, y, last: None, pos: (i32::MIN, 0), shown: true, drag: None, giant: None };
+        let mut m = Mirror { ch, win, tag, human, state, x, y, last: None, pos: (i32::MIN, 0), shown: true, drag: None, giant: None, held };
         m.win.set_visible(false);
         m.tag.show(false);
         m.shown = false;
@@ -183,6 +200,15 @@ impl App {
         let area = self.home_area();
         let hidden = self.hidden;
         let Some(m) = self.net.sync.mirrors.get_mut(&from) else { return };
+        if d.first() == Some(&FX_DROP) {
+            if let Some(id) = m.held.take() {
+                let v = |i: usize| d.get(i..i + 2).map_or(0.0, |b| i16::from_le_bytes([b[0], b[1]]) as f32);
+                let k = self.win.dpi_scale();
+                self.mis.keep(id);
+                self.mis.release(id, v(1) * k, v(3) * k);
+            }
+            return;
+        }
         if hidden || !m.shown {
             return;
         }
@@ -231,6 +257,46 @@ impl App {
         }
     }
 
+    /// Another pet picked up a bit of its screen: a copy of it goes into its hands here.
+    pub(crate) fn mirror_held(&mut self, from: u8, w: usize, h: usize, boxy: bool, px: Vec<u32>) {
+        let Some(m) = self.net.sync.mirrors.get_mut(&from) else { return };
+        if let Some(old) = m.held.take() {
+            self.mis.discard(old);
+        }
+        if self.hidden || !m.shown {
+            return;
+        }
+        let (x, y) = mirror_hands(m);
+        let el = mischief::Element::floating(x as i32 - w as i32 / 2, y as i32 - h as i32, w, h, px, boxy);
+        let id = self.mis.add(el);
+        self.mis.pick(id);
+        self.mis.hold_at(id, x, y);
+        m.held = Some(id);
+    }
+
+    /// What our pet picks up shows in its hands on the other screens, and goes down there
+    /// when it lets go.
+    fn sync_held(&mut self) {
+        let held = self.pet.held.filter(|&id| self.mis.state(id) == Some(mischief::GrabState::Held));
+        if held == self.net.sync.held_sent {
+            return;
+        }
+        let Some(lan) = &self.net.lan else { return };
+        if let Some(old) = self.net.sync.held_sent {
+            let k = self.win.dpi_scale().max(0.1);
+            let (vx, vy) = self.mis.velocity(old);
+            let mut d = vec![FX_DROP];
+            for v in [vx / k, vy / k] {
+                d.extend_from_slice(&(v.clamp(-32000.0, 32000.0) as i16).to_le_bytes());
+            }
+            lan.effect(d);
+        }
+        if let Some(e) = held.and_then(|id| self.mis.element(id)) {
+            lan.held(e.w, e.h, e.boxy, &e.sprite);
+        }
+        self.net.sync.held_sent = held;
+    }
+
     /// Our pet's trick shows on the other screens; here it holds the pose until the hand is
     /// due back.
     pub(crate) fn send_stunt(&mut self, st: pet::Stunt, hold: f32) {
@@ -268,9 +334,12 @@ impl App {
     /// moves their giant hands along.
     pub(crate) fn sync_tick(&mut self, dt: f32) {
         if self.net.lan.as_ref().is_none_or(|l| l.me == 0) {
-            if !self.net.sync.mirrors.is_empty() {
-                self.net.sync.mirrors.clear();
+            for (_, m) in self.net.sync.mirrors.drain() {
+                if let Some(h) = m.held {
+                    self.mis.discard(h);
+                }
             }
+            self.net.sync.held_sent = None;
             return;
         }
         let now = self.now();
@@ -291,6 +360,7 @@ impl App {
             }
             self.net.sync.sent = Some((st, now));
         }
+        self.sync_held();
         let area = self.home_area();
         let ease = 1.0 - (-dt * 14.0).exp();
         for m in self.net.sync.mirrors.values_mut() {
@@ -305,6 +375,14 @@ impl App {
             }
             if m.giant.as_mut().is_some_and(|g| !g.tick(dt)) {
                 m.giant = None;
+            }
+            if let Some(id) = m.held {
+                if self.mis.state(id) == Some(mischief::GrabState::Held) {
+                    let (x, y) = mirror_hands(m);
+                    self.mis.hold_at(id, x, y);
+                } else {
+                    m.held = None;
+                }
             }
         }
     }

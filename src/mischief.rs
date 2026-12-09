@@ -19,7 +19,8 @@ const SNAP: f32 = 40.0;
 const RETURN_TIME: f32 = 0.8;
 
 /// Captures a screen region (screen coordinates). Pixels are 0xAARRGGBB, alpha = 255.
-/// The capture stays in RAM only; it is never saved or sent anywhere.
+/// The capture stays in RAM only and is never saved. Only a bit the pet picks up is shown to
+/// the members of a LAN room.
 pub fn capture(r: RECT) -> Option<Vec<u32>> {
     let (w, h) = (r.right - r.left, r.bottom - r.top);
     if w <= 0 || h <= 0 {
@@ -84,6 +85,28 @@ pub struct Element {
 }
 
 impl Element {
+    /// A copy shown away from where it was taken (a pet of another computer picked it up):
+    /// nothing to hide or watch on this screen.
+    pub fn floating(x0: i32, y0: i32, w: usize, h: usize, sprite: Vec<u32>, boxy: bool) -> Element {
+        Element {
+            x0,
+            y0,
+            w,
+            h,
+            sprite,
+            patch_x: x0,
+            patch_y: y0,
+            patch_w: 0,
+            patch_h: 0,
+            patch: Vec::new(),
+            check_rect: RECT { left: 0, top: 0, right: 0, bottom: 0 },
+            check: Vec::new(),
+            boxy,
+            corner: None,
+            kind: if boxy { Kind::Button } else { Kind::Text },
+        }
+    }
+
     pub fn rect(&self) -> RECT {
         RECT {
             left: self.patch_x,
@@ -571,6 +594,14 @@ impl Mischief {
             .iter()
             .find(|g| g.id == id && !g.dead)
             .map(|g| (g.state, g.x, g.y, g.el.w as f32 / 2.0))
+    }
+
+    pub fn element(&self, id: u32) -> Option<&Element> {
+        self.grabs.iter().find(|g| g.id == id && !g.dead).map(|g| &g.el)
+    }
+
+    pub fn velocity(&self, id: u32) -> (f32, f32) {
+        self.grabs.iter().find(|g| g.id == id && !g.dead).map_or((0.0, 0.0), |g| (g.vx, g.vy))
     }
 
     pub fn pick(&mut self, id: u32) {

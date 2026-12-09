@@ -124,6 +124,8 @@ pub(crate) struct Net {
     pub chat_to: Option<u8>,
     /// The member whose pet the typed text names (a nickname), while the bubble is open for it.
     pub nick_for: Option<u8>,
+    /// The member steering our pet and when its last order came: our pet's lines go to them.
+    pub steered: Option<(u8, f64)>,
     pub visitor: Option<Visitor>,
     /// Our pet is over at this member's screen until this time.
     pub away: Option<(u8, f64)>,
@@ -463,8 +465,13 @@ impl App {
             Event::Chat { from, text, all } => {
                 let who = self.lan_name(from);
                 let _ = all;
-                self.pet_says(format!("{who}: {text}"));
+                self.show_says(format!("{who}: {text}"));
             }
+            Event::Say { from, text } => {
+                let who = self.lan_name(from);
+                self.show_says(format!("Pet của {who}: {text}"));
+            }
+            Event::Held { from, w, h, boxy, px } => self.mirror_held(from, w, h, boxy, px),
             Event::Order { from, order } => self.remote_order(from, order, now),
             Event::Movie { from, url, delay_ms } => {
                 // Each computer decides: a note with a tick to watch and a cross to skip.
@@ -528,6 +535,10 @@ impl App {
         let who = self.lan_name(from);
         // Whoever did this hears how our pet reacts for a few seconds.
         self.net.echo = Some((from, now + 3.0, 0, None));
+        let steering = matches!(order, ORDER_LEFT..=ORDER_PUNCH) || (ORDER_GESTURE..ORDER_GESTURE + Stunt::GESTURES.len() as u16).contains(&order);
+        if steering && order != ORDER_FLOWERS {
+            self.net.steered = Some((from, now));
+        }
         match order {
             o if (ORDER_PRANK..ORDER_PRANK + PRANKS.len() as u16).contains(&o) => {
                 let i = o - ORDER_PRANK;
@@ -536,7 +547,7 @@ impl App {
                 }
                 self.pet.prank(i as u8, &mut self.props, &mut self.mis);
                 self.show_emote(Emote::Laugh);
-                self.pet_says(format!("{who} xúi mình {} nè, hihi!", PRANKS[i as usize]));
+                self.show_says(format!("{who} xúi mình {} nè, hihi!", PRANKS[i as usize]));
             }
             ORDER_LEFT => self.pet.steer_step(-1.0, 0.0, REMOTE_STEP),
             ORDER_RIGHT => self.pet.steer_step(1.0, 0.0, REMOTE_STEP),
@@ -558,16 +569,16 @@ impl App {
                 self.pet.brain.like(-3.0);
                 self.pet.needs.bump(-5.0);
                 self.show_emote(Emote::Angry);
-                self.pet_says(format!("Pet của {who} đánh mình văng đi, đau quá!"));
+                self.show_says(format!("Pet của {who} đánh mình văng đi, đau quá!"));
             }
             ORDER_FLOWERS => {
                 self.pet.want_stunt(Stunt::Flowers, &mut self.props, &mut self.mis);
-                self.pet_says(format!("{who} gửi tặng bạn bó hoa nè!"));
+                self.show_says(format!("{who} gửi tặng bạn bó hoa nè!"));
             }
             ORDER_PET => {
                 self.pet.set_happy(2.0);
                 self.show_emote(Emote::Love);
-                self.pet_says(format!("{who} vuốt ve mình!"));
+                self.show_says(format!("{who} vuốt ve mình!"));
             }
             ORDER_HEART => {
                 self.show_emote(Emote::Heart);
@@ -575,17 +586,17 @@ impl App {
                     self.net.heart_t = now + 60.0;
                     self.pet.brain.like(1.0);
                 }
-                self.pet_says(format!("{who} thả tim cho mình!"));
+                self.show_says(format!("{who} thả tim cho mình!"));
             }
             o if (ORDER_EMOTE..ORDER_EMOTE + Emote::ALL.len() as u16).contains(&o) => {
                 if let Some(e) = Emote::from_index((o - ORDER_EMOTE) as usize) {
                     self.show_emote(e);
-                    self.pet_says(format!("{who}: {}", e.name()));
+                    self.show_says(format!("{who}: {}", e.name()));
                 }
             }
             o => {
                 if let Some((id, label)) = REMOTE.iter().find(|(id, _)| *id == o as u32) {
-                    self.pet_says(format!("{who} bảo: {}", label.to_lowercase()));
+                    self.show_says(format!("{who} bảo: {}", label.to_lowercase()));
                     self.act(*id);
                 }
             }

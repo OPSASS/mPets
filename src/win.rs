@@ -527,6 +527,16 @@ pub fn draw_text(dc: HDC, font: HFONT, text: &str, r: RECT, rgb: u32) {
     }
 }
 
+/// Like `draw_text`, the text moved up by `dy` px and cut off at the edges of `r`.
+pub fn draw_text_scrolled(dc: HDC, font: HFONT, text: &str, r: RECT, rgb: u32, dy: i32) {
+    unsafe {
+        let saved = SaveDC(dc);
+        IntersectClipRect(dc, r.left, r.top, r.right, r.bottom);
+        draw_text(dc, font, text, RECT { top: r.top - dy, bottom: r.bottom - dy + 100_000, ..r }, rgb);
+        RestoreDC(dc, saved);
+    }
+}
+
 pub fn delete_font(f: HFONT) {
     unsafe { DeleteObject(f) };
 }

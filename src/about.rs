@@ -41,7 +41,7 @@ const QR_ROWS: [u64; 41] = [
 ];
 
 /// Window size in pixel-art units.
-const W: i32 = 244;
+const W: i32 = 280;
 const H: i32 = 318;
 pub(crate) const SIZE: (i32, i32) = (W, H);
 /// The main page's content is laid out for 200 units and centered.

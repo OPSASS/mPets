@@ -70,6 +70,9 @@ pub enum Mode {
     Roll,
     /// Peeing on the spot (animals).
     Pee,
+    /// Goes off to the nearest corner and sits there: sulking with its back turned while angry,
+    /// hunched and teary when left alone too long (`corner_sad`).
+    Corner,
 }
 
 /// Big screen-sized tricks the app plays for the pet.
@@ -125,7 +128,6 @@ impl Stunt {
 const HOLD_OUT_PAW: Seq = &[(Key::Reach, 4.6), (Key::Happy, 0.6)];
 const HOLD_OUT_ARMS: Seq = &[(Key::Reach, 4.6), (Key::Happy, 0.6)];
 const GIVE_PAW: Seq = &[(Key::Shy, 4.6), (Key::Happy, 1.0)];
-const GIVE_ARMS: Seq = &[(Key::Shy, 4.6), (Key::Happy, 1.0)];
 const THROW_PAW: Seq = &[(Key::Crouch, 0.35), (Key::Paw, 0.3), (Key::Happy, 1.2)];
 const THROW_ARMS: Seq = &[(Key::Squat, 0.35), (Key::ArmsUp, 0.3), (Key::Happy, 1.2)];
 const FOOT_ARMS: Seq = &[(Key::Leg, 4.6), (Key::Happy, 0.6)];
@@ -508,6 +510,9 @@ pub struct Pet {
     chase_cd: f32,
     play_cd: f32,
     beg_cd: f32,
+    /// Until the pet may go and sit in a corner again, and why it sits there now.
+    corner_cd: f32,
+    corner_sad: bool,
     steal_cd: f32,
     hunt_after_alert: bool,
     swat_moving: bool,
@@ -723,6 +728,8 @@ impl Pet {
             chase_cd: 3.0,
             play_cd: 10.0,
             beg_cd: 15.0,
+            corner_cd: 120.0,
+            corner_sad: false,
             steal_cd: 30.0,
             hunt_after_alert: false,
             swat_moving: false,
@@ -1002,6 +1009,7 @@ impl Pet {
     /// Standing around (so a talking or feeling animation may take over).
     fn calm_for_talk(&self) -> bool {
         matches!(self.mode, Mode::Idle | Mode::Walk | Mode::Sit | Mode::Loaf | Mode::Lie | Mode::Groom | Mode::Happy | Mode::Act)
+            || (self.mode == Mode::Corner && self.corner_sad)
     }
 
     /// A speech bubble is up for `secs`: the pet faces the user and talks.
@@ -1231,7 +1239,7 @@ impl Pet {
             (Stunt::Cover, false) => HOLD_OUT_PAW,
             (Stunt::Cover, true) => HOLD_OUT_ARMS,
             (Stunt::Flowers, false) => GIVE_PAW,
-            (Stunt::Flowers, true) => GIVE_ARMS,
+            (Stunt::Flowers, true) => HOLD_OUT_ARMS,
             (Stunt::Throw, false) => THROW_PAW,
             (Stunt::Throw, true) => THROW_ARMS,
             (Stunt::Foot, true) => FOOT_ARMS,
@@ -1364,10 +1372,11 @@ impl Pet {
         match self.mode {
             Mode::Sleep | Mode::Hidden => 0.2,
             Mode::Loaf | Mode::Sit | Mode::Lie | Mode::Sulk => 0.1,
+            Mode::Corner if !self.swat_moving => 0.1,
             Mode::Idle | Mode::Happy | Mode::Alert | Mode::Groom | Mode::Eat | Mode::Poop | Mode::Pee | Mode::Act => {
                 if self.scrubbing { 1.0 / 30.0 } else { 0.05 }
             }
-            Mode::Walk | Mode::Work | Mode::Watch | Mode::Beg | Mode::Swat | Mode::Climb | Mode::Roll => 1.0 / 30.0,
+            Mode::Walk | Mode::Work | Mode::Watch | Mode::Beg | Mode::Swat | Mode::Climb | Mode::Roll | Mode::Corner => 1.0 / 30.0,
             Mode::Chase | Mode::Air | Mode::Drag | Mode::Crouch | Mode::Kick | Mode::Carry | Mode::Hunt | Mode::Grab => {
                 1.0 / 60.0
             }
@@ -1473,6 +1482,24 @@ impl Pet {
                     Key::SitBlink
                 } else {
                     [Key::Sit, Key::SitSway0, Key::Sit, Key::SitSway1, Key::Sit, Key::Paw][(self.anim * 1.6) as usize % 6]
+                }
+            }
+            Mode::Corner => {
+                if self.swat_moving {
+                    walk
+                } else if self.corner_sad {
+                    // Hunched, now and then wiping its eyes.
+                    match (self.anim * 0.8) as usize % 8 {
+                        5 => Key::Cry0,
+                        6 => Key::Cry1,
+                        _ if blink => Key::SitBlink,
+                        _ => Key::Sad,
+                    }
+                } else if blink {
+                    Key::SitBlink
+                } else {
+                    // Its back to the room, shoulders twitching now and then.
+                    [Key::Sit, Key::Sit, Key::Sit, Key::SitSway0, Key::Sit, Key::SitSway1][(self.anim * 1.2) as usize % 6]
                 }
             }
             Mode::Swat => {
@@ -1662,6 +1689,7 @@ impl Pet {
             Mode::Chase | Mode::Hunt | Mode::Grab | Mode::Climb | Mode::Kick | Mode::Crouch => Effort::Heavy,
             Mode::Walk if self.pace > 1.6 => Effort::Heavy,
             Mode::Walk | Mode::Carry | Mode::Beg | Mode::Swat => Effort::Light,
+            Mode::Corner if self.swat_moving => Effort::Light,
             _ => Effort::Rest,
         }
     }
@@ -2506,6 +2534,17 @@ impl Pet {
             self.mode,
             Mode::Idle | Mode::Walk | Mode::Loaf | Mode::Sit | Mode::Lie | Mode::Groom | Mode::Beg | Mode::Happy
         );
+        // Stroked long enough in its corner, it gives up sulking (or moping) and cheers up.
+        if self.mode == Mode::Corner && !self.swat_moving && self.stroke > 120.0 {
+            self.stroke = 0.0;
+            self.react_cd = 1.5;
+            self.needs.bump(8.0);
+            self.brain.feel(Feel::Petted);
+            self.hearts(2, rng);
+            self.sfx(Sfx::Happy);
+            self.set_mode(Mode::Happy, 1.5);
+            return;
+        }
         if moved > 0.5 && calm && !self.needs.angry() && self.stroke > 15.0 {
             self.petting = 0.6;
         }
@@ -2590,6 +2629,7 @@ impl Pet {
             &mut self.mischief_cd,
             &mut self.play_cd,
             &mut self.beg_cd,
+            &mut self.corner_cd,
             &mut self.steal_cd,
             &mut self.cursor_cd,
             &mut self.react_cd,
@@ -3131,6 +3171,7 @@ impl Pet {
                 }
             }
             Mode::Beg => self.do_beg(dt, inp, world, props, rng),
+            Mode::Corner => self.do_corner(dt, rng),
             Mode::Poop => {
                 if self.timer <= 0.0 {
                     if props.poops.len() < 5 {
@@ -3278,6 +3319,62 @@ impl Pet {
         }
     }
 
+    /// Walks slowly to the nearest end of what it stands on (a screen corner on the taskbar, a
+    /// window corner on a window). Once there: the way back in (+1 right), else None.
+    fn to_corner(&mut self, dt: f32) -> Option<f32> {
+        let g = self.ground?;
+        let (l, r) = (g.left as f32 + self.half_w + 2.0, g.right as f32 - self.half_w - 2.0);
+        let corner = if self.roam || r <= l {
+            self.x
+        } else if self.x - l <= r - self.x {
+            l
+        } else {
+            r
+        };
+        let inward = if r <= l || corner < (l + r) / 2.0 { 1.0 } else { -1.0 };
+        let gap = corner - self.x;
+        if gap.abs() > 2.0 {
+            self.swat_moving = true;
+            self.facing = gap.signum();
+            let sp = self.walk_speed() * 0.8;
+            self.x += gap.clamp(-sp * dt, sp * dt);
+            return None;
+        }
+        self.swat_moving = false;
+        Some(inward)
+    }
+
+    /// Sits in its corner (see `Mode::Corner`) until the time is up.
+    fn do_corner(&mut self, dt: f32, rng: &mut Rng) {
+        let Some(inward) = self.to_corner(dt) else {
+            self.timer = self.timer.max(1.0);
+            if self.ground.is_none() {
+                self.set_mode(Mode::Idle, 0.5);
+            }
+            return;
+        };
+        self.facing = if self.corner_sad { inward } else { -inward };
+        self.emit -= dt;
+        if self.emit <= 0.0 {
+            if self.corner_sad {
+                self.emit = rng.range(1.5, 3.0);
+                self.tear(rng);
+                if rng.chance(0.15) {
+                    self.sfx(if self.human { Sfx::Sob } else { Sfx::MeowSad });
+                }
+            } else {
+                self.emit = rng.range(3.0, 6.0);
+                self.spawn(Glyph::Anger, 2.0, -6.0, 0.0, -3.0, 1.2);
+                if rng.chance(0.3) {
+                    self.sfx(if self.human { Sfx::Hum } else { Sfx::Hiss });
+                }
+            }
+        }
+        if self.timer <= 0.0 {
+            self.set_mode(Mode::Sit, 2.0);
+        }
+    }
+
     /// Hungry: walks slowly to the nearest corner of what it stands on (a screen corner on the
     /// taskbar, a window corner on a window), puts its empty bowl down in front and sits there
     /// begging until it is fed.
@@ -3330,24 +3427,7 @@ impl Pet {
             self.emit = 3.0;
             self.spawn(Glyph::Fish, -3.0, -7.0, 0.0, -4.0, 1.6);
         }
-        let (l, r) = (g.left as f32 + self.half_w + 2.0, g.right as f32 - self.half_w - 2.0);
-        let corner = if self.roam || r <= l {
-            self.x
-        } else if self.x - l <= r - self.x {
-            l
-        } else {
-            r
-        };
-        let inward = if r <= l || corner < (l + r) / 2.0 { 1.0 } else { -1.0 };
-        let gap = corner - self.x;
-        if gap.abs() > 2.0 {
-            self.swat_moving = true;
-            self.facing = gap.signum();
-            let sp = self.walk_speed() * 0.8;
-            self.x += gap.clamp(-sp * dt, sp * dt);
-            return;
-        }
-        self.swat_moving = false;
+        let Some(inward) = self.to_corner(dt) else { return };
         self.facing = inward;
         if let Some(b) = props.bowl.as_mut().filter(|b| b.held) {
             b.held = false;
@@ -4889,6 +4969,16 @@ impl Pet {
             self.facing = rng.sign();
             self.set_mode(Mode::Roll, rng.range(1.0, 1.8));
             return;
+        }
+        // Cross, or left alone for long: off to a corner to sulk or mope for a while.
+        if self.corner_cd <= 0.0 && self.ground.is_some() && !self.manual {
+            let angry = self.needs.angry() && rng.chance(0.25);
+            if angry || (self.lonely_stage() >= 3 && rng.chance(0.3)) {
+                self.corner_cd = rng.range(240.0, 480.0);
+                self.corner_sad = !angry;
+                self.set_mode(Mode::Corner, rng.range(25.0, 40.0));
+                return;
+            }
         }
         // Left alone for long: waiting, bored, lonely, crying (never non-stop).
         let stage = self.lonely_stage();

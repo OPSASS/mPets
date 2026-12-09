@@ -58,6 +58,8 @@ mod kind {
     pub const LOOK: u8 = 18;
     pub const EFFECT: u8 = 19;
     pub const DRAG: u8 = 20;
+    pub const HELD: u8 = 21;
+    pub const SAY: u8 = 22;
 }
 
 const FIELD: char = '\u{1f}';
@@ -188,7 +190,15 @@ pub enum Event {
     /// Someone carries our pet on their screen: 0 picked up, 1 moved, 2 let go, at `at`
     /// (0..1 across and down their work area).
     Drag { from: u8, phase: u8, at: (f32, f32) },
+    /// The bit of the screen another pet just picked up: `w` x `h` premultiplied pixels, a
+    /// button or box with `boxy`.
+    Held { from: u8, w: usize, h: usize, boxy: bool, px: Vec<u32> },
+    /// What the pet we steer says on its own screen, shown here instead.
+    Say { from: u8, text: String },
 }
+
+/// Most pixels of a picked-up bit of the screen sent to the room.
+pub const MAX_HELD_PX: usize = 320_000;
 
 /// A pet's place and pose, as sent to the room: its feet at `at` (0..1 across and down its
 /// work area), the frame `key`, turned `yaw`, and whether it is shown and holding out a limb.
@@ -392,6 +402,14 @@ fn to_event(f: &Frame) -> Option<Event> {
         kind::LOOK => Event::Look { from: f.from, look: f.data.clone() },
         kind::EFFECT => Event::Effect { from: f.from, data: f.data[..f.data.len().min(32)].to_vec() },
         kind::DRAG => Event::Drag { from: f.from, phase: *f.data.first()?, at: (get_unit(&f.data, 1)?, get_unit(&f.data, 3)?) },
+        kind::HELD => {
+            let num = |i: usize| f.data.get(i..i + 2).map(|b| u16::from_le_bytes([b[0], b[1]]) as usize);
+            let (w, h) = (num(0)?, num(2)?);
+            (w > 0 && h > 0 && w * h <= MAX_HELD_PX).then_some(())?;
+            let px: Vec<u32> = f.data.get(5..5 + w * h * 4)?.chunks_exact(4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]])).collect();
+            Event::Held { from: f.from, w, h, boxy: f.data[4] == 1, px }
+        }
+        kind::SAY => Event::Say { from: f.from, text: clean(&f.text(), MAX_TEXT) },
         kind::MEMBERS => Event::Members(decode_members(&f.data)),
         _ => return None,
     })
@@ -591,6 +609,26 @@ impl Lan {
         self.send(kind::CHAT, to, clean(text, MAX_TEXT).into_bytes());
     }
 
+    /// Shows everyone what our pet picked up (see `Event::Held`).
+    pub fn held(&self, w: usize, h: usize, boxy: bool, px: &[u32]) {
+        if w == 0 || h == 0 || w * h > MAX_HELD_PX || px.len() != w * h {
+            return;
+        }
+        let mut data = Vec::with_capacity(5 + px.len() * 4);
+        data.extend_from_slice(&(w as u16).to_le_bytes());
+        data.extend_from_slice(&(h as u16).to_le_bytes());
+        data.push(boxy as u8);
+        for c in px {
+            data.extend_from_slice(&c.to_le_bytes());
+        }
+        self.send(kind::HELD, 0, data);
+    }
+
+    /// A line of our pet for the member steering it (see `Event::Say`).
+    pub fn say(&self, to: u8, text: &str) {
+        self.send(kind::SAY, to, clean(text, MAX_TEXT).into_bytes());
+    }
+
     pub fn order(&self, to: u8, o: Order) {
         self.send(kind::ORDER, to, o.to_le_bytes().to_vec());
     }
@@ -786,6 +824,8 @@ fn guest(mut s: TcpStream, hub: Arc<Mutex<Hub>>) {
                         | kind::LOOK
                         | kind::EFFECT
                         | kind::DRAG
+                        | kind::HELD
+                        | kind::SAY
                 ) {
                     continue;
                 }

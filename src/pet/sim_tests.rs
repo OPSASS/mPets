@@ -1220,3 +1220,20 @@ fn a_cursor_thrown_away_falls_into_the_far_corner() {
     }
     assert!((px - tx).abs() < 10.0, "{px}");
 }
+
+#[test]
+fn a_cross_pet_sulks_in_a_corner_with_its_back_turned_and_a_sad_one_faces_the_room() {
+    for sad in [false, true] {
+        let mut sim = Sim::new(true);
+        let g = sim.pet.ground.expect("on the floor");
+        sim.pet.corner_sad = sad;
+        sim.pet.set_mode(Mode::Corner, 60.0);
+        sim.run(40.0, |p, _, _, _| p.needs.hunger = 0.0);
+        let (l, r) = (g.left as f32, g.right as f32);
+        let near = (sim.pet.x - l).min(r - sim.pet.x);
+        assert!(near < sim.pet.half_w + 4.0, "sad {sad}: sits in a corner, {near} px from the end");
+        assert_eq!(sim.pet.mode, Mode::Corner);
+        let inward = if sim.pet.x < (l + r) / 2.0 { 1.0 } else { -1.0 };
+        assert_eq!(sim.pet.facing, if sad { inward } else { -inward }, "sad {sad}");
+    }
+}

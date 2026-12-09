@@ -107,8 +107,8 @@ impl Needs {
 
 /// Full -> starving in ~90 minutes.
 const HUNGER_RATE: f32 = 100.0 / (90.0 * 60.0);
-/// Clean -> filthy in ~4 hours.
-const DIRT_RATE: f32 = 100.0 / (4.0 * 3600.0);
+/// Clean -> filthy in ~90 minutes.
+const DIRT_RATE: f32 = 100.0 / (90.0 * 60.0);
 
 #[cfg(test)]
 mod tests {

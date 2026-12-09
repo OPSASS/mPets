@@ -159,7 +159,7 @@ impl GrabView {
         } else {
             (e.w, e.h, e.sprite.clone())
         };
-        let patch = (look != 1).then(|| Overlay::new(e.patch_w, e.patch_h));
+        let patch = (look != 1 && e.patch_w > 0).then(|| Overlay::new(e.patch_w, e.patch_h));
         GrabView { patch, top: Overlay::new(w, h), px, look }
     }
 
@@ -186,6 +186,8 @@ const SLOT_EMOTE: u32 = 35;
 const EMOTE_PS: f32 = 2.0;
 /// Longest the pet may carry the real mouse pointer in one go (seconds).
 const CURSOR_GRAB: f32 = pet::CARRY_TIME;
+/// Seconds after another member's last steering order that our pet's lines still go to them.
+const STEER_SAY: f64 = 4.0;
 /// Most thrown poops stuck on the screen at once.
 const MAX_SPLATS: usize = 5;
 
@@ -1234,6 +1236,13 @@ impl App {
                     self.save();
                     sw
                 }
+                tabs::Tab::Ai => {
+                    let (req, sw) = import::run(self.cfg.human, self.own_base(), true, at);
+                    if let Some(req) = req {
+                        self.begin_import(req, None);
+                    }
+                    sw
+                }
                 tabs::Tab::Donate => about::run(at),
             };
             next = switch.map(|(t, c)| (t, Some(c)));
@@ -1310,7 +1319,21 @@ impl App {
     }
 
     /// Shows a line in the pet's speech bubble and makes it talk.
+    /// A line of the pet: shown in its bubble, or, while another member steers it, sent to
+    /// their screen instead.
     fn pet_says(&mut self, text: String) {
+        let now = self.now();
+        if let Some(to) = self.net.steered.filter(|s| now - s.1 < STEER_SAY).map(|s| s.0) {
+            if let Some(lan) = self.net.lan.as_ref().filter(|l| l.me != 0) {
+                lan.say(to, &text);
+                return;
+            }
+        }
+        self.show_says(text);
+    }
+
+    /// Shows `text` in the pet's speech bubble.
+    fn show_says(&mut self, text: String) {
         let secs = (3.0 + text.chars().count() as f32 * 0.07).clamp(4.0, 14.0);
         self.speech.say(&text);
         if self.pet.human && self.rng.chance(0.5) {
@@ -3516,13 +3539,22 @@ impl App {
     }
 
     fn start_import(&mut self) {
-        self.start_import_for(None);
+        self.open_tab(tabs::Tab::Ai);
+    }
+
+    /// The built-in figure the pet is drawn from, for its pose sheet.
+    fn own_base(&self) -> mods::Base {
+        if self.cfg.human || is_builtin_person(&self.cfg) { mods::Base::Person { female: self.cfg.female } } else { mods::Base::Animal(self.cfg.species) }
     }
 
     /// Opens the photo import window, for the pet itself or (`friend` = woman?) for its friend.
     fn start_import_for(&mut self, friend: Option<bool>) {
-        let own = if self.cfg.human || is_builtin_person(&self.cfg) { mods::Base::Person { female: self.cfg.female } } else { mods::Base::Animal(self.cfg.species) };
-        let Some(req) = import::run(friend.is_some() || self.cfg.human, own) else { return };
+        let (Some(req), _) = import::run(friend.is_some() || self.cfg.human, self.own_base(), false, None) else { return };
+        self.begin_import(req, friend);
+    }
+
+    /// Builds the character from the picture picked in the import window, off the main thread.
+    fn begin_import(&mut self, req: import::Request, friend: Option<bool>) {
         if let Some(base) = req.sheet {
             let (tx, rx) = mpsc::channel();
             let hwnd = self.win.hwnd as usize;

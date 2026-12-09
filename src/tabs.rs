@@ -10,10 +10,13 @@ pub enum Tab {
     Profile,
     Shop,
     Sound,
+    /// Making a character with an AI image site.
+    Ai,
     Donate,
 }
 
-const TABS: [(Tab, &str); 4] = [(Tab::Profile, "Hồ sơ"), (Tab::Shop, "Cửa hàng"), (Tab::Sound, "Âm thanh"), (Tab::Donate, "Ủng hộ")];
+const TABS: [(Tab, &str); 5] =
+    [(Tab::Profile, "Hồ sơ"), (Tab::Shop, "Cửa hàng"), (Tab::Sound, "Âm thanh"), (Tab::Ai, "AI"), (Tab::Donate, "Ủng hộ")];
 
 /// Tab boxes in window units: a row along the bottom of the 38-unit pink header from `x0`.
 pub struct TabRow {
@@ -98,3 +101,4 @@ pub fn origin(at: Option<(i32, i32)>, w: i32, h: i32) -> (i32, i32) {
     let y = (cy - h / 2).clamp(area.top, (area.bottom - h).max(area.top));
     (x, y)
 }
+
