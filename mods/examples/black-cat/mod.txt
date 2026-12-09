@@ -1,0 +1,21 @@
+# Mod mẫu: chép cả thư mục black-cat vào thư mục mods của MPets.
+name = Mèo đen (mẫu)
+author = MPets
+
+[character]
+id = black_cat
+name = Mèo đen
+base = cat
+sheet = characters/black_cat.png
+
+[gesture]
+id = flag
+name = Vẫy cờ
+image = gestures/flag.png
+say = Cờ nè!
+
+[item]
+id = potted_plant
+name = Cây xanh
+image = items/potted_plant.png
+price = 15

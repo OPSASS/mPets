@@ -249,26 +249,20 @@ impl Speech {
         };
         let fit_y = |y: i32, h: i32| y.clamp(area.top, (area.bottom - h).max(area.top));
 
-        // The typing bubble beside the pet at head height; the sent message above it, or below
-        // when the screen top is too close.
-        let mut stack = (hy + (40.0 * k) as i32, hy + (40.0 * k) as i32);
-        if let (Some(t), Some((w, h))) = (&mut self.typing, typing_size) {
-            let y = fit_y(hy, h);
-            stack = (y, y + h);
-            let first = t.bubble.drawn.is_none();
-            t.bubble.show(font, small, k, toward(h, y), beside(w), y, Some(&footer));
-            if first {
-                t.bubble.win.activate();
-            }
-        }
-        if let (Some(b), Some((w, h))) = (&mut self.user, user_size) {
-            let above = stack.0 - h - gap;
-            let y = if above >= area.top { above } else { fit_y(stack.1 + gap, h) };
-            b.show(font, small, k, toward(h, y), beside(w), y, None);
-        }
+        // The pet's own bubble goes first, above the head. While chatting it leans away from the
+        // side the chat bubbles take, so they never cover what the pet says.
+        let chatting = self.typing.is_some() || self.user.is_some();
+        let mut said: Option<RECT> = None;
         if let Some(b) = &mut self.pet {
             let (w, h) = b.size(font, small, k, None);
-            let x = (hx - w / 2).clamp(area.left, (area.right - w).max(area.left));
+            let lean = if !chatting {
+                hx - w / 2
+            } else if on_right {
+                hx + 2 * edge - w
+            } else {
+                hx - 2 * edge
+            };
+            let x = lean.clamp(area.left, (area.right - w).max(area.left));
             let above = hy - h - gap;
             let (x, y, tail) = if above >= area.top {
                 (x, above, Tail::Down((hx - x).clamp(edge, w - edge)))
@@ -277,7 +271,7 @@ impl Speech {
                 // bubble when there is one), pointing at it.
                 let r = area.right - (hx + side + gap);
                 let l = (hx - side - gap) - area.left;
-                let right = if self.typing.is_some() || self.user.is_some() { !on_right && r >= w || l < w && r >= l } else { r >= w || r >= l };
+                let right = if chatting { !on_right && r >= w || l < w && r >= l } else { r >= w || r >= l };
                 let y = fit_y(hy, h);
                 if right {
                     ((hx + side + gap).min(area.right - w), y, Tail::Left(edge))
@@ -286,6 +280,35 @@ impl Speech {
                 }
             };
             b.show(font, small, k, tail, x, y, None);
+            said = Some(RECT { left: x, top: y, right: x + w, bottom: y + h });
+        }
+        // Moves a chat bubble down below the pet's bubble when the two would overlap.
+        let clear = |x: i32, y: i32, w: i32, h: i32| -> i32 {
+            match said {
+                Some(r) if x < r.right && x + w > r.left && y < r.bottom + gap && y + h > r.top - gap => fit_y(r.bottom + gap, h),
+                _ => y,
+            }
+        };
+
+        // The typing bubble beside the pet at head height; the sent message above it, or below
+        // when the screen top is too close.
+        let mut stack = (hy + (40.0 * k) as i32, hy + (40.0 * k) as i32);
+        if let (Some(t), Some((w, h))) = (&mut self.typing, typing_size) {
+            let x = beside(w);
+            let y = clear(x, fit_y(hy, h), w, h);
+            stack = (y, y + h);
+            let first = t.bubble.drawn.is_none();
+            t.bubble.show(font, small, k, toward(h, y), x, y, Some(&footer));
+            if first {
+                t.bubble.win.activate();
+            }
+        }
+        if let (Some(b), Some((w, h))) = (&mut self.user, user_size) {
+            let x = beside(w);
+            let above = stack.0 - h - gap;
+            let free = |y: i32| said.is_none_or(|r| !(x < r.right && x + w > r.left && y < r.bottom + gap && y + h > r.top - gap));
+            let y = if above >= area.top && free(above) { above } else { fit_y(stack.1 + gap, h) };
+            b.show(font, small, k, toward(h, y), x, y, None);
         }
     }
 

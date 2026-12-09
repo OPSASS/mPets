@@ -69,6 +69,7 @@ impl Pet {
                 b.food = 0.0;
                 b.fade = Some(2.0);
                 self.needs.feed(rng);
+                self.pee_t = self.pee_t.min(rng.range(300.0, 600.0));
                 self.brain.feel(Feel::Fed);
                 self.play(LICK, false, 0.0);
                 self.phase = PH_EXIT;
@@ -319,6 +320,10 @@ impl Pet {
 
     /// Autonomous play and social behaviors.
     pub(super) fn do_play(&mut self, dt: f32, inp: &Input, world: &World, props: &mut Props, rng: &mut Rng) {
+        if self.play_kind == PlayKind::Laser {
+            self.do_laser(dt, world, props, rng);
+            return;
+        }
         let Some(g) = self.ground else { return };
         let (cx, cy) = inp.cursor;
         let dx = cx - self.x;
@@ -328,7 +333,9 @@ impl Pet {
             p.activity = Activity::None;
             p.set_mode(Mode::Sit, 1.5);
         };
-        if self.act_t > 45.0 {
+        let limit = if self.play_kind == PlayKind::CarryCursor { CARRY_TIME + CHASE_BACK + 20.0 } else { 45.0 };
+        if self.act_t > limit {
+            props.cursor = None;
             stop(self);
             return;
         }
@@ -344,7 +351,8 @@ impl Pet {
                         self.sfx(Sfx::Play);
                         self.facing = rng.sign();
                         self.phase = PH_MAIN;
-                        self.phase_t = rng.range(2.0, 3.5);
+                        self.carry_left = CARRY_TIME;
+                        self.phase_t = CARRY_TIME;
                     } else {
                         let sp = self.run_speed() * 0.8;
                         if !self.go_toward(cx, sp, dt, world, rng, 0.0, Mode::Chase) {
@@ -352,11 +360,54 @@ impl Pet {
                         }
                     }
                 }
+                PH_CHASE => {
+                    // Runs after the pointer the user took back; catches it again if it can.
+                    if self.phase_t <= 0.0 {
+                        self.activity = Activity::None;
+                        self.cursor_cd = 20.0;
+                        self.sfx(Sfx::Sad);
+                        self.spawn(Glyph::Tear, 2.0, -6.0, 0.0, 3.0, 1.2);
+                        self.set_mode(Mode::Sit, 2.5);
+                        return;
+                    }
+                    let dy = cy - (self.y - self.body_h * 0.3);
+                    if dx.abs() < self.half_w * 0.6 && dy.abs() < self.body_h * 0.8 {
+                        props.cursor = Some(FakeCursor::held(cx, cy));
+                        self.sfx(Sfx::Play);
+                        self.path = None;
+                        self.phase = PH_MAIN;
+                        self.phase_t = self.carry_left.max(3.0);
+                        return;
+                    }
+                    if dx.abs() > 1.0 {
+                        self.facing = dx.signum();
+                    }
+                    if self.roam {
+                        let stale = self.path.is_none_or(|p| (p.b.0 - cx).abs() + (p.b.1 - cy).abs() > 40.0);
+                        if stale {
+                            self.path = None;
+                            self.pace = 2.2;
+                            self.roam_to(cx, cy + self.body_h * 0.3);
+                        }
+                    } else if near_floor {
+                        self.go_toward(cx, self.run_speed(), dt, world, rng, 0.0, Mode::Chase);
+                    } else {
+                        self.ensure(Mode::Watch);
+                    }
+                }
                 _ => {
                     let sp = self.run_speed() * 0.7;
                     self.ensure(Mode::Carry);
-                    if !self.walk_step(sp, dt, world, rng, 0.0) {
-                        self.facing = -self.facing;
+                    if self.roam {
+                        // Off to anywhere on the screen with it.
+                        if self.path.is_none() {
+                            let [l, t, r, b] = self.roam_area;
+                            self.pace = 1.6;
+                            self.roam_to(rng.range(l, r), rng.range(t + self.body_h, b));
+                        }
+                    } else {
+                        // Turns round by itself at the end of the ledge.
+                        self.walk_step(sp, dt, world, rng, 0.0);
                     }
                     if self.phase_t <= 0.0 {
                         if let Some(c) = &mut props.cursor {
@@ -396,8 +447,9 @@ impl Pet {
                     self.phase = PH_MAIN;
                     self.phase_t = rng.range(5.0, 12.0);
                 }
-                // Small cursor wiggles right in front do not make it turn back and forth.
-                if dx.abs() > 25.0 {
+                // Small cursor wiggles right in front do not make it turn back and forth, nor does
+                // being stroked (the hand on its tail is not something to look at).
+                if dx.abs() > 25.0 && !inp.hover {
                     self.facing = dx.signum();
                 }
                 self.ensure(Mode::Sit);
@@ -442,6 +494,7 @@ impl Pet {
                     }
                 }
             },
+            PlayKind::Laser => {}
             PlayKind::Gift => match self.phase {
                 PH_GO => {
                     if props.gift.is_none() {
@@ -498,10 +551,25 @@ impl Pet {
                     return;
                 }
                 if self.phase == PH_MAIN {
-                    // Scratching animation running.
+                    // Scratching, chewing or jumbling animation running.
                     if self.seq_done() {
-                        mis.scratch(id);
-                        self.sfx(Sfx::Play);
+                        match self.mis_kind {
+                            MisKind::Bite => {
+                                mis.bite(id, self.x);
+                                self.sfx(Sfx::Munch);
+                                for i in 0..3 {
+                                    self.spawn(Glyph::Puff, self.facing * (5.0 + i as f32), -4.0, self.facing * 3.0, 1.0, 0.7);
+                                }
+                            }
+                            MisKind::Scramble => {
+                                mis.scramble(id);
+                                self.sfx(Sfx::Play);
+                            }
+                            _ => {
+                                mis.scratch(id);
+                                self.sfx(Sfx::Scratch);
+                            }
+                        }
                         done(self);
                         self.set_mode(Mode::Happy, 1.0);
                     }
@@ -546,6 +614,15 @@ impl Pet {
                         self.play(PAT, false, 0.0);
                     }
                     MisKind::Scratch => {
+                        self.phase = PH_MAIN;
+                        self.sfx(Sfx::Scratch);
+                        self.play(SCRATCH_UI, false, 0.0);
+                    }
+                    MisKind::Bite => {
+                        self.phase = PH_MAIN;
+                        self.play(CHEW, false, 0.0);
+                    }
+                    MisKind::Scramble => {
                         self.phase = PH_MAIN;
                         self.play(SCRATCH_UI, false, 0.0);
                     }

@@ -7,11 +7,12 @@ use crate::brain::Personality;
 use crate::character::{Character, Key};
 use crate::look::{Look, ACCESSORIES, HAIRS, HAIR_COLORS, HATS, OUTFITS};
 use crate::shop;
+use crate::tabs::{self, Switch, Tab, TabRow};
 use crate::voxel::Species;
 use crate::win::{self, Dib, EvKind, PetWindow, WinKind};
 
 /// Everything chosen in the pet creation / profile window.
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub struct Profile {
     pub name: String,
     /// 0 = person, 1 = built-in animal (`species`), 2 = keep the photo character.
@@ -57,7 +58,8 @@ const FOCUS: u32 = 0x5AA9E6;
 
 /// Size of the window in pixel-art units (each unit is P screen pixels).
 const W: i32 = 320;
-const H: i32 = 321;
+const H: i32 = 338;
+pub(crate) const SIZE: (i32, i32) = (W, H);
 const ROW0: i32 = 48;
 const ROW: i32 = 17;
 const LABEL_X: i32 = 12;
@@ -70,6 +72,7 @@ enum Field {
     Name,
     Kind,
     View,
+    Coat,
     Gender,
     Hair,
     Color,
@@ -82,10 +85,11 @@ enum Field {
     Me,
 }
 
-const FIELDS: [(Field, &str); 13] = [
+const FIELDS: [(Field, &str); 14] = [
     (Field::Name, "Tên pet"),
     (Field::Kind, "Loại pet"),
     (Field::View, "Hiển thị"),
+    (Field::Coat, "Màu lông"),
     (Field::Gender, "Giới tính"),
     (Field::Hair, "Kiểu tóc"),
     (Field::Color, "Màu tóc"),
@@ -147,6 +151,7 @@ impl Form {
         match f {
             Field::Hair | Field::Color | Field::Outfit | Field::Hat | Field::Acc | Field::Glasses => self.kind == 0,
             Field::View => self.species().is_some() || self.kind == 0,
+            Field::Coat => self.species().is_some_and(|s| crate::voxel::coats(s).len() > 1),
             _ => true,
         }
     }
@@ -162,6 +167,10 @@ impl Form {
             Field::Name => self.name.clone(),
             Field::Kind => self.kinds[self.kind].to_string(),
             Field::View => if self.three_d { "3D xoay được" } else { "2D" }.to_string(),
+            Field::Coat => match self.species() {
+                Some(s) => crate::voxel::coats(s).get(self.wear.coat as usize).copied().unwrap_or("-").to_string(),
+                None => "-".to_string(),
+            },
             Field::Gender => if l.female { "Nữ" } else { "Nam" }.to_string(),
             Field::Hair => HAIRS[l.hair as usize].to_string(),
             Field::Color => HAIR_COLORS[l.hair_color as usize].0.to_string(),
@@ -184,8 +193,16 @@ impl Form {
         let l = &mut self.look;
         match f {
             Field::Name => {}
-            Field::Kind => self.kind = step(self.kind, self.kinds.len()),
+            Field::Kind => {
+                self.kind = step(self.kind, self.kinds.len());
+                self.wear.coat = 0;
+            }
             Field::View => self.three_d = !self.three_d,
+            Field::Coat => {
+                if let Some(s) = self.species() {
+                    self.wear.coat = step(self.wear.coat as usize, crate::voxel::coats(s).len()) as u8;
+                }
+            }
             Field::Gender => *l = Look::for_gender(!l.female),
             Field::Hair => l.hair = step(l.hair as usize, HAIRS.len()) as u8,
             Field::Color => l.hair_color = step(l.hair_color as usize, HAIR_COLORS.len()) as u8,
@@ -335,6 +352,8 @@ struct Ui {
     bold: HFONT,
     big: HFONT,
     logo: (usize, usize, Vec<u32>),
+    /// Tabs to the other windows (not on first run).
+    tabs: Option<TabRow>,
 }
 
 impl Ui {
@@ -347,7 +366,7 @@ impl Ui {
         self.text(s, x + (w - tw) / 2, y + (h - th) / 2, font, color);
     }
 
-    fn draw(&mut self, f: &Form, hover: Option<Hit>, caret: bool, preview: &(usize, usize, Vec<u32>), photo_note: bool) {
+    fn draw(&mut self, f: &Form, hover: Option<Hit>, tab_hover: Option<Tab>, caret: bool, preview: &(usize, usize, Vec<u32>), photo_note: bool) {
         {
             let mut g = Paint { px: self.dib.buffer() };
             g.rect(0, 0, W, H, BG);
@@ -365,6 +384,9 @@ impl Ui {
             }
             let close_hot = hover == Some(Hit::Close);
             g.panel((W - 22, 7, 15, 15), if close_hot { RED } else { PINK_L }, INK, None);
+            if let Some(t) = &self.tabs {
+                t.paint(g.px, W, tab_hover);
+            }
             // Fields.
             for (field, _) in FIELDS {
                 let y = row_y(field);
@@ -406,8 +428,10 @@ impl Ui {
         }
         // Text (drawn crisp at unit resolution, scaled up with the rest).
         self.text("MPets", 38, 2, self.big, WHITE);
-        let sub = if f.first { "Tạo người bạn nhỏ trên màn hình" } else { "Hồ sơ pet" };
-        self.text(sub, 38, 19, self.font, INK);
+        match &self.tabs {
+            Some(t) => t.label(self.dib.dc(), self.font),
+            None => self.text("Tạo người bạn nhỏ trên màn hình", 38, 19, self.font, INK),
+        }
         self.text("×", W - 18, 6, self.bold, INK);
         for (field, label) in FIELDS {
             let y = row_y(field);
@@ -480,12 +504,14 @@ pub(crate) fn blend(buf: &mut [u32], ww: usize, img: &(usize, usize, Vec<u32>), 
 
 /// Shows the creation window (first run) or the profile editor. `photo`: preview of the current
 /// photo character, if there is one. Returns None if an edit was cancelled.
-pub fn run(current: &Profile, photo: Option<(usize, usize, Vec<u32>)>, first: bool) -> Option<Profile> {
-    let p = crate::import::fit_scale(W, H);
-    let area = win::work_area();
+/// `at`: center of the tab window this one replaces. Also gives the tab to open next, if one
+/// was clicked (the edits are kept then).
+pub fn run(current: &Profile, photo: Option<(usize, usize, Vec<u32>)>, first: bool, at: Option<(i32, i32)>) -> (Option<Profile>, Switch) {
+    let p = if first { crate::import::fit_scale(W, H) } else { tabs::scale() };
     let (sw, sh) = (W * p, H * p);
-    let (mut wx, mut wy) = ((area.left + area.right - sw) / 2, (area.top + area.bottom - sh) / 2);
-    let mut window = PetWindow::create(WinKind::Menu);
+    let (mut wx, mut wy) = tabs::origin(at, sw, sh);
+    let mut window = PetWindow::create(WinKind::Dialog);
+    window.set_title("MPets - Cài đặt");
     window.resize(sw, sh);
     let hwnd = window.hwnd as usize;
     let mut kinds = vec!["Người"];
@@ -513,15 +539,10 @@ pub fn run(current: &Profile, photo: Option<(usize, usize, Vec<u32>)>, first: bo
         first,
     };
     let logo = Character::cat(0).mini(Key::Happy, 28 * p as usize);
-    let mut ui = Ui {
-        win: window,
-        dib: Dib::new(W, H),
-        p,
-        font: win::pixel_font(10, false),
-        bold: win::pixel_font(11, true),
-        big: win::pixel_font(15, true),
-        logo,
-    };
+    let dib = Dib::new(W, H);
+    let font = win::pixel_font(10, false);
+    let tabs = (!first).then(|| TabRow::new(dib.dc(), font, 38, Tab::Profile));
+    let mut ui = Ui { win: window, dib, p, font, bold: win::pixel_font(11, true), big: win::pixel_font(15, true), logo, tabs };
     // Same scale for both wave frames so the figure does not jump.
     let (box_w, box_h) = (((PANEL.2 - 6) * p) as usize, ((PANEL.3 - 34) * p) as usize);
     // Both frames of the little greeting, rendered once per change of the form.
@@ -552,6 +573,8 @@ pub fn run(current: &Profile, photo: Option<(usize, usize, Vec<u32>)>, first: bo
     let mut hover = None;
     let mut previews = make_preview(&form);
     let mut shown = false;
+    let mut switch: Switch = None;
+    let mut tab_hover = None;
     let started = Instant::now();
     let result = loop {
         if !win::pump() {
@@ -571,6 +594,11 @@ pub fn run(current: &Profile, photo: Option<(usize, usize, Vec<u32>)>, first: bo
             match ev.kind {
                 EvKind::LDown => {
                     let (ux, uy) = unit(c, wx, wy);
+                    if let Some(t) = ui.tabs.as_ref().and_then(|r| r.hit(ux, uy)) {
+                        switch = Some((t, (wx + sw / 2, wy + sh / 2)));
+                        done = Some(Some(form.profile()));
+                        continue;
+                    }
                     match form.hit(ux, uy) {
                         Some(Hit::Header) => drag = Some((c.0 - wx as f32, c.1 - wy as f32)),
                         Some(Hit::Prev(f)) => {
@@ -627,8 +655,10 @@ pub fn run(current: &Profile, photo: Option<(usize, usize, Vec<u32>)>, first: bo
         }
         let (ux, uy) = unit(c, wx, wy);
         let h = form.hit(ux, uy).filter(|h| *h != Hit::Header);
-        if h != hover {
+        let th = ui.tabs.as_ref().and_then(|r| r.hit(ux, uy));
+        if h != hover || th != tab_hover {
             hover = h;
+            tab_hover = th;
             dirty = true;
         }
         if flip.elapsed() > Duration::from_millis(450) {
@@ -639,7 +669,7 @@ pub fn run(current: &Profile, photo: Option<(usize, usize, Vec<u32>)>, first: bo
         if dirty {
             dirty = false;
             let caret = (started.elapsed().as_millis() / 450) % 2 == 0;
-            ui.draw(&form, hover, caret, &previews[wave as usize], form.kind > Species::ALL.len());
+            ui.draw(&form, hover, tab_hover, caret, &previews[wave as usize], form.kind > Species::ALL.len());
             ui.win.present(wx, wy);
             if !shown {
                 shown = true;
@@ -653,7 +683,7 @@ pub fn run(current: &Profile, photo: Option<(usize, usize, Vec<u32>)>, first: bo
     win::delete_font(ui.big);
     drop(ui);
     win::requeue(others);
-    result
+    (result, switch)
 }
 
 #[cfg(test)]
@@ -707,8 +737,8 @@ mod live {
             address: "chủ nhân".into(),
             self_word: "em".into(),
         };
-        let r = run(&p, None, false);
+        let r = run(&p, None, false, None);
         shot.join().unwrap();
-        assert!(r.is_none());
+        assert!(r.0.is_none());
     }
 }

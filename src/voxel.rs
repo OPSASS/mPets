@@ -62,6 +62,8 @@ pub struct Model {
     parts: Vec<Part>,
     /// Color code used where a face feature is hidden (closed eye, no blush).
     skin: u8,
+    /// Color of open eyes (light eyes on dark fur so they still show).
+    eye: u8,
 }
 
 struct Builder {
@@ -108,6 +110,10 @@ impl Builder {
     /// Keeps the outer two layers of every part (inner voxels are never seen) and works out
     /// the surface normals used for shading.
     fn build(self, skin: u8) -> Model {
+        self.build_eyes(skin, b'K')
+    }
+
+    fn build_eyes(self, skin: u8, eye: u8) -> Model {
         const DIRS: [[i32; 3]; 6] = [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]];
         let parts = self
             .parts
@@ -138,7 +144,7 @@ impl Builder {
                 Part { vox, parent, joint }
             })
             .collect();
-        Model { parts, skin }
+        Model { parts, skin, eye }
     }
 }
 
@@ -196,12 +202,13 @@ impl Model {
     fn color(&self, code: u8, pose: &Pose) -> u32 {
         let c = match code {
             EYE_TOP => match pose.eyes {
-                Eyes::Open | Eyes::Wide | Eyes::Happy | Eyes::Angry => b'K',
+                Eyes::Open | Eyes::Wide | Eyes::Happy | Eyes::Angry => self.eye,
                 Eyes::Closed | Eyes::Sad => self.skin,
             },
             EYE_LOW => match pose.eyes {
                 Eyes::Happy => self.skin,
-                _ => b'K',
+                Eyes::Closed | Eyes::Sad => b'K',
+                _ => self.eye,
             },
             CHEEK if pose.blush || pose.eyes == Eyes::Angry => {
                 if pose.eyes == Eyes::Angry {
@@ -422,8 +429,9 @@ fn cat_model(w: Wear) -> Model {
     let tip = b.part(Some(tail), [-0.5, 4.5, 0.0]);
     b.fill(tip, (-1, 0), (0, 3), (0, 0), b'O');
     b.paint(tip, (-1, 0), (2, 3), (0, 0), b'o');
+    let (skin, eye) = paint_coat(&mut b, Species::Cat, w.coat, b'O');
     dress(&mut b, w);
-    b.build(b'O')
+    b.build_eyes(skin, eye)
 }
 
 trait MinMax {
@@ -467,7 +475,7 @@ pub fn cat_pose(key: Key) -> Pose {
         p.rot[C_TIP] = [0.0, 0.0, 0.3];
     };
     match key {
-        Key::Stand => {}
+        Key::Stand | Key::Leg => {}
         Key::Blink => p = p.eyes(Eyes::Closed),
         Key::Tail => {
             p.rot[C_TAIL] = [0.0, 0.0, 0.2];
@@ -517,13 +525,13 @@ pub fn cat_pose(key: Key) -> Pose {
             sit(&mut p);
             p = p.eyes(Eyes::Closed);
         }
-        Key::Paw | Key::Wave0 | Key::Wave1 | Key::RubEyes | Key::Type0 | Key::Pad0 | Key::Comb => {
+        Key::Paw | Key::Reach | Key::Wave0 | Key::Wave1 | Key::RubEyes | Key::Type0 | Key::Pad0 | Key::Comb => {
             sit(&mut p);
             let up = if key == Key::Wave1 { 1.9 } else { 1.3 };
             p.rot[C_LEGS[0]][2] += up;
             if key == Key::RubEyes {
                 p = p.eyes(Eyes::Closed);
-            } else if matches!(key, Key::Wave0 | Key::Wave1) {
+            } else if matches!(key, Key::Wave0 | Key::Wave1 | Key::Reach) {
                 p = p.eyes(Eyes::Happy);
             }
         }
@@ -585,9 +593,9 @@ pub fn cat_pose(key: Key) -> Pose {
             p.rot[C_TIP] = [0.0, 0.0, 0.0];
             p = p.eyes(Eyes::Angry).mouth();
         }
-        Key::Curl | Key::CurlBreath => {
+        Key::Curl | Key::CurlBreath | Key::Roll0 | Key::Roll1 | Key::Roll2 | Key::Roll3 => {
             loaf(&mut p);
-            p.rot[C_HEAD][2] = if key == Key::Curl { -0.55 } else { -0.45 };
+            p.rot[C_HEAD][2] = if key == Key::CurlBreath { -0.45 } else { -0.55 };
             p.rot[C_HEAD][1] = 0.35;
             p.rot[C_TAIL] = [0.0, -0.9, 1.6];
             p = p.eyes(Eyes::Closed);
@@ -637,6 +645,46 @@ pub fn cat_pose(key: Key) -> Pose {
         }
         Key::Tilt => {
             p.rot[C_HEAD][0] = 0.4;
+        }
+        Key::Punch => {
+            // Up on the hind legs a little, a front paw jabbing forward.
+            p.rot[C_BODY][2] = 0.35;
+            p.rot[C_HEAD][2] = -0.3;
+            legs(&mut p, [1.5, 0.3, -0.35, -0.35]);
+            p.rot[C_TAIL] = [0.0, 0.0, 1.0];
+            p = p.eyes(Eyes::Angry);
+        }
+        Key::Kick => {
+            // Front down, both hind legs kicking out behind.
+            p.rot[C_BODY][2] = -0.3;
+            p.rot[C_HEAD][2] = 0.3;
+            legs(&mut p, [0.2, 0.2, -1.4, -1.2]);
+            p.rot[C_TAIL] = [0.0, 0.0, 1.4];
+            p = p.eyes(Eyes::Angry);
+        }
+        Key::Pee => {
+            // A hind leg lifted out to the side, tail up.
+            p.shift[1] = -1.0;
+            legs(&mut p, [0.1, 0.1, -0.35, 0.0]);
+            p.rot[C_LEGS[3]] = [0.7, 0.0, -1.35];
+            p.rot[C_TAIL] = [0.0, 0.0, 1.2];
+            p = p.eyes(Eyes::Closed);
+        }
+        Key::SitSway0 | Key::SitSway1 => {
+            let s = if key == Key::SitSway0 { 1.0 } else { -1.0 };
+            sit(&mut p);
+            p.rot[C_BODY][0] = 0.18 * s;
+            p.rot[C_HEAD][0] = 0.4 * s;
+            p.rot[C_TAIL] = [0.0, 0.7 * s, 1.15];
+        }
+        Key::Crawl0 | Key::Crawl1 => {
+            let s = if key == Key::Crawl0 { 1.0 } else { -1.0 };
+            p.shift[1] = -2.5;
+            legs(&mut p, [0.95 + 0.4 * s, 0.95 - 0.4 * s, -0.95 - 0.4 * s, -0.95 + 0.4 * s]);
+            p.rot[C_HEAD][2] = 0.1;
+            p.rot[C_TAIL] = [0.0, 0.35 * s, 0.25];
+            p.rot[C_TIP] = [0.0, 0.0, 0.0];
+            p = p.eyes(Eyes::Wide);
         }
     }
     p
@@ -716,6 +764,105 @@ impl Species {
     }
 }
 
+/// Fur colours of a species, by index (`Wear::coat`).
+pub fn coats(sp: Species) -> &'static [&'static str] {
+    match sp {
+        Species::Cat => &["Cam vằn", "Mướp xám", "Đen", "Trắng", "Tam thể", "Xiêm", "Socola"],
+        Species::Dog => &["Vàng", "Trắng", "Đen", "Đốm", "Nâu"],
+        Species::Rabbit => &["Xám", "Trắng", "Nâu", "Đen"],
+        Species::Lizard | Species::Roach => &["Tự nhiên"],
+    }
+}
+
+/// Coarse cell hash, for patches (calico, dalmatian) that stay put from frame to frame.
+fn patch(k: &[i32; 3], part: usize, cell: i32) -> u32 {
+    let (x, y, z) = (k[0].div_euclid(cell), k[1].div_euclid(cell), k[2].div_euclid(cell));
+    let mut h = (x as u32).wrapping_mul(0x9E37_79B1) ^ (y as u32).wrapping_mul(0x85EB_CA77) ^ (z as u32).wrapping_mul(0xC2B2_AE3D) ^ (part as u32) << 7;
+    h ^= h >> 15;
+    h.wrapping_mul(0x2C1B_3C6D) >> 8
+}
+
+/// Recolours the fur for coat `coat` and returns (skin code for shut eyes, open-eye colour).
+fn paint_coat(b: &mut Builder, sp: Species, coat: u8, skin: u8) -> (u8, u8) {
+    // (fur, stripes or ears, belly) of the base model, replaced per coat.
+    let (fur, mark, belly) = match sp {
+        Species::Cat => (b'O', b'o', b'W'),
+        Species::Dog => (b'w', b'b', b'W'),
+        _ => (b'k', b'k', b'W'),
+    };
+    let swap: Option<(u8, u8, u8, u8)> = match (sp, coat) {
+        (Species::Cat, 1) => Some((b'G', b'g', b'W', b'K')),
+        (Species::Cat, 2) => Some((b'g', b'j', b'g', b'Y')),
+        (Species::Cat, 3) => Some((b'H', b'k', b'H', b'K')),
+        (Species::Cat, 6) => Some((b'd', b'h', b'w', b'Y')),
+        (Species::Dog, 1) => Some((b'H', b'k', b'H', b'K')),
+        (Species::Dog, 2) => Some((b'g', b'j', b'w', b'n')),
+        (Species::Dog, 4) => Some((b'd', b'h', b'w', b'n')),
+        (Species::Rabbit, 1) => Some((b'H', b'H', b'H', b'R')),
+        (Species::Rabbit, 2) => Some((b'w', b'w', b'W', b'K')),
+        (Species::Rabbit, 3) => Some((b'g', b'g', b'W', b'n')),
+        _ => None,
+    };
+    if let Some((f, m, bl, eye)) = swap {
+        for (part, (map, _, _)) in b.parts.iter_mut().enumerate() {
+            let _ = part;
+            for c in map.values_mut() {
+                *c = if *c == fur {
+                    f
+                } else if *c == mark {
+                    m
+                } else if *c == belly {
+                    bl
+                } else {
+                    *c
+                };
+            }
+        }
+        return (f, eye);
+    }
+    match (sp, coat) {
+        // Calico: white with big orange and black patches.
+        (Species::Cat, 4) => {
+            for (part, (map, _, _)) in b.parts.iter_mut().enumerate() {
+                for (k, c) in map.iter_mut() {
+                    if *c == fur || *c == mark || *c == belly {
+                        *c = match patch(k, part, 3) % 4 {
+                            0 => b'O',
+                            1 => b'j',
+                            _ => b'W',
+                        };
+                    }
+                }
+            }
+            (b'W', b'K')
+        }
+        // Siamese: cream body, dark legs, tail, ears and face.
+        (Species::Cat, 5) => {
+            for (part, (map, _, _)) in b.parts.iter_mut().enumerate() {
+                for (k, c) in map.iter_mut() {
+                    if *c == fur || *c == mark || *c == belly {
+                        let point = part >= 2 || (part == 1 && (k[1] >= 6 || k[0] >= 4));
+                        *c = if point { b'd' } else { b'W' };
+                    }
+                }
+            }
+            (b'W', b'u')
+        }
+        // Dalmatian: white with small black spots.
+        (Species::Dog, 3) => {
+            for (part, (map, _, _)) in b.parts.iter_mut().enumerate() {
+                for (k, c) in map.iter_mut() {
+                    if *c == fur || *c == mark || *c == belly {
+                        *c = if patch(k, part, 2) % 5 == 0 { b'j' } else { b'H' };
+                    }
+                }
+            }
+            (b'H', b'K')
+        }
+        _ => (skin, b'K'),
+    }
+}
+
 /// Puts the bought clothes on an animal: collar / bow tie / bandana at the front of the body,
 /// a hat on top of the head (between the ears), sunglasses over the eyes. Works for every
 /// species from the shape of its body (part 0) and head (part 1).
@@ -733,20 +880,21 @@ fn dress(b: &mut Builder, w: Wear) {
     let (body, head) = (0, C_HEAD);
     let (blo, bhi) = bounds(b, body, &|_| true);
     if w.neck > 0 {
-        let x0 = bhi[0] - 1;
-        let color = match w.neck {
-            1 => b'R',
-            2 => b'M',
-            _ => b'B',
-        };
+        let x0 = if w.neck == 4 { bhi[0] - 2 } else { bhi[0] - 1 };
         if w.neck != 2 {
-            // A ring around the front of the body.
+            // A ring around the front of the body: plain, striped (scarf) or beaded (pearls).
             for x in x0..=bhi[0] {
                 for y in blo[1] - 1..=bhi[1] + 1 {
                     for z in blo[2] - 1..=bhi[2] + 1 {
                         let edge = y == blo[1] - 1 || y == bhi[1] + 1 || z == blo[2] - 1 || z == bhi[2] + 1;
-                        if edge {
-                            b.set(body, x, y, z, color);
+                        let color = match w.neck {
+                            1 => Some(b'R'),
+                            4 => Some(if (y + z + x).rem_euclid(2) == 0 { b'R' } else { b'H' }),
+                            5 => ((y + z).rem_euclid(2) == 0 && x == bhi[0]).then_some(b'H'),
+                            _ => Some(b'B'),
+                        };
+                        if let (true, Some(c)) = (edge, color) {
+                            b.set(body, x, y, z, c);
                         }
                     }
                 }
@@ -756,6 +904,15 @@ fn dress(b: &mut Builder, w: Wear) {
         let y = (blo[1] + bhi[1]) / 2;
         match w.neck {
             1 => b.set(body, front, blo[1], 0, b'Y'),
+            4 => {
+                // The scarf end hangs down the chest.
+                b.fill(body, (front, front), (blo[1] - 2, y), (1, 2), b'R');
+                b.paint(body, (front, front), (blo[1] - 1, blo[1] - 1), (1, 2), b'H');
+            }
+            5 => {
+                b.set(body, front, blo[1] - 1, 0, b'H');
+                b.set(body, front + 1, blo[1] - 1, 0, b'P');
+            }
             2 => {
                 for z in -2..=2 {
                     b.set(body, front, y, z, if z == 0 { b'm' } else { b'M' });
@@ -811,7 +968,64 @@ fn dress(b: &mut Builder, w: Wear) {
             b.fill(head, (cx - r + 1, cx + r - 1), (top + 2, top + 2), (-r + 1, r - 1), b'U');
             b.set(head, cx, top + 3, 0, b'H');
         }
+        5 => {
+            // Witch hat: brim, then a cone that bends back.
+            let r = half.min(3);
+            b.fill(head, (cx - r - 1, cx + r + 1), (top + 1, top + 1), (-r - 1, r + 1), b'v');
+            for (y, rr, back) in [(2, 2, 0), (3, 1, 0), (4, 1, 1), (5, 0, 2)] {
+                let rr = rr.min(r);
+                b.fill(head, (cx - rr - back, cx + rr - back), (top + y, top + y), (-rr, rr), if y == 2 { b'Y' } else { b'v' });
+            }
+        }
+        6 => {
+            // Flower crown: blossoms all round the top of the head.
+            let r = half.min(2) + 1;
+            let colors = [b'P', b'Y', b'M', b'H'];
+            let mut i = 0;
+            for x in cx - r..=cx + r {
+                for z in -r..=r {
+                    if x == cx - r || x == cx + r || z == -r || z == r {
+                        let c = if (x + z).rem_euclid(2) == 0 { colors[i % 4] } else { b'L' };
+                        i += 1;
+                        b.set(head, x, top + 1, z, c);
+                    }
+                }
+            }
+        }
+        7 => {
+            // Cowboy hat: wide brim, crown with a dark band.
+            let r = half.min(3);
+            b.fill(head, (cx - r - 2, cx + r + 2), (top + 1, top + 1), (-r - 2, r + 2), b'b');
+            b.fill(head, (cx - r + 1, cx + r - 1), (top + 2, top + 3), (-r + 1, r - 1), b'b');
+            b.paint(head, (cx - r + 1, cx + r - 1), (top + 2, top + 2), (-r + 1, r - 1), b'h');
+        }
         _ => {}
+    }
+    if w.face == 2 || w.face == 3 {
+        // Round glasses (thin dark rims) or heart glasses (pink lenses), over the eyes.
+        let eyes: Vec<[i32; 3]> = b.parts[head].0.iter().filter(|(_, c)| **c == EYE_TOP || **c == EYE_LOW).map(|(k, _)| *k).collect();
+        if let Some(front) = eyes.iter().map(|e| e[0]).max() {
+            let y = eyes.iter().map(|e| e[1]).max().unwrap_or(0);
+            let mut zs: Vec<i32> = eyes.iter().map(|e| e[2]).collect();
+            zs.sort();
+            zs.dedup();
+            for &z in &zs {
+                let s = z.signum();
+                if w.face == 3 {
+                    for (dy, dz) in [(0, 0), (-1, 0), (0, s), (1, s), (1, 0)] {
+                        b.set(head, front + 1, y + dy, z + dz, b'R');
+                    }
+                    b.set(head, front + 1, y + 1, z, b'M');
+                } else {
+                    for (dy, dz) in [(1, 0), (-2, 0), (0, s), (-1, s)] {
+                        b.set(head, front, y + dy, z + dz, b'K');
+                    }
+                }
+            }
+            if zs.len() > 1 {
+                b.set(head, front + (w.face == 3) as i32, y, 0, b'K');
+            }
+        }
     }
     if w.face == 1 {
         let eyes: Vec<[i32; 3]> = b.parts[head].0.iter().filter(|(_, c)| **c == EYE_TOP || **c == EYE_LOW).map(|(k, _)| *k).collect();
@@ -870,8 +1084,9 @@ fn dog_model(w: Wear) -> Model {
     b.fill(tail, (-1, 0), (0, 3), (0, 0), b'w');
     let tip = b.part(Some(tail), [-0.5, 3.5, 0.0]);
     b.fill(tip, (-1, 0), (0, 2), (0, 0), b'W');
+    let (skin, eye) = paint_coat(&mut b, Species::Dog, w.coat, b'w');
     dress(&mut b, w);
-    b.build(b'w')
+    b.build_eyes(skin, eye)
 }
 
 fn rabbit_model(w: Wear) -> Model {
@@ -898,8 +1113,9 @@ fn rabbit_model(w: Wear) -> Model {
     b.fill(tail, (-2, 0), (-1, 1), (-1, 1), b'H');
     let tip = b.part(Some(tail), [0.0, 0.0, 0.0]);
     b.set(tip, -2, 0, 0, b'H');
+    let (skin, eye) = paint_coat(&mut b, Species::Rabbit, w.coat, b'k');
     dress(&mut b, w);
-    b.build(b'k')
+    b.build_eyes(skin, eye)
 }
 
 /// House gecko: pale beige skin with faint speckles, big black eyes, splayed toes, thin tail.
@@ -1049,23 +1265,13 @@ const H_THIGH: [usize; 2] = [6, 8];
 const H_SHIN: [usize; 2] = [7, 9];
 
 pub fn person_model(look: &Look) -> Model {
-    let (top, bottom) = match look.outfit {
-        1 => (b'L', b'L'),
-        2 => (b'G', b'S'),
-        3 => (b'H', b'S'),
-        4 => (b'M', b'M'),
-        5 => (b'v', b'v'),
-        6 => (b'y', b'b'),
-        7 => (b'u', b'H'),
-        8 => (b't', b'S'),
-        _ => (b'R', b'U'),
-    };
+    let (top, bottom) = crate::look::outfit_colors(look.outfit);
     let shoe = match look.outfit {
         1 => b'H',
         4 => b'R',
         _ => b'K',
     };
-    let dress = matches!(look.outfit, 4 | 5);
+    let dress = matches!(look.outfit, 4 | 5 | 12);
     let hc = HAIR_COLORS[look.hair_color as usize % HAIR_COLORS.len()].1;
     let mut b = Builder::new();
     let torso = b.part(None, [0.0, 9.0, 0.0]);
@@ -1092,15 +1298,42 @@ pub fn person_model(look: &Look) -> Model {
             b.paint(torso, (-2, 2), (2, 2), (-3, 3), b'w');
             b.paint(torso, (-2, 2), (5, 5), (-3, 3), b'w');
         }
+        9 => {
+            for (y, z) in [(1, -2), (3, 1), (5, -1), (6, 2), (2, 2)] {
+                b.set(torso, 2, y, z, b'B');
+            }
+        }
+        10 => {
+            for y in [1, 4, 7] {
+                b.paint(torso, (-2, 2), (y, y), (-3, 3), b'R');
+            }
+            for z in [-3, 0, 3] {
+                b.paint(torso, (-2, 2), (-1, 7), (z, z), b'R');
+            }
+        }
+        11 => {
+            b.fill(torso, (-3, 3), (1, 7), (-4, 4), top);
+            for y in [2, 5] {
+                b.paint(torso, (-3, 3), (y, y), (-4, 4), b'o');
+            }
+            b.fill(torso, (-2, 2), (8, 8), (-2, 2), top);
+        }
+        12 => {
+            b.paint(torso, (2, 2), (6, 7), (-1, 1), b'H');
+        }
         _ => {}
     }
     if dress {
-        let low = if look.outfit == 4 { -3 } else { -6 };
+        let low = match look.outfit {
+            4 => -3,
+            12 => -8,
+            _ => -6,
+        };
         for y in low..=0 {
             let flare = if y <= low + 1 { 1 } else { 0 };
             b.fill(torso, (-2 - flare, 2 + flare), (y, y), (-3 - flare, 3 + flare), top);
         }
-        let dot = if look.outfit == 4 { b'H' } else { b'M' };
+        let dot = if matches!(look.outfit, 4 | 12) { b'H' } else { b'M' };
         for z in [-2, 2] {
             b.set(torso, 3, low + 1, z, dot);
         }
@@ -1180,6 +1413,28 @@ pub fn person_model(look: &Look) -> Model {
             }
             b.set(head, -1, 14, 0, b'H');
         }
+        8 => {
+            // Witch hat: wide brim, a cone bending back, gold band.
+            b.fill(head, (-7, 6), (10, 10), (-6, 6), b'v');
+            for (y, r, back) in [(11, 3, 0), (12, 2, 0), (13, 2, 1), (14, 1, 2), (15, 0, 3)] {
+                b.fill(head, (-r - 1 - back, r - 1 - back), (y, y), (-r, r), if y == 11 { b'Y' } else { b'v' });
+            }
+        }
+        9 => {
+            // Cat ears headband.
+            for s in [-1, 1] {
+                b.fill(head, (-1, 0), (10, 11), (3 * s, 4 * s).min_max(), b'K');
+                b.set(head, 0, 12, 3 * s, b'K');
+                b.set(head, 1, 10, 3 * s, b'P');
+            }
+        }
+        10 => {
+            // Cowboy hat.
+            b.fill(head, (-7, 6), (10, 10), (-7, 7), b'b');
+            b.fill(head, (-4, 3), (11, 13), (-4, 4), b'b');
+            b.paint(head, (-4, 3), (11, 11), (-4, 4), b'h');
+            b.remove(head, 3, 13, 0);
+        }
         7 => {
             // Flower crown around the hair.
             let colors = [b'P', b'L', b'Y', b'M'];
@@ -1229,6 +1484,14 @@ pub fn person_model(look: &Look) -> Model {
             b.fill(torso, (3, 3), (4, 7), (1, 2), b'B');
             b.paint(torso, (3, 3), (5, 5), (1, 2), b'U');
         }
+        6 => {
+            // Backpack on the back, straps in front.
+            b.fill(torso, (-5, -3), (1, 6), (-2, 2), b'b');
+            b.paint(torso, (-5, -5), (2, 4), (-1, 1), b'h');
+            for z in [-2, 2] {
+                b.paint(torso, (2, 2), (2, 7), (z, z), b'b');
+            }
+        }
         _ => {}
     }
     let sleeve = |b: &mut Builder, p: usize, z: (i32, i32)| {
@@ -1242,6 +1505,10 @@ pub fn person_model(look: &Look) -> Model {
         let fore = b.part(Some(arm), [0.0, -4.0, 0.0]);
         b.fill(fore, (-1, 0), (-3, 0), z, top);
         b.paint(fore, (-1, 0), (-3, -2), z, b'F');
+        if look.accessory == 7 && i == 0 {
+            // Wristwatch on the left arm.
+            b.paint(fore, (-1, 0), (-1, -1), z, b'Y');
+        }
         if look.outfit == 1 {
             b.paint(fore, (-1, 0), (-1, 0), z, b'F');
         }
@@ -1384,7 +1651,7 @@ pub fn person_pose(key: Key) -> Pose {
             let a = if key == Key::Eat0 { -0.45 } else { -0.3 };
             b.lean(a).arms((0.9, 0.1, 0.4, 0.0), (0.9, 0.1, 0.4, 0.0)).face(Eyes::Closed);
         }
-        Key::Crouch | Key::Squat => {
+        Key::Crouch | Key::Squat | Key::Pee | Key::Roll0 | Key::Roll1 | Key::Roll2 | Key::Roll3 => {
             b.legs((1.6, -2.2), (1.6, -2.2)).lean(-0.35);
             let a = if key == Key::Squat { (1.45, 0.1, 0.1, 0.0) } else { (0.7, 0.15, 0.4, 0.0) };
             b.arms(a, a).face(if key == Key::Crouch { Eyes::Wide } else { Eyes::Open });
@@ -1405,6 +1672,11 @@ pub fn person_pose(key: Key) -> Pose {
         }
         Key::Cry1 => {
             b.arm(1, hand_to_face).head(-0.25, 0.0, 0.0).face(Eyes::Sad).p.mouth = true;
+        }
+        Key::Reach => {
+            // The front arm held out forward, clear of the head: it is taken off the frame and
+            // the giant arm leaves from the shoulder.
+            b.arm(1, (2.05, 0.1, 0.1, 0.0)).head(0.15, 0.0, 0.0).face(Eyes::Happy);
         }
         Key::Wave0 | Key::Wave1 => {
             let e = if key == Key::Wave0 { 0.2 } else { 0.9 };
@@ -1472,6 +1744,31 @@ pub fn person_pose(key: Key) -> Pose {
         }
         Key::Tilt => {
             b.head(0.0, 0.0, 0.3);
+        }
+        Key::Punch => {
+            // One fist straight out, the other guarding the chin.
+            b.lean(-0.12).arm(1, (FRAC_PI_2, 0.05, 0.0, 0.0)).arm(0, (0.9, 0.15, 2.0, 0.0)).face(Eyes::Angry);
+        }
+        Key::Kick => {
+            b.leg(1, 1.35, -0.1).leg(0, -0.1, -0.1).lean(0.15);
+            b.arms((0.6, 0.9, 0.6, 0.0), (0.6, 0.9, 0.6, 0.0)).face(Eyes::Angry);
+        }
+        Key::Leg => {
+            // The front leg kicked out toward the giant foot, arms out for balance.
+            b.leg(1, 1.35, -0.1).leg(0, -0.1, -0.1).lean(0.15);
+            b.arms((0.6, 0.9, 0.6, 0.0), (0.6, 0.9, 0.6, 0.0)).face(Eyes::Happy);
+        }
+        Key::SitSway0 | Key::SitSway1 => {
+            let s = if key == Key::SitSway0 { 1.0 } else { -1.0 };
+            b.sit().head(0.0, 0.0, 0.3 * s);
+            b.p.rot[H_TORSO][0] = 0.14 * s;
+        }
+        Key::Crawl0 | Key::Crawl1 => {
+            // On hands and knees: torso level, thighs straight down, shins flat behind.
+            let s = if key == Key::Crawl0 { 1.0 } else { -1.0 };
+            b.lean(-1.45);
+            b.leg(0, 1.45 + 0.25 * s, -1.5).leg(1, 1.45 - 0.25 * s, -1.5);
+            b.arms((1.45 - 0.25 * s, 0.08, 0.0, 0.0), (1.45 + 0.25 * s, 0.08, 0.0, 0.0)).head(1.1, 0.0, 0.0);
         }
     }
     b.done()

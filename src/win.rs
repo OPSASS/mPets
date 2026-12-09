@@ -182,6 +182,8 @@ pub enum WinKind {
     Overlay,
     /// Bubble menu: clickable and takes focus (closes when focus is lost).
     Menu,
+    /// An app window (shop, settings): takes focus, has a taskbar button, stays on top.
+    Dialog,
 }
 
 fn class_name() -> Vec<u16> {
@@ -225,8 +227,8 @@ impl PetWindow {
     pub fn create(kind: WinKind) -> Self {
         register_class();
         unsafe {
-            let mut ex = WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW;
-            if kind != WinKind::Menu {
+            let mut ex = if kind == WinKind::Dialog { WS_EX_LAYERED | WS_EX_APPWINDOW | WS_EX_TOPMOST } else { WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW };
+            if !matches!(kind, WinKind::Menu | WinKind::Dialog) {
                 ex |= WS_EX_NOACTIVATE;
             }
             if kind == WinKind::Overlay {
@@ -322,6 +324,14 @@ impl PetWindow {
             ShowWindow(self.hwnd, if v { SW_SHOWNOACTIVATE } else { SW_HIDE });
         }
         self.shown = v;
+    }
+
+    /// Title shown on the taskbar button.
+    pub fn set_title(&self, title: &str) {
+        let t = wide(title);
+        unsafe {
+            SetWindowTextW(self.hwnd, t.as_ptr());
+        }
     }
 
     pub fn activate(&self) {
@@ -537,6 +547,11 @@ pub fn work_area() -> RECT {
     let mut r = RECT { left: 0, top: 0, right: 1280, bottom: 720 };
     unsafe { SystemParametersInfoW(SPI_GETWORKAREA, 0, &mut r as *mut RECT as *mut _, 0) };
     r
+}
+
+/// Moves the real mouse pointer (the pet carrying it off).
+pub fn set_cursor_pos(x: f32, y: f32) {
+    unsafe { windows_sys::Win32::UI::WindowsAndMessaging::SetCursorPos(x.round() as i32, y.round() as i32) };
 }
 
 /// Puts text on the clipboard (CF_UNICODETEXT).
@@ -892,6 +907,28 @@ pub fn popup_menu(hwnd: HWND, items: &[Item]) -> u32 {
     }
 }
 
+/// File picker for a WAV sound.
+pub fn open_wav_dialog(owner: HWND) -> Option<PathBuf> {
+    let filter: Vec<u16> = "Âm thanh WAV (*.wav) *.wav  ".encode_utf16().collect();
+    let title = wide("Chọn file âm thanh WAV");
+    let mut file = vec![0u16; 1024];
+    unsafe {
+        let mut ofn: OPENFILENAMEW = zeroed();
+        ofn.lStructSize = size_of::<OPENFILENAMEW>() as u32;
+        ofn.hwndOwner = owner;
+        ofn.lpstrFilter = filter.as_ptr();
+        ofn.lpstrFile = file.as_mut_ptr();
+        ofn.nMaxFile = file.len() as u32;
+        ofn.lpstrTitle = title.as_ptr();
+        ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
+        if GetOpenFileNameW(&mut ofn) == 0 {
+            return None;
+        }
+    }
+    let n = file.iter().position(|&c| c == 0).unwrap_or(file.len());
+    Some(PathBuf::from(String::from_utf16_lossy(&file[..n])))
+}
+
 pub fn open_image_dialog(owner: HWND) -> Option<PathBuf> {
     let filter: Vec<u16> = "Ảnh (*.png;*.jpg;*.jpeg;*.webp;*.bmp)\0*.png;*.jpg;*.jpeg;*.webp;*.bmp\0\0"
         .encode_utf16()
@@ -919,6 +956,45 @@ pub fn message(owner: HWND, text: &str) {
     let t = wide(text);
     let c = wide("MPets");
     unsafe { MessageBoxW(owner, t.as_ptr(), c.as_ptr(), MB_OK | MB_ICONINFORMATION) };
+}
+
+/// Visible top-level windows of a process.
+pub fn windows_of(pid: u32) -> Vec<usize> {
+    unsafe extern "system" fn cb(h: HWND, lp: LPARAM) -> BOOL {
+        // SAFETY: `lp` is the (pid, list) pair owned by `windows_of` for the duration of the call.
+        let (pid, out) = unsafe { &mut *(lp as *mut (u32, Vec<usize>)) };
+        let mut p = 0u32;
+        unsafe { GetWindowThreadProcessId(h, &mut p) };
+        if p == *pid && unsafe { IsWindowVisible(h) } != 0 && unsafe { GetWindow(h, GW_OWNER) }.is_null() {
+            out.push(h as usize);
+        }
+        1
+    }
+    let mut ctx = (pid, Vec::new());
+    unsafe { EnumWindows(Some(cb), &mut ctx as *mut (u32, Vec<usize>) as LPARAM) };
+    ctx.1
+}
+
+/// Moves a window and keeps it above normal windows.
+pub fn place_topmost(hwnd: usize, x: i32, y: i32, w: i32, h: i32) {
+    unsafe { SetWindowPos(hwnd as HWND, HWND_TOPMOST, x, y, w, h, SWP_NOACTIVATE) };
+}
+
+/// Shows (without taking focus) or hides a window.
+pub fn show_window(hwnd: usize, show: bool) {
+    unsafe { ShowWindow(hwnd as HWND, if show { SW_SHOWNOACTIVATE } else { SW_HIDE }) };
+}
+
+/// Asks a window to close.
+pub fn close_window(hwnd: usize) {
+    unsafe { PostMessageW(hwnd as HWND, WM_CLOSE, 0, 0) };
+}
+
+/// Yes/No question; true when the user picks Yes.
+pub fn ask(owner: HWND, text: &str) -> bool {
+    let t = wide(text);
+    let c = wide("MPets");
+    unsafe { MessageBoxW(owner, t.as_ptr(), c.as_ptr(), MB_YESNO | MB_ICONQUESTION) == IDYES }
 }
 
 /// Wakes the main loop from another thread.

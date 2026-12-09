@@ -4,6 +4,40 @@ use crate::character::Style;
 use crate::look::{Look, Wear};
 use crate::voxel::Species;
 
+/// Who keeps the pet company.
+#[derive(Clone, PartialEq, Debug)]
+pub enum Companion {
+    Animal(Species),
+    /// A person: built in, or cut out of a photo (a 4 or 8 view turnaround when `three_d`).
+    Person { female: bool, photo: Option<PathBuf>, three_d: bool },
+}
+
+impl Companion {
+    pub fn to_text(&self) -> String {
+        match self {
+            Companion::Animal(s) => s.id().to_string(),
+            Companion::Person { female, photo: None, .. } => if *female { "woman" } else { "man" }.to_string(),
+            Companion::Person { female, photo: Some(p), three_d } => format!("photo|{}|{}|{}", *female as u8, *three_d as u8, p.display()),
+        }
+    }
+
+    pub fn parse(v: &str) -> Option<Self> {
+        match v {
+            "" => None,
+            "man" => Some(Companion::Person { female: false, photo: None, three_d: false }),
+            "woman" => Some(Companion::Person { female: true, photo: None, three_d: false }),
+            _ if v.starts_with("photo|") => {
+                let mut it = v.splitn(4, '|').skip(1);
+                let female = it.next()? == "1";
+                let three_d = it.next()? == "1";
+                let path = it.next().filter(|p| !p.is_empty())?;
+                Some(Companion::Person { female, photo: Some(PathBuf::from(path)), three_d })
+            }
+            _ => Some(Companion::Animal(Species::from_id(v))),
+        }
+    }
+}
+
 /// Stored at %APPDATA%\MPets\config.txt as simple key=value lines.
 pub struct Config {
     /// 0 = small, 1 = medium, 2 = large
@@ -50,10 +84,10 @@ pub struct Config {
     pub three_d: bool,
     /// Which built-in animal (when not a person or a photo).
     pub species: Species,
-    /// The photo character is a 4-view turnaround (files `..._v0.png` .. `..._v3.png`).
+    /// The photo character is a turnaround of 4 or 8 views (files `..._v0.png` onwards).
     pub photo_3d: bool,
-    /// A second, companion animal that keeps the pet company.
-    pub friend: Option<Species>,
+    /// A second pet (an animal or a person) that keeps the pet company.
+    pub friend: Option<Companion>,
     /// Shop items bought (ids from `shop::ITEMS`).
     pub owned: Vec<String>,
     /// What the built-in animal wears.
@@ -62,6 +96,10 @@ pub struct Config {
     pub bonus_day: u64,
     /// Free-roam: the pet walks anywhere on the screen along curved paths, without gravity.
     pub roam: bool,
+    /// Stays in the VIP room (fixed PIN) on the local network, back in it at every start.
+    pub vip: bool,
+    /// Nicknames our user gave other computers' pets: (the pet's own name, nickname).
+    pub nicknames: Vec<(String, String)>,
     /// How often the pet starts a conversation: 0 never, 1 rarely, 2 normal, 3 often.
     pub talk: u32,
     /// How busy the pet keeps itself: 0 calm, 1 normal, 2 lively.
@@ -71,6 +109,12 @@ pub struct Config {
     /// Hour the pet goes to bed by itself (None = whenever it is tired).
     pub sleep_hour: Option<u32>,
     pub wake_hour: u32,
+    /// Folder names of the mods turned off (see `mods`).
+    pub mods_off: Vec<String>,
+    /// A character from a mod (`folder/id`), in place of the built-in pet it is based on.
+    pub mod_char: Option<String>,
+    /// Furniture from mods standing on the desktop: (`folder/id`, left, top in screen px).
+    pub decor: Vec<(String, i32, i32)>,
     /// Start with Windows.
     pub autostart: bool,
     /// Look for a new version on GitHub once a day.
@@ -131,11 +175,16 @@ impl Default for Config {
             wear: Wear::default(),
             bonus_day: 0,
             roam: true,
+            vip: false,
+            nicknames: Vec::new(),
             talk: 2,
             autonomy: 1,
             sadness: 2,
             sleep_hour: None,
             wake_hour: 7,
+            mods_off: Vec::new(),
+            mod_char: None,
+            decor: Vec::new(),
             autostart: true,
             update_check: true,
         }
@@ -186,16 +235,32 @@ impl Config {
                 "three_d" => cfg.three_d = v == "1",
                 "species" => cfg.species = Species::from_id(v),
                 "photo_3d" => cfg.photo_3d = v == "1",
-                "friend" => cfg.friend = (!v.is_empty()).then(|| Species::from_id(v)),
+                "friend" => cfg.friend = Companion::parse(v),
                 "owned" => cfg.owned = v.split(',').filter(|x| !x.is_empty()).map(String::from).collect(),
                 "wear" => cfg.wear = Wear::parse(v),
                 "bonus_day" => cfg.bonus_day = v.parse().unwrap_or(0),
                 "roam" => cfg.roam = v == "1",
+                "vip" => cfg.vip = v == "1",
+                "nicks" => {
+                    cfg.nicknames = v.split('|').filter_map(|p| p.split_once('=')).map(|(a, b)| (a.to_string(), b.to_string())).collect()
+                }
                 "talk" => cfg.talk = v.parse::<u32>().unwrap_or(2).min(3),
                 "autonomy" => cfg.autonomy = v.parse::<u32>().unwrap_or(1).min(2),
                 "sadness" => cfg.sadness = v.parse::<u32>().unwrap_or(2).min(2),
                 "sleep_hour" => cfg.sleep_hour = v.parse::<u32>().ok().filter(|h| *h < 24),
                 "wake_hour" => cfg.wake_hour = v.parse::<u32>().unwrap_or(7).min(23),
+                "mods_off" => cfg.mods_off = v.split(',').filter(|x| !x.is_empty()).map(String::from).collect(),
+                "mod_char" => cfg.mod_char = Some(v.to_string()).filter(|x| !x.is_empty()),
+                "decor" => {
+                    cfg.decor = v
+                        .split('|')
+                        .filter_map(|d| {
+                            let (key, at) = d.split_once('@')?;
+                            let (x, y) = at.split_once(',')?;
+                            Some((key.to_string(), x.parse().ok()?, y.parse().ok()?))
+                        })
+                        .collect()
+                }
                 "autostart" => cfg.autostart = v != "0",
                 "update_check" => cfg.update_check = v != "0",
                 _ => {}
@@ -237,16 +302,21 @@ impl Config {
             format!("three_d={}", self.three_d as u8),
             format!("species={}", self.species.id()),
             format!("photo_3d={}", self.photo_3d as u8),
-            format!("friend={}", self.friend.map(|s| s.id()).unwrap_or("")),
+            format!("friend={}", self.friend.as_ref().map(Companion::to_text).unwrap_or_default()),
             format!("owned={}", self.owned.join(",")),
             format!("wear={}", self.wear.to_text()),
             format!("bonus_day={}", self.bonus_day),
             format!("roam={}", self.roam as u8),
+            format!("vip={}", self.vip as u8),
+            format!("nicks={}", self.nicknames.iter().map(|(a, b)| format!("{a}={b}")).collect::<Vec<_>>().join("|")),
             format!("talk={}", self.talk),
             format!("autonomy={}", self.autonomy),
             format!("sadness={}", self.sadness),
             format!("sleep_hour={}", self.sleep_hour.map(|h| h.to_string()).unwrap_or_default()),
             format!("wake_hour={}", self.wake_hour),
+            format!("mods_off={}", self.mods_off.join(",")),
+            format!("mod_char={}", self.mod_char.clone().unwrap_or_default()),
+            format!("decor={}", self.decor.iter().map(|(k, x, y)| format!("{k}@{x},{y}")).collect::<Vec<_>>().join("|")),
             format!("autostart={}", self.autostart as u8),
             format!("update_check={}", self.update_check as u8),
         ];

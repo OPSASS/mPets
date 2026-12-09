@@ -472,37 +472,100 @@ arts!(tv, 6, |i| {
     c.done()
 });
 
-/// Jump rope around a person `h` dots tall, 6 phases of one turn.
-pub fn rope(h: i32, phase: usize) -> Art {
-    static A: OnceLock<std::sync::Mutex<Vec<(i32, Vec<Art>)>>> = OnceLock::new();
+/// Jump rope held in both hands of a person `h` dots tall and `hw` dots half wide, 6 phases of
+/// one turn: the fists circle with the wrists, the rope hangs from them and swings over the head
+/// and under the feet.
+pub fn rope(h: i32, hw: i32, phase: usize) -> Art {
+    static A: OnceLock<std::sync::Mutex<Vec<((i32, i32), Vec<Art>)>>> = OnceLock::new();
     let cache = A.get_or_init(|| std::sync::Mutex::new(Vec::new()));
     let mut cache = cache.lock().unwrap();
-    if let Some((_, v)) = cache.iter().find(|(k, _)| *k == h) {
+    if let Some((_, v)) = cache.iter().find(|(k, _)| *k == (h, hw)) {
         return v[phase % v.len()];
     }
     let frames: Vec<Art> = (0..6)
         .map(|p| {
-            let w = 22;
-            let hand = h * 45 / 100;
-            // The arc clears the head even while hopping.
-            let peak = h + h * 15 / 100 + 4;
-            let mut c = Canvas::new(w as usize, (peak + 1) as usize);
+            // The resting hands of the figure, beside the hips.
+            let reach = (hw - 2).max(3);
+            let w = 2 * reach + 9;
+            let mid = w / 2;
+            let foot = h + 1;
             let ang = p as f32 / 6.0 * std::f32::consts::TAU;
-            let amp = ang.cos();
-            for x in 0..w {
-                let t = (x as f32 - (w - 1) as f32 / 2.0) / ((w - 1) as f32 / 2.0);
-                let bulge = (1.0 - t * t).max(0.0).sqrt();
-                let top = (h - hand) as f32;
-                let up = top + amp * (if amp > 0.0 { (peak - (h - hand)) as f32 } else { top }) * bulge;
-                let y = peak as f32 - up;
-                c.put(x, y.round() as i32, b'K');
+            let (sn, cs) = ang.sin_cos();
+            // Wrists turn small circles in step with the rope: out and down, in and up.
+            let hand_y = foot - h * 45 / 100 + (sn * 2.0).round() as i32;
+            let out = (cs * 1.2).round() as i32;
+            let (fl, fr) = (mid - reach - out, mid + reach + out);
+            let (hl, hr) = (fl - 2, fr + 2);
+            // The loop clears the head and dips under the feet.
+            let top = foot - h - h * 15 / 100 - 3;
+            let bottom = foot;
+            let peak = top.min(hand_y - 2);
+            let ext = if cs >= 0.0 { (hand_y - top) as f32 * cs } else { (bottom - hand_y) as f32 * cs };
+            let mut c = Canvas::new(w as usize, (bottom - peak + 3) as usize);
+            let oy = -peak + 1;
+            let span = (hr - hl) as f32 / 2.0;
+            let mut last: Option<(i32, i32)> = None;
+            for x in hl..=hr {
+                let t = (x as f32 - (hl + hr) as f32 / 2.0) / span;
+                // Round-shouldered loop: steep near the hands, flat over the head.
+                let bulge = (1.0 - t.abs().powf(3.0)).max(0.0).powf(0.3);
+                let y = (hand_y as f32 - ext * bulge).round() as i32;
+                if let Some((px, py)) = last {
+                    for yy in py.min(y)..=py.max(y) {
+                        let xx = if (yy - py).abs() <= (yy - y).abs() { px } else { x };
+                        c.put(xx, yy + oy, b'K');
+                    }
+                }
+                c.put(x, y + oy, b'K');
+                last = Some((x, y));
+            }
+            // Fists gripping the red handles.
+            let y = hand_y + oy;
+            for (fx, side) in [(fl, -1), (fr, 1)] {
+                c.rect(fx - 1, y - 1, fx + 2, y + 2, b'K');
+                c.put(fx, y, b'F');
+                c.put(fx + side * 2, y, b'R');
+                c.put(fx + side * 2, y + 1, b'R');
             }
             c.done()
         })
         .collect();
     let out = frames[phase % 6];
-    cache.push((h, frames));
+    cache.push(((h, hw), frames));
     out
+}
+
+art!(bags, || {
+    let mut c = Canvas::new(9, 8);
+    c.put(1, 0, b'K').put(3, 0, b'K').put(1, 1, b'K').put(3, 1, b'K');
+    c.put(5, 1, b'K').put(7, 1, b'K').put(5, 2, b'K').put(7, 2, b'K');
+    c.rect(0, 2, 5, 8, b'm').rect(1, 2, 4, 7, b'M');
+    c.rect(4, 3, 9, 8, b'U').rect(5, 3, 8, 7, b'B');
+    c.rect(1, 4, 4, 5, b'H');
+    c.done()
+});
+
+/// A lead from (0, 0) to (dx, dy) dots, sagging a little in the middle; returns the art and
+/// where (0, 0) sits inside it.
+pub fn lead(dx: i32, dy: i32) -> (Art, i32, i32) {
+    static A: OnceLock<std::sync::Mutex<std::collections::HashMap<(i32, i32), (Art, i32, i32)>>> = OnceLock::new();
+    let cache = A.get_or_init(Default::default);
+    let mut cache = cache.lock().unwrap();
+    *cache.entry((dx, dy)).or_insert_with(|| {
+        let sag = (dx.abs() / 5).clamp(1, 4);
+        let (x0, top) = ((-dx).max(0), dy.min(0));
+        let w = dx.abs() + 1;
+        let h = dy.max(0) - top + sag + 1;
+        let mut c = Canvas::new(w as usize, h as usize);
+        let n = (dx.abs().max(dy.abs()) * 2).max(1);
+        for i in 0..=n {
+            let t = i as f32 / n as f32;
+            let x = x0 as f32 + dx as f32 * t;
+            let y = (-top) as f32 + dy as f32 * t + sag as f32 * 4.0 * t * (1.0 - t);
+            c.put(x.round() as i32, y.round() as i32, b'R');
+        }
+        (c.done(), x0, -top)
+    })
 }
 
 art!(barbell, || {
@@ -520,27 +583,238 @@ art!(gamepad, || {
     c.done()
 });
 
-// Dream bubble; content 0 fish, 1 ball, 2 mouse, 3 heart; 4 frames each.
-arts!(dream, 16, |i| {
-    let (content, f) = (i / 4, (i % 4) as i32);
-    let mut c = Canvas::new(22, 16);
-    for y in 0..11 {
-        for x in 0..22 {
-            let (dx, dy) = ((x as f32 - 10.5) / 11.0, (y as f32 - 5.0) / 5.5);
-            let d = dx * dx + dy * dy;
-            if d <= 1.0 {
-                c.put(x, y, if d > 0.78 { b'k' } else { b'H' });
+/// Feelings the pet can show in a small bubble above its head (also sent between pets).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Emote {
+    Happy,
+    Laugh,
+    Love,
+    Shy,
+    Cool,
+    Surprised,
+    Sad,
+    Cry,
+    Angry,
+    Sleepy,
+    Hungry,
+    Sick,
+    Heart,
+}
+
+impl Emote {
+    pub const ALL: [Emote; 13] = [
+        Emote::Happy,
+        Emote::Laugh,
+        Emote::Love,
+        Emote::Shy,
+        Emote::Cool,
+        Emote::Surprised,
+        Emote::Sad,
+        Emote::Cry,
+        Emote::Angry,
+        Emote::Sleepy,
+        Emote::Hungry,
+        Emote::Sick,
+        Emote::Heart,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Emote::Happy => "Vui vẻ",
+            Emote::Laugh => "Cười lớn",
+            Emote::Love => "Yêu quá",
+            Emote::Shy => "Ngại ngùng",
+            Emote::Cool => "Ngầu",
+            Emote::Surprised => "Ngạc nhiên",
+            Emote::Sad => "Buồn",
+            Emote::Cry => "Khóc",
+            Emote::Angry => "Giận",
+            Emote::Sleepy => "Buồn ngủ",
+            Emote::Hungry => "Đói",
+            Emote::Sick => "Mệt",
+            Emote::Heart => "Trái tim",
+        }
+    }
+
+    pub fn index(self) -> usize {
+        Emote::ALL.iter().position(|e| *e == self).unwrap_or(0)
+    }
+
+    pub fn from_index(i: usize) -> Option<Emote> {
+        Emote::ALL.get(i).copied()
+    }
+}
+
+/// Filled disc of radius `r` around (8, 8) with a one-dot black outline just outside it.
+fn round(c: &mut Canvas, r: f32, fill: u8) {
+    let inside = |x: i32, y: i32| ((x as f32 - 8.0).powi(2) + (y as f32 - 8.0).powi(2)).sqrt() <= r - 1.0;
+    for y in 0..17 {
+        for x in 0..17 {
+            if inside(x, y) {
+                c.put(x, y, fill);
+            } else if [(1, 0), (-1, 0), (0, 1), (0, -1)].iter().any(|(dx, dy)| inside(x + dx, y + dy)) {
+                c.put(x, y, b'K');
             }
         }
     }
-    c.rect(2, 12, 5, 14, b'k').put(3, 12, b'H');
-    c.rect(0, 15, 2, 16, b'k');
+}
+
+// Emote bubbles: a white bubble with a round face (or a big heart) inside, tail at the bottom.
+arts!(emote_art, 13, |i| {
+    let e = Emote::ALL[i];
+    let mut c = Canvas::new(17, 19);
+    round(&mut c, 8.4, b'H');
+    c.rect(7, 16, 10, 17, b'H').put(6, 16, b'K').put(10, 16, b'K');
+    c.rect(7, 17, 9, 18, b'K').put(8, 18, b'K');
+    if e == Emote::Heart {
+        c.blit(4, 4, &[".KKK.KKK.", "KRRRKRRRK", "KRHRRRRRK", "KRRRRRRRK", ".KRRRRRK.", "..KRRRK..", "...KRK...", "....K...."]);
+        return c.done();
+    }
+    let skin = match e {
+        Emote::Angry => b'R',
+        Emote::Sick => b'L',
+        _ => b'Y',
+    };
+    round(&mut c, 5.6, skin);
+    let (l, r) = (5, 10);
+    match e {
+        Emote::Happy => {
+            c.blit(l, 6, &["K", "K"]);
+            c.blit(r + 1, 6, &["K", "K"]);
+            c.blit(5, 10, &["K.....K", ".KKKKK."]);
+        }
+        Emote::Laugh => {
+            c.blit(l - 1, 6, &[".K.", "K.K"]);
+            c.blit(r, 6, &[".K.", "K.K"]);
+            c.blit(5, 9, &["KKKKKKK", ".KRRRK.", "..KKK.."]);
+        }
+        Emote::Love => {
+            c.blit(l - 1, 5, &["R.R", "RRR", ".R."]);
+            c.blit(r, 5, &["R.R", "RRR", ".R."]);
+            c.blit(6, 10, &["K...K", ".KKK."]);
+        }
+        Emote::Shy => {
+            c.blit(l - 1, 6, &["K.K", ".K."]);
+            c.blit(r, 6, &["K.K", ".K."]);
+            c.rect(4, 9, 6, 10, b'P').rect(11, 9, 13, 10, b'P');
+            c.blit(7, 10, &["KKK"]);
+        }
+        Emote::Cool => {
+            c.blit(3, 5, &["KKKKKKKKKKK", ".KHKKKKHKK.", "..KK...KK.."]);
+            c.blit(6, 10, &["....K", "KKKK."]);
+        }
+        Emote::Surprised => {
+            c.blit(l, 5, &["K", "K"]);
+            c.blit(r + 1, 5, &["K", "K"]);
+            c.blit(7, 9, &[".K.", "K.K", ".K."]);
+        }
+        Emote::Sad => {
+            c.blit(l - 1, 5, &["K..", ".K."]);
+            c.blit(r, 5, &["..K", ".K."]);
+            c.blit(l, 7, &["K"]);
+            c.blit(r + 1, 7, &["K"]);
+            c.blit(5, 10, &[".KKKKK.", "K.....K"]);
+        }
+        Emote::Cry => {
+            c.blit(l - 1, 6, &["KKK"]);
+            c.blit(r, 6, &["KKK"]);
+            c.blit(l - 1, 7, &["B", "B", "B", "B"]);
+            c.blit(r + 2, 7, &["B", "B", "B", "B"]);
+            c.blit(6, 9, &[".KKK.", "K...K"]);
+        }
+        Emote::Angry => {
+            c.blit(l - 1, 5, &["K..", ".KK"]);
+            c.blit(r, 5, &["..K", "KK."]);
+            c.blit(l, 7, &["K"]);
+            c.blit(r + 1, 7, &["K"]);
+            c.blit(5, 10, &[".KKKKK.", "K.....K"]);
+            c.blit(12, 1, &["R.R", "...", "R.R"]);
+        }
+        Emote::Sleepy => {
+            c.blit(l - 1, 7, &["KKK"]);
+            c.blit(r, 7, &["KKK"]);
+            c.blit(7, 10, &["KK"]);
+            c.blit(11, 0, &["BBBB", "..B.", ".B..", "BBBB"]);
+        }
+        Emote::Hungry => {
+            c.blit(l, 5, &["K", "K"]);
+            c.blit(r + 1, 5, &["K", "K"]);
+            c.blit(5, 9, &["KKKKKKK", ".KPPK..", "..KK.B.", ".....B."]);
+        }
+        Emote::Sick => {
+            c.blit(l - 1, 6, &["KKK"]);
+            c.blit(r, 6, &["KKK"]);
+            c.blit(5, 9, &[".K.K.K.", "K.K.K.K"]);
+            c.blit(13, 4, &["B", "B"]);
+        }
+        Emote::Heart => {}
+    }
+    c.done()
+});
+
+/// Pixel rows of an emote bubble (also used as a menu icon).
+pub fn emote_rows(e: Emote) -> &'static [&'static str] {
+    emote_art(e.index())
+}
+
+/// An emote bubble whose bottom center sits at (x, y), `ps` screen px per dot.
+pub fn emote_view(e: Emote, x: f32, y: f32, ps: f32) -> View {
+    let mut v = View::single(emote_art(e.index()), 7_100 + e.index() as u32, x, y);
+    v.layer = Layer::Front;
+    v.ps = ps;
+    v
+}
+
+/// Left part of the dream bubble kept empty for a picture of the dreamer: center x, bottom y,
+/// box size, in dots.
+pub const DREAM_SELF: (i32, i32, i32) = (9, 13, 11);
+
+// Dream bubble, 4 frames each, then the same 32 with the tail on the right. The dreamer is drawn
+// in the left part; the right part shows what it dreams of. Animals: 0 fish, 1 ball, 2 mouse,
+// 3 heart. People: 4 rich, 5 quarrel, 6 feast, 7 in love.
+arts!(dream, 64, |i| {
+    let (content, f, tail_right) = ((i % 32) / 4, (i % 4) as i32, i >= 32);
+    let mut c = Canvas::new(30, 19);
+    for y in 0..15 {
+        for x in 0..30 {
+            let (dx, dy) = ((x as f32 - 14.5) / 15.0, (y as f32 - 7.0) / 7.5);
+            let d = dx * dx + dy * dy;
+            if d <= 1.0 {
+                c.put(x, y, if d > 0.82 { b'k' } else { b'H' });
+            }
+        }
+    }
+    let tx = |x: i32| if tail_right { 29 - x } else { x };
+    c.rect(tx(4).min(tx(6)), 15, tx(4).max(tx(6)) + 1, 17, b'k').put(tx(5), 15, b'H');
+    c.rect(tx(1).min(tx(2)), 18, tx(1).max(tx(2)) + 1, 19, b'k');
     let bob = [0, 1, 0, -1][f as usize];
     match content {
-        0 => c.blit(3 + f * 3, 3 + bob, &["..KKK.K", ".KUUUKK", "KUHUUUK", ".KUUUKK", "..KKK.K"]),
-        1 => c.blit(8 + f, 2 + [0, 3, 4, 1][f as usize], &[".KK.", "KRRK", "KRHK", ".KK."]),
-        2 => c.blit(14 - f * 3, 4, &["K.K....", "KGGK...", "KGGGGKK", ".K.K..."]),
-        _ => c.blit(8, 3 + bob, &[".RR.RR.", "RRRRRRR", ".RRRRR.", "..RRR..", "...R..."]),
+        0 => c.blit(16 + f, 6 + bob, &["..KKK.K", ".KUUUKK", "KUHUUUK", ".KUUUKK", "..KKK.K"]),
+        1 => c.blit(20, 3 + [0, 3, 5, 1][f as usize], &[".KK.", "KRRK", "KRHK", ".KK."]),
+        2 => c.blit(20 - f, 8, &["K.K....", "KGGK...", "KGGGGKK", ".K.K..."]),
+        3 => c.blit(18, 4 + bob, &[".RR.RR.", "RRRRRRR", ".RRRRR.", "..RRR..", "...R..."]),
+        4 => {
+            // A rain of coins over a stack of notes.
+            c.blit(19, 9, &["LLLLL", "lllll", "LLLLL", "lllll"]);
+            for k in 0..4 {
+                c.put(17 + k * 3, (f + k * 2) % 7 + 2, b'Y');
+            }
+        }
+        5 => {
+            // Someone shouting back, with a cross anger mark between them.
+            c.blit(22 - f % 2, 4, &[".hhh", ".FFF", "FRRR", ".RRR", ".U.U"]);
+            c.blit(17, 2 + bob.max(0), &["R.R", ".R.", "R.R"]);
+        }
+        6 => {
+            // A cake with flickering candles and a drumstick.
+            c.blit(17, 4, &[if f % 2 == 0 { ".Y.Y." } else { "Y.Y.." }, ".k.k.", "MMMMM", "HHHHH", "MMMMM"]);
+            c.blit(23, 8, &["ee.", "eeH", ".H."]);
+        }
+        _ => {
+            // A sweetheart with a heart above.
+            c.blit(22, 6, &["jjj", "FFF", "MMM", "MMM", "U.U"]);
+            c.blit(16, 2 + bob.max(0), &[".R.R.", "RRRRR", ".RRR.", "..R.."]);
+        }
     }
     c.done()
 });
@@ -761,6 +1035,14 @@ impl Scene {
         }
     }
 
+    /// Moves the furniture to (x, y), standing on window `hwnd` (0 = the desktop).
+    pub fn place_at(&mut self, x: f32, y: f32, hwnd: usize) {
+        self.x = x;
+        self.y = y;
+        self.hwnd = hwnd;
+        self.win = if hwnd == 0 { (0, 0) } else { world::window_edge(hwnd).map(|(l, _, t)| (l, t)).unwrap_or((0, 0)) };
+    }
+
     /// Redraw rate the scene's own animation needs.
     pub fn interval(&self) -> f32 {
         match self.kind {
@@ -871,6 +1153,55 @@ impl Scene {
     }
 }
 
+/// The furniture and gear drawn here, by file name (without `.png`), for `items/` art files.
+pub fn named_art() -> Vec<(String, Art)> {
+    let one: [(&str, fn() -> Art); 25] = [
+        ("chair", chair),
+        ("desk", desk),
+        ("desk_lamp", desk_lamp),
+        ("books", books),
+        ("tub", tub),
+        ("table", table),
+        ("plate", plate),
+        ("soup", soup),
+        ("glass", glass),
+        ("chopsticks", chopsticks),
+        ("bed", bed),
+        ("nightstand", nightstand),
+        ("clock", clock),
+        ("basket_back", basket_back),
+        ("basket_front", basket_front),
+        ("basin_back", basin_back),
+        ("basin_front", basin_front),
+        ("mat", mat),
+        ("bike_front", bike_front),
+        ("beanbag", beanbag),
+        ("bags", bags),
+        ("barbell", barbell),
+        ("gamepad", gamepad),
+        ("vanity", vanity),
+        ("makeup", makeup),
+    ];
+    let many: [(&str, fn(usize) -> Art, usize); 11] = [
+        ("laptop_back", laptop_back, 2),
+        ("cup", cup, 3),
+        ("foam", foam, 4),
+        ("curtain", curtain, 7),
+        ("food", food, 8),
+        ("blanket", blanket, 9),
+        ("basin_foam", basin_foam, 4),
+        ("boombox", boombox, 2),
+        ("tv", tv, 6),
+        ("mirror", mirror, 2),
+        ("lamp", lamp, 2),
+    ];
+    let mut out: Vec<(String, Art)> = one.iter().map(|&(n, f)| (n.to_string(), f())).collect();
+    for (name, f, n) in many {
+        out.extend((0..n).map(|i| (format!("{name}_{i}"), f(i))));
+    }
+    out
+}
+
 fn lamp_art(on: bool) -> Art {
     lamp(on as usize)
 }
@@ -882,6 +1213,8 @@ pub enum Gear {
     /// Barbell held at `up` dots above the feet.
     Barbell(i32),
     Gamepad(i32),
+    /// Shopping bags carried at the side the pet faces.
+    Bags(i32),
     /// Dream bubble: content, frame, direction the head faces.
     Dream(usize, usize, i32),
 }
@@ -892,7 +1225,7 @@ impl Gear {
         let mut c = Comp::new(3);
         match *self {
             Gear::Rope(p) => {
-                c.add(rope(h, p), 0, 1);
+                c.add(rope(h, half_w, p), 0, 1);
             }
             Gear::Barbell(up) => {
                 c.add(barbell(), 0, -up);
@@ -900,8 +1233,12 @@ impl Gear {
             Gear::Gamepad(up) => {
                 c.add(gamepad(), 0, -up);
             }
+            Gear::Bags(dir) => {
+                c.add(bags(), dir * (half_w - 1), -(h * 28 / 100));
+            }
             Gear::Dream(content, f, dir) => {
-                c.add(dream(content * 4 + f % 4), dir * (half_w / 2 + 8), -h - 2);
+                // Above the head end, the tail pointing back at the head.
+                c.add(dream(content * 4 + f % 4 + if dir < 0 { 32 } else { 0 }), dir * (half_w * 3 / 4 + 10), -h - 2);
             }
         }
         (c, Layer::Front)
@@ -911,7 +1248,7 @@ impl Gear {
 #[cfg(test)]
 mod preview {
     use super::*;
-    use crate::character::{blit_rows, Character, Key};
+    use crate::character::{Character, Key};
 
     fn blend(dst: &mut [u32], dw: usize, dh: usize, src: &[u32], sw: usize, sh: usize, ox: i32, oy: i32, clip_h: usize) {
         for y in 0..sh.min(clip_h) {
@@ -933,7 +1270,7 @@ mod preview {
         let (w, h) = (v.w * s, v.h * s);
         let mut buf = vec![0u32; w * h];
         for p in &v.parts {
-            blit_rows(&mut buf, w, h, p.rows, p.x * s as i32, p.y * s as i32, s as i32);
+            crate::mods::items::blit(&mut buf, w, h, p.rows, p.x * s as i32, p.y * s as i32, s as i32);
         }
         let (x, y) = ((v.x - w as f32 / 2.0).round() as i32, (v.y - h as f32).round() as i32);
         blend(dst, dw, dh, &buf, w, h, x, y, h);
@@ -958,6 +1295,15 @@ mod preview {
             ("console", SceneKind::Console, &person, Key::Pad0, Some(Gear::Gamepad(9)), 0.0, 0.0),
             ("vanity", SceneKind::Vanity, &woman, Key::Comb, None, 0.0, 0.0),
             ("rope", SceneKind::Gym(Exercise::Rope), &person, Key::Air, Some(Gear::Rope(0)), 0.0, 0.0),
+            ("rope1", SceneKind::Gym(Exercise::Rope), &person, Key::Air, Some(Gear::Rope(1)), 0.0, 0.0),
+            ("rope2", SceneKind::Gym(Exercise::Rope), &person, Key::Stand, Some(Gear::Rope(2)), 0.0, 0.0),
+            ("rope3", SceneKind::Gym(Exercise::Rope), &person, Key::Stand, Some(Gear::Rope(3)), 0.0, 0.0),
+            ("rope3d", SceneKind::Gym(Exercise::Rope), &person3d, Key::Air, Some(Gear::Rope(0)), 0.0, 0.0),
+            ("dream_rich", SceneKind::Bed, &person, Key::Sleep, Some(Gear::Dream(4, 1, 1)), 0.0, 1.0),
+            ("dream_quarrel", SceneKind::Bed, &person, Key::Sleep, Some(Gear::Dream(5, 1, 1)), 0.0, 1.0),
+            ("dream_feast", SceneKind::Bed, &person, Key::Sleep, Some(Gear::Dream(6, 1, 1)), 0.0, 1.0),
+            ("dream_love", SceneKind::Bed, &person, Key::Sleep, Some(Gear::Dream(7, 1, 1)), 0.0, 1.0),
+            ("bags", SceneKind::Gym(Exercise::Stretch), &woman, Key::Stand, Some(Gear::Bags(1)), 0.0, 0.0),
             ("weights", SceneKind::Gym(Exercise::Weights), &person, Key::ArmsUp, Some(Gear::Barbell(21)), 0.0, 0.0),
             ("bike", SceneKind::Gym(Exercise::Bike), &person, Key::Pad0, None, 0.0, 0.0),
             ("yoga", SceneKind::Gym(Exercise::Yoga), &person, Key::Tree, None, 0.0, 0.0),
@@ -1010,5 +1356,19 @@ mod preview {
             let _ = name;
         }
         sheet.save(format!("{dir}/scenes.png")).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod emotes {
+    #[test]
+    fn every_emote_has_its_own_picture() {
+        use super::Emote;
+        let arts: Vec<_> = Emote::ALL.iter().map(|e| super::emote_art(e.index())).collect();
+        for (i, a) in arts.iter().enumerate() {
+            assert!(a.iter().all(|r| r.len() == 17));
+            assert!(arts[..i].iter().all(|b| b != a));
+            assert_eq!(Emote::from_index(i), Some(Emote::ALL[i]));
+        }
     }
 }

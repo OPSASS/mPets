@@ -1,0 +1,72 @@
+ 0  row 1 col  1  Stand
+ 1  row 1 col  2  Blink
+ 2  row 1 col  3  Tail
+ 3  row 1 col  4  Walk0
+ 4  row 1 col  5  Walk1
+ 5  row 1 col  6  Walk2
+ 6  row 1 col  7  Walk3
+ 7  row 1 col  8  Loaf
+ 8  row 1 col  9  LoafBlink
+ 9  row 1 col 10  Sleep
+10  row 1 col 11  Happy
+11  row 1 col 12  Alert
+12  row 2 col  1  Air
+13  row 2 col  2  Drag
+14  row 2 col  3  Sit
+15  row 2 col  4  SitBlink
+16  row 2 col  5  Lie
+17  row 2 col  6  LieBlink
+18  row 2 col  7  Eat0
+19  row 2 col  8  Eat1
+20  row 2 col  9  Paw
+21  row 2 col 10  Crouch
+22  row 2 col 11  Climb0
+23  row 2 col 12  Climb1
+24  row 3 col  1  Yawn
+25  row 3 col  2  Stretch
+26  row 3 col  3  RubEyes
+27  row 3 col  4  Wave0
+28  row 3 col  5  Wave1
+29  row 3 col  6  Sad
+30  row 3 col  7  Angry
+31  row 3 col  8  Curl
+32  row 3 col  9  CurlBreath
+33  row 3 col 10  BellyUp
+34  row 3 col 11  Shake0
+35  row 3 col 12  Shake1
+36  row 4 col  1  Lick
+37  row 4 col  2  Type0
+38  row 4 col  3  Type1
+39  row 4 col  4  Spoon
+40  row 4 col  5  Scrub0
+41  row 4 col  6  Scrub1
+42  row 4 col  7  ArmsUp
+43  row 4 col  8  ArmsOut
+44  row 4 col  9  Squat
+45  row 4 col 10  Pad0
+46  row 4 col 11  Pad1
+47  row 4 col 12  Lift
+48  row 5 col  1  Tree
+49  row 5 col  2  Tired
+50  row 5 col  3  Comb
+51  row 5 col  4  Pose
+52  row 5 col  5  Shy
+53  row 5 col  6  Cry0
+54  row 5 col  7  Cry1
+55  row 5 col  8  ChinRest
+56  row 5 col  9  Selfie
+57  row 5 col 10  Nod
+58  row 5 col 11  Tilt
+59  row 5 col 12  SitSway0
+60  row 6 col  1  SitSway1
+61  row 6 col  2  Crawl0
+62  row 6 col  3  Crawl1
+63  row 6 col  4  Roll0
+64  row 6 col  5  Roll1
+65  row 6 col  6  Roll2
+66  row 6 col  7  Roll3
+67  row 6 col  8  Pee
+68  row 6 col  9  Punch
+69  row 6 col 10  Kick
+70  row 6 col 11  Reach
+71  row 6 col 12  Leg

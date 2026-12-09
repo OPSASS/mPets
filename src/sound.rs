@@ -11,7 +11,7 @@ use windows_sys::Win32::System::Threading::{CreateEventW, WaitForSingleObject};
 use crate::rng::Rng;
 use crate::voxel::Species;
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
 #[repr(u8)]
 pub enum Sfx {
     Step,
@@ -42,9 +42,63 @@ pub enum Sfx {
     Rustle,
     /// A cat's complaining meow.
     MeowSad,
+    /// Fighting yowl (cats); other animals use their own angry sound.
+    Yowl,
+    /// Paws scrabbling at the ground.
+    Dig,
+    /// Claws on the screen.
+    Scratch,
+    /// A broom sweeping.
+    Sweep,
+    /// Typing on a keyboard (people).
+    Type,
+    /// A phone camera taking a photo (people).
+    Shutter,
+    /// Something swung fast through the air (jump rope).
+    Swish,
+    /// A squeaky toy.
+    Squeak,
+    /// A springy cartoon bounce.
+    Boing,
+    Fart,
+    /// A burp after a big meal (people).
+    Burp,
+    /// Clapping hands (people cheering).
+    Clap,
+    /// Gulping a drink (people).
+    Drink,
+    /// A zipper while changing clothes (people).
+    Zip,
+    /// Out of breath while exercising (people).
+    Pant,
+    /// "Ouch!" after a hard fall (people).
+    Ouch,
+    /// Water running in the shower (people).
+    Shower,
+    /// Musing to oneself in a made-up babble (people).
+    Talk,
+    /// A little "la-la" tune (people).
+    Sing,
+    /// Sobbing (people; animals use their sad sound).
+    Sob,
+    /// Quarrelling (people; animals growl or hiss).
+    Rant,
+    /// Woozy cartoon wobble after being shaken.
+    Dizzy,
+    /// Throwing up after being shaken too long (animals bring up a hairball).
+    Vomit,
+    /// A pet's hairball heaves (the animal form of `Vomit`).
+    Hack,
 }
 
-const COUNT: usize = Sfx::MeowSad as usize + 1;
+const COUNT: usize = Sfx::Hack as usize + 1;
+
+impl Sfx {
+    pub fn from_u8(v: u8) -> Option<Sfx> {
+        // SAFETY: Sfx is repr(u8) with contiguous values 0..COUNT.
+        ((v as usize) < COUNT).then(|| unsafe { std::mem::transmute::<u8, Sfx>(v) })
+    }
+}
 const RATE: u32 = 22050;
 
 macro_rules! wav {
@@ -72,7 +126,7 @@ type Clip = (&'static [u8], f32);
 fn clips(s: Sfx, female: bool) -> &'static [Clip] {
     match s {
         Sfx::Step => &[c!("step_1"), c!("step_2"), c!("step_3"), c!("step_4"), c!("step_5"), c!("step_6")],
-        Sfx::Yawn if female => &[c!("yawn_1", 1.15), c!("yawn_2", 1.15)],
+        Sfx::Yawn if female => &[c!("woman_yawn_1"), c!("woman_yawn_2")],
         Sfx::Yawn => &[c!("yawn_1"), c!("yawn_2")],
         Sfx::Snore if female => &[c!("woman_snore_1"), c!("woman_snore_2"), c!("woman_snore_3")],
         Sfx::Snore => &[c!("man_snore_1"), c!("man_snore_2"), c!("man_snore_3")],
@@ -81,20 +135,21 @@ fn clips(s: Sfx, female: bool) -> &'static [Clip] {
         Sfx::Drop => &[c!("drop_1"), c!("drop_2"), c!("drop_3"), c!("drop_4")],
         Sfx::Play => &[c!("play_1"), c!("play_2"), c!("play_3"), c!("play_4")],
         Sfx::Meow => &[c!("cat_meow_1"), c!("cat_meow_2"), c!("cat_meow_3"), c!("cat_meow_4"), c!("cat_meow_5"), c!("cat_meow_6")],
-        Sfx::Hum if female => &[c!("man_hum_1", 1.2), c!("man_hum_2", 1.2), c!("man_hum_3", 1.2), c!("man_hum_4", 1.2)],
+        Sfx::Hum if female => &[c!("woman_hum_1"), c!("woman_hum_2"), c!("woman_hum_3")],
         Sfx::Hum => &[c!("man_hum_1"), c!("man_hum_2"), c!("man_hum_3"), c!("man_hum_4")],
         Sfx::Happy => &[c!("happy")],
-        Sfx::Sad if female => &[c!("sigh_1", 1.15), c!("sigh_2", 1.15)],
+        Sfx::Sad if female => &[c!("woman_sigh_1"), c!("woman_sigh_2")],
         Sfx::Sad => &[c!("sigh_1"), c!("sigh_2")],
-        Sfx::Startle => &[c!("startle")],
+        Sfx::Startle if female => &[c!("startle")],
+        Sfx::Startle => &[c!("man_startle_1")],
         Sfx::Purr => &[c!("cat_purr_1"), c!("cat_purr_2"), c!("cat_purr_3")],
         Sfx::Hiss => &[c!("cat_hiss")],
         Sfx::Coin => &[c!("coin"), c!("coin2"), c!("coin3"), c!("coin4")],
         Sfx::Bark => &[c!("dog_bark_1"), c!("dog_bark_2"), c!("dog_bark_3"), c!("dog_bark_4"), c!("dog_bark_5"), c!("dog_bark_6")],
         Sfx::Growl => &[c!("dog_growl_1"), c!("dog_growl_2"), c!("dog_growl_3"), c!("dog_growl_4")],
         Sfx::Chirp => &[c!("chirp_1"), c!("chirp_2")],
-        Sfx::Laugh if female => &[c!("woman_laugh")],
-        Sfx::Laugh => &[c!("man_laugh")],
+        Sfx::Laugh if female => &[c!("woman_laugh"), c!("woman_giggle_1"), c!("woman_giggle_2")],
+        Sfx::Laugh => &[c!("man_laugh"), c!("man_giggle_1"), c!("man_giggle_2")],
         Sfx::Sneeze if female => &[c!("woman_sneeze")],
         Sfx::Sneeze => &[c!("man_sneeze")],
         Sfx::Cough if female => &[c!("woman_cough_1"), c!("woman_cough_2"), c!("woman_cough_3")],
@@ -102,6 +157,38 @@ fn clips(s: Sfx, female: bool) -> &'static [Clip] {
         Sfx::Kiss => &[c!("kiss1"), c!("kiss2"), c!("kiss3"), c!("kiss4")],
         Sfx::Whine => &[c!("dog_whine_1"), c!("dog_whine_2")],
         Sfx::Rustle => &[c!("rustle_1"), c!("rustle_2"), c!("rustle_3"), c!("rustle_4")],
+        Sfx::Yowl => &[c!("cat_yowl_1"), c!("cat_yowl_2"), c!("cat_yowl_3"), c!("cat_fight_1")],
+        Sfx::Dig => &[c!("dig_1"), c!("dig_2")],
+        Sfx::Scratch => &[c!("dig_1", 1.6), c!("dig_2", 1.6)],
+        Sfx::Sweep => &[c!("sweep_1"), c!("sweep_2")],
+        Sfx::Type => &[c!("type_loop")],
+        Sfx::Shutter => &[c!("shutter")],
+        Sfx::Swish => &[c!("swish"), c!("swish", 1.15)],
+        Sfx::Squeak => &[c!("squeak_1"), c!("squeak_2")],
+        Sfx::Boing => &[c!("boing")],
+        Sfx::Fart => &[c!("fart_1"), c!("fart_2"), c!("fart_3")],
+        Sfx::Burp if female => &[c!("woman_burp_1"), c!("woman_burp_2")],
+        Sfx::Burp => &[c!("burp_1"), c!("burp_2")],
+        Sfx::Clap => &[c!("clap")],
+        Sfx::Drink => &[c!("drink")],
+        Sfx::Zip => &[c!("zip")],
+        Sfx::Pant if female => &[c!("woman_pant_loop")],
+        Sfx::Pant => &[c!("man_pant_loop")],
+        Sfx::Ouch if female => &[c!("woman_ouch_1")],
+        Sfx::Ouch => &[c!("ouch")],
+        Sfx::Shower => &[c!("shower_loop")],
+        Sfx::Talk if female => &[c!("woman_talk_1"), c!("woman_talk_2"), c!("woman_talk_3")],
+        Sfx::Talk => &[c!("man_talk_1"), c!("man_talk_2"), c!("man_talk_3")],
+        Sfx::Sing if female => &[c!("woman_sing_1"), c!("woman_sing_2"), c!("woman_sing_3")],
+        Sfx::Sing => &[c!("man_sing_1"), c!("man_sing_2"), c!("man_sing_3")],
+        Sfx::Sob if female => &[c!("woman_sob_1"), c!("woman_sob_2")],
+        Sfx::Sob => &[c!("man_sob_1"), c!("man_sob_2")],
+        Sfx::Rant if female => &[c!("woman_rant_1"), c!("woman_rant_2"), c!("woman_rant_3")],
+        Sfx::Rant => &[c!("man_rant_1"), c!("man_rant_2"), c!("man_rant_3")],
+        Sfx::Dizzy => &[c!("dizzy_1"), c!("dizzy_2")],
+        Sfx::Vomit if female => &[c!("woman_retch_1"), c!("woman_retch_2")],
+        Sfx::Vomit => &[c!("man_retch_1"), c!("man_retch_2")],
+        Sfx::Hack => &[c!("hack_1"), c!("hack_2")],
         Sfx::MeowSad => &[c!("cat_meow_1", 0.92), c!("cat_meow_2", 0.92), c!("cat_meow_3", 0.92), c!("cat_meow_4", 0.92), c!("cat_meow_5", 0.92), c!("cat_meow_6", 0.92)],
     }
 }
@@ -111,6 +198,23 @@ fn clips(s: Sfx, female: bool) -> &'static [Clip] {
 pub enum Who {
     Person { female: bool },
     Animal(Species),
+}
+
+impl Who {
+    /// One byte for the network: species index, or 100 / 101 for a man / woman.
+    pub fn code(self) -> u8 {
+        match self {
+            Who::Person { female } => 100 + female as u8,
+            Who::Animal(sp) => Species::ALL.iter().position(|s| *s == sp).unwrap_or(0) as u8,
+        }
+    }
+
+    pub fn from_code(c: u8) -> Option<Who> {
+        match c {
+            100 | 101 => Some(Who::Person { female: c == 101 }),
+            _ => Species::ALL.get(c as usize).map(|s| Who::Animal(*s)),
+        }
+    }
 }
 
 /// Seamless loop for a continuous sound (petting, eating, sleeping).
@@ -127,6 +231,11 @@ fn loop_clip(s: Sfx, who: Who) -> Option<&'static [u8]> {
         (Sfx::Snore, Who::Person { female: true }) => wav!("woman_snore_loop"),
         (Sfx::Snore, Who::Person { female: false }) => wav!("man_snore_loop"),
         (Sfx::Snore, Who::Animal(Species::Cat)) => wav!("cat_purr_loop"),
+        (Sfx::Yowl, Who::Animal(Species::Cat)) => wav!("cat_fight_loop"),
+        (Sfx::Type, Who::Person { .. }) => wav!("type_loop"),
+        (Sfx::Pant, Who::Person { female: true }) => wav!("woman_pant_loop"),
+        (Sfx::Pant, Who::Person { female: false }) => wav!("man_pant_loop"),
+        (Sfx::Shower, Who::Person { .. }) => wav!("shower_loop"),
         _ => return None,
     })
 }
@@ -141,25 +250,32 @@ fn voice(who: Who, s: Sfx) -> Option<Sfx> {
                 Purr => Kiss,
                 Meow => Hum,
                 Hiss => Sad,
-                Bark | Growl | Chirp | Whine | Rustle => return None,
+                Bark | Growl | Chirp | Whine | Rustle | Yowl | Dig | Scratch => return None,
                 s => s,
             });
         }
         Who::Animal(sp) => sp,
     };
-    if matches!(s, Laugh | Hum | Kiss | Sneeze | Cough | Yawn | Snore) {
+    if matches!(s, Laugh | Hum | Kiss | Sneeze | Cough | Yawn | Snore | Type | Shutter | Burp | Clap | Drink | Zip | Pant | Ouch | Shower | Talk | Sing) {
         return None;
     }
+    let s = match s {
+        Sob => Sad,
+        Rant => Growl,
+        Vomit => Hack,
+        s => s,
+    };
     Some(match (sp, s) {
         (Species::Cat, Sad) => MeowSad,
         (Species::Cat, Startle | Growl) => Hiss,
         (Species::Cat, s) => s,
         (Species::Dog, Meow | Startle) => Bark,
-        (Species::Dog, Hiss) => Growl,
+        (Species::Dog, Hiss | Yowl) => Growl,
         (Species::Dog, Sad | Purr) => Whine,
         (Species::Lizard, Meow | Startle | Purr) => Chirp,
-        (Species::Lizard | Species::Roach, Hiss | Growl) => Hiss,
-        (Species::Rabbit, Growl) => return None,
+        (Species::Lizard | Species::Roach, Hiss | Growl | Yowl) => Hiss,
+        (Species::Rabbit, Growl | Yowl) => return None,
+        (Species::Roach, Hack) => return None,
         (Species::Roach, Meow | Startle | Purr) => Rustle,
         (_, Meow | Purr | Hiss | Sad | Startle) => return None,
         (_, s) => s,
@@ -326,6 +442,10 @@ pub struct Sound {
     rng: Rng,
     pub who: Who,
     looped: Option<(Sfx, Who)>,
+    /// The main pet's own recorded or uploaded voices, used instead of the built-in sounds.
+    custom: std::collections::HashMap<Sfx, Arc<[i16]>>,
+    /// Playing for the second pet: its voice stays built-in.
+    as_other: bool,
 }
 
 impl Sound {
@@ -341,6 +461,8 @@ impl Sound {
             rng: Rng::new(),
             who: Who::Animal(Species::Cat),
             looped: None,
+            custom: Default::default(),
+            as_other: false,
         }
     }
 
@@ -370,8 +492,49 @@ impl Sound {
         }
     }
 
+    /// Uses a recorded voice for an action (None goes back to the built-in sound).
+    pub fn set_custom(&mut self, s: Sfx, data: Option<Arc<[i16]>>) {
+        match data {
+            Some(d) => self.custom.insert(s, d),
+            None => self.custom.remove(&s),
+        };
+        // A running loop picks the new voice up on its next change.
+        self.looped = None;
+    }
+
+    /// Plays samples once, even with sounds switched off (a preview the user asked for).
+    pub fn preview(&mut self, data: Arc<[i16]>) {
+        let own = self.volume;
+        self.volume = self.volume.max(0.6);
+        self.with_mix(|m| m.voices.push(Voice { data, pos: 0.0, rate: 1.0, gain: 1.0, looping: false, sfx: None, level: 1.0, fade: 0.0 }));
+        self.volume = own;
+    }
+
+    /// Plays the built-in sound of an action once, even with sounds switched off.
+    pub fn preview_sfx(&mut self, s: Sfx) {
+        let (on, vol) = (self.enabled, self.volume);
+        self.enabled = true;
+        self.volume = vol.max(0.6);
+        self.last = [None; COUNT];
+        self.play(s);
+        self.enabled = on;
+        self.volume = vol;
+    }
+
     pub fn play(&mut self, s: Sfx) {
         if !self.enabled || self.volume <= 0.0 {
+            return;
+        }
+        if let Some(data) = self.custom.get(&s).filter(|_| !self.as_other).cloned() {
+            if self.last[s as usize].is_some_and(|t| t.elapsed() < Duration::from_secs_f32(0.15)) {
+                return;
+            }
+            self.last[s as usize] = Some(Instant::now());
+            self.with_mix(|m| {
+                if !m.voices.iter().any(|v| v.sfx == Some(s)) {
+                    m.voices.push(Voice { data, pos: 0.0, rate: 1.0, gain: 1.0, looping: false, sfx: Some(s), level: 1.0, fade: 0.0 });
+                }
+            });
             return;
         }
         let Some(s) = voice(self.who, s) else { return };
@@ -416,10 +579,27 @@ impl Sound {
     }
 
     /// Plays a sound in someone else's voice (the second pet).
+    /// A sound of another user's pet: its owner's recording when we have one, else the
+    /// built-in voice of `who`.
+    pub fn play_other(&mut self, who: Who, s: Sfx, recorded: Option<Arc<[i16]>>) {
+        let Some(data) = recorded else { return self.play_as(who, s) };
+        if !self.enabled || self.volume <= 0.0 || self.last[s as usize].is_some_and(|t| t.elapsed() < Duration::from_secs_f32(0.15)) {
+            return;
+        }
+        self.last[s as usize] = Some(Instant::now());
+        self.with_mix(|m| {
+            if !m.voices.iter().any(|v| v.sfx == Some(s)) {
+                m.voices.push(Voice { data, pos: 0.0, rate: 1.0, gain: 1.0, looping: false, sfx: Some(s), level: 1.0, fade: 0.0 });
+            }
+        });
+    }
+
     pub fn play_as(&mut self, who: Who, s: Sfx) {
         let own = self.who;
         self.who = who;
+        self.as_other = true;
         self.play(s);
+        self.as_other = false;
         self.who = own;
     }
 
@@ -433,7 +613,7 @@ impl Sound {
         if self.thread.is_none() && want.is_none() {
             return;
         }
-        let data = want.and_then(|(s, who)| loop_clip(s, who)).map(samples);
+        let data = want.and_then(|(s, who)| self.custom.get(&s).cloned().or_else(|| loop_clip(s, who).map(samples)));
         let step = 1.0 / (0.25 * RATE as f32);
         self.with_mix(|m| {
             for v in m.voices.iter_mut().filter(|v| v.looping) {
@@ -459,6 +639,15 @@ impl Drop for Sound {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn people_have_a_mans_and_a_womans_voice() {
+        use Sfx::*;
+        for s in [Yawn, Sad, Hum, Startle, Burp, Ouch, Laugh, Sneeze, Cough, Snore, Pant, Talk, Sing, Sob, Rant] {
+            let man: Vec<*const u8> = clips(s, false).iter().map(|c| c.0.as_ptr()).collect();
+            assert!(clips(s, true).iter().all(|c| !man.contains(&c.0.as_ptr())), "{s:?} reuses the man's recording");
+        }
+    }
 
     #[test]
     fn every_sound_is_a_short_mono_wav() {

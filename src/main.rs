@@ -4,24 +4,37 @@ mod about;
 mod brain;
 mod bubble;
 mod builder;
+mod cinema;
 mod character;
+mod editor;
 mod import;
+mod lan;
 mod config;
+mod control;
 mod games;
 mod look;
 mod mischief;
+mod mods;
+mod nametag;
+mod net;
+mod sync;
+mod giant;
+mod pad;
 mod needs;
 mod night;
 mod pet;
 mod props;
+mod room;
 mod rng;
 mod scene;
 mod setup;
 mod shop;
 mod sound;
 mod speech;
+mod tabs;
 mod talk;
 mod update;
+mod voice;
 mod win;
 mod voxel;
 mod world;
@@ -36,16 +49,16 @@ use windows_sys::Win32::Foundation::RECT;
 use brain::{Brain, Personality};
 use bubble::{BubbleItem, BubbleMenu, Icon};
 use look::Look;
-use character::{blit_rows, Character, Glyph, Key, Style};
-use config::Config;
+use character::{Character, Glyph, Key, Style};
+use config::{Companion, Config};
 use games::{GameKind, Session};
 use mischief::{Grab, Mischief};
 use needs::FOOD_PRICE;
 use night::Night;
-use pet::{Social, Activity, Input, Mode, Pet, State};
+use pet::{Activity, Input, Mode, Outing, Pet, Social, State};
 use props::{Props, POOP_SLOT, SLOT_GIFT, STINK_TIME};
 use rng::Rng;
-use scene::{Exercise, Layer, SLOT_LAMP};
+use scene::{Emote, Exercise, Layer, SLOT_LAMP};
 use setup::Profile;
 use sound::{Sfx, Sound};
 use speech::{InputAction, Speech};
@@ -61,7 +74,7 @@ struct Friend {
     ch: Character,
     win: PetWindow,
     props: Props,
-    species: Species,
+    kind: Companion,
     last: Option<Content>,
     pos: (i32, i32),
     shown: bool,
@@ -77,6 +90,15 @@ struct Content {
     dirt: u8,
     parts: Vec<(Glyph, i32, i32)>,
     sink: i32,
+}
+
+/// A piece of mod furniture on the desktop, dragged around by the user.
+struct Decor {
+    key: String,
+    win: PetWindow,
+    pos: (i32, i32),
+    /// While dragged: where it was grabbed, from its top left corner.
+    grab: Option<(i32, i32)>,
 }
 
 /// A click-through window showing one prop or UI patch; redrawn only when `key` changes.
@@ -156,6 +178,16 @@ impl GrabView {
 
 /// Slot of the pet's gear overlay (rope, barbell, gamepad, dream bubble).
 const SLOT_GEAR: u32 = 32;
+/// Slot of the lead between a person and the animal they walk.
+const SLOT_LEAD: u32 = 33;
+/// Slot of the emote bubble above the pet.
+const SLOT_EMOTE: u32 = 35;
+/// Screen px per dot of the emote bubble.
+const EMOTE_PS: f32 = 2.0;
+/// Longest the pet may carry the real mouse pointer in one go (seconds).
+const CURSOR_GRAB: f32 = pet::CARRY_TIME;
+/// Most thrown poops stuck on the screen at once.
+const MAX_SPLATS: usize = 5;
 
 fn state_name(s: State) -> &'static str {
     match s {
@@ -219,6 +251,38 @@ mod cmd {
     pub const FRIEND_LAST: u32 = 125;
     pub const SHOP: u32 = 126;
     pub const ROAM: u32 = 127;
+    pub const VOICE: u32 = 128;
+    pub const LASER: u32 = 129;
+    pub const BROOM: u32 = 140;
+    pub const COVER: u32 = 146;
+    pub const FLOWERS: u32 = 147;
+    pub const THROW_POOP: u32 = 148;
+    /// Big tricks over the screen: hand gestures, flowers, a thrown poop.
+    pub const GROUP_TRICKS: u32 = 149;
+    pub const HI: u32 = 150;
+    pub const FIST: u32 = 151;
+    pub const POINT: u32 = 152;
+    pub const SHUSH: u32 = 153;
+    pub const FOOT: u32 = 154;
+    pub const PUNCH: u32 = 155;
+    pub const KICK: u32 = 156;
+    /// The giant hand gestures (under the big tricks).
+    pub const GROUP_GESTURES: u32 = 157;
+    pub const FLEX: u32 = 158;
+    pub const YOU: u32 = 159;
+    pub const FINGER_HEART: u32 = 160;
+    pub const OK_HAND: u32 = 161;
+    pub const THUMB_UP: u32 = 162;
+    pub const THUMB_DOWN: u32 = 163;
+    pub const BACK_HAND: u32 = 164;
+    pub const BUMP: u32 = 165;
+    pub const HEART_HANDS: u32 = 166;
+    pub const PEACE: u32 = 167;
+    pub const TOY_MOUSE: u32 = 141;
+    pub const FRIEND_MAN: u32 = 142;
+    pub const FRIEND_WOMAN: u32 = 143;
+    pub const FRIEND_PHOTO_MAN: u32 = 144;
+    pub const FRIEND_PHOTO_WOMAN: u32 = 145;
     pub const AUTOSTART: u32 = 78;
     pub const DRESS: u32 = 79;
     pub const TALK0: u32 = 80;
@@ -235,9 +299,12 @@ mod cmd {
     pub const BACK: u32 = 100;
     pub const GROUP_GAMES: u32 = 104;
     pub const GROUP_CARE: u32 = 101;
+    pub const GROUP_EMOTE: u32 = 102;
     pub const GROUP_POSE: u32 = 103;
     pub const GROUP_PLAY: u32 = 105;
     pub const GROUP_EXERCISE: u32 = 106;
+    /// Things to do with another pet in the LAN room.
+    pub const GROUP_FRIEND: u32 = 109;
     pub const SUMMON: u32 = 20;
     pub const CHASE: u32 = 21;
     pub const STEAL: u32 = 22;
@@ -250,10 +317,28 @@ mod cmd {
     pub const KIND_HUMAN: u32 = 45;
     pub const DEFAULT_PERSON: u32 = 46;
     pub const EXIT: u32 = 99;
+    /// Mods: turning each on or off, their characters, their gestures (as bubbles).
+    pub const MOD_TOGGLE0: u32 = 1000;
+    pub const MOD_TOGGLE_LAST: u32 = 1099;
+    pub const MODCHAR0: u32 = 1100;
+    pub const MODCHAR_LAST: u32 = 1199;
+    pub const MODGEST0: u32 = 1200;
+    pub const MODGEST_LAST: u32 = 1299;
+    pub const MOD_OPEN: u32 = 1300;
+    pub const MOD_RELOAD: u32 = 1301;
+    pub const MOD_EDIT: u32 = 1302;
     pub const ABOUT: u32 = 107;
     pub const UPDATE_CHECK: u32 = 130;
     pub const UPDATE_AUTO: u32 = 131;
     pub const UPDATE_INSTALL: u32 = 132;
+    pub const EMOTE0: u32 = 280;
+    pub const EMOTE_LAST: u32 = 292;
+    pub const LAN0: u32 = 300;
+}
+
+/// Menu entries for every emote.
+fn emote_items() -> Vec<Item<'static>> {
+    Emote::ALL.iter().enumerate().map(|(i, e)| Item::Cmd(cmd::EMOTE0 + i as u32, e.name(), false)).collect()
 }
 
 struct App {
@@ -274,10 +359,31 @@ struct App {
     prop_views: HashMap<u32, Overlay>,
     grab_views: HashMap<u32, GrabView>,
     bubble: Option<BubbleMenu>,
+    /// Giant hand or bouquet held out over the screen, and a poop thrown at it.
+    giant: Option<giant::Giant>,
+    /// A mod gesture asked for (index into `mods::current().gestures`) and when.
+    mod_gesture: Option<(usize, f64)>,
+    /// Mod furniture standing on the desktop.
+    decor: Vec<Decor>,
+    splats: Vec<giant::Splat>,
+    cracks: Vec<giant::Crack>,
+    glitch: Option<giant::Glitch>,
+    /// When the pet last used its hands on a key (see `control::HAND_GAP`).
+    hand_t: f64,
+    /// Last screen capture for the pet's hands: area, time, and the elements not yet taken.
+    scan_cache: Option<(RECT, f64, Vec<mischief::Element>)>,
     /// Poop being dragged by the user: (index, offset from cursor).
     drag_poop: Option<(usize, f32, f32)>,
     /// The ball is in the user's hand: recent cursor samples (time, x, y) for the throw.
     drag_ball: Option<Vec<(f64, f32, f32)>>,
+    /// Bowl, furniture or laser pen in the user's hand: (slot, offset from the cursor).
+    drag_item: Option<(u32, f32, f32)>,
+    /// The pet is moving the real mouse pointer: (seconds so far, where it was put).
+    grab_real: Option<(f32, (f32, f32))>,
+    /// The user took the pointer back (or the time is up): no more until the copy is gone.
+    grab_block: bool,
+    /// Pets playing laser: seconds left, where the dot is heading, seconds to the next turn.
+    laser_game: Option<(f32, (f32, f32), f32)>,
     flies: Option<Overlay>,
     game: Option<Session>,
     start: Instant,
@@ -290,6 +396,12 @@ struct App {
     save_t: f32,
     hidden: bool,
     importing: Option<Receiver<(Result<PathBuf, String>, bool, bool)>>,
+    /// A pose sheet redrawn by AI being fitted to its template (see `import::Request::sheet`).
+    importing_sheet: Option<Receiver<Result<mods::Base, String>>>,
+    /// Local server of the mod art editor, started the first time it is opened.
+    editor: Option<editor::Server>,
+    /// The photo being imported is for the friend (a woman when true), not the pet itself.
+    import_friend: Option<bool>,
     updater: update::Updater,
     /// Seconds until the next automatic update check.
     update_t: f32,
@@ -315,6 +427,13 @@ struct App {
     last_sys_idle: f32,
     /// Seconds since the pet last spoke on its own (keeps it from chattering).
     said_t: f32,
+    /// Affection last shown, and until when the hearts stay up after it changed.
+    /// The hearts are up (the speech bubble sits above them).
+    /// Emote bubble above the head and when it disappears.
+    emote: Option<(Emote, f64)>,
+    /// Next time the pet may show how it feels on its own.
+    emote_next: f64,
+    net: net::Net,
 }
 
 /// Bedside hours: inside [sleep, wake) wrapping around midnight.
@@ -386,6 +505,7 @@ fn apply_profile(cfg: &mut Config, p: &Profile) {
             cfg.character = None;
             cfg.human = false;
             cfg.species = p.species;
+            cfg.wear.coat = p.wear.coat;
         }
         _ => {}
     }
@@ -400,20 +520,209 @@ fn is_builtin_person(cfg: &Config) -> bool {
     cfg.character.as_ref().is_some_and(|p| p.as_os_str() == BUILTIN_PERSON)
 }
 
-fn load_character(cfg: &Config) -> Character {
-    if is_builtin_person(cfg) {
-        return if cfg.three_d { Character::person_3d(cfg.size, &cfg.look) } else { Character::person(cfg.size, &cfg.look) };
+/// Where a giant arm (or leg) leaves a pet with feet at `p` holding out trick `st` toward
+/// `toward` (-1 left, 1 right): the shoulder (or hip) its pose left bare, in one straight line,
+/// else the tip of its raised hand, hidden under it.
+fn stunt_shoulder(ch: &Character, human: bool, st: pet::Stunt, p: (f32, f32), toward: f32) -> (f32, f32) {
+    let (bw, bh) = ch.body_px();
+    let (px, py) = p;
+    let at = |(x, y): (f32, f32)| (px + toward * x, py - y);
+    match (st, human) {
+        (pet::Stunt::Throw, _) => (px + toward * bw * 0.3, py - bh * 0.55),
+        (pet::Stunt::Foot, true) => ch.leg_from.map_or((px + toward * bh * 0.12, py - bh * 0.3), at),
+        (pet::Stunt::Foot, false) => (px, py - bh * 0.35),
+        _ => ch.reach_from.map_or_else(
+            || {
+                // A pixel back from the tip, so the arm's thin end hides under the pet's hand.
+                let (hx, hy) = ch.hand_tip(Key::Reach);
+                let back = ch.scale as f32;
+                (px + toward * (hx - back), py - hy + back)
+            },
+            at,
+        ),
     }
-    if let Some(p) = &cfg.character {
-        if cfg.photo_3d {
-            let views: Vec<image::RgbaImage> =
-                (0..builder::SHEET_VIEWS).filter_map(|i| image::open(builder::view_path(p, i)).ok()).map(|i| i.to_rgba8()).collect();
-            if views.len() == builder::SHEET_VIEWS {
+}
+
+/// The giant limb (or, for the bouquet, the zoomed head) a pet with feet at `p` holds out at
+/// the viewer for trick `st`, toward `toward`.
+fn make_giant(ch: &Character, human: bool, st: pet::Stunt, p: (f32, f32), toward: f32, area: RECT, hold: f32) -> giant::Giant {
+    // An animal brings the bouquet in its mouth; a person holds it out in a giant hand.
+    if st == pet::Stunt::Flowers && !human {
+        let head = (p.0, p.1 - ch.body_px().1 * 0.75);
+        return giant::Giant::head(&ch.face(), area, head, hold, ch.scale);
+    }
+    let shoulder = stunt_shoulder(ch, human, st, p, toward);
+    let (skin, sleeve) = limb_colors(ch, human, st);
+    giant::Giant::new(stunt_show(st, human), area, shoulder, skin, sleeve, hold, ch.scale)
+}
+
+/// What the pet says as it does trick `st`.
+fn stunt_line(st: pet::Stunt) -> Option<&'static str> {
+    match st {
+        pet::Stunt::Hi => Some("Hi!"),
+        pet::Stunt::Fist => Some("Cố lên nào!"),
+        pet::Stunt::Point => Some("Bạn đó!"),
+        pet::Stunt::Shush => Some("Suỵt!"),
+        pet::Stunt::Foot => Some("Hihi, chân nè!"),
+        pet::Stunt::Flex => Some("Khỏe chưa!"),
+        pet::Stunt::You => Some("Chính bạn đó!"),
+        pet::Stunt::FingerHeart => Some("Thương bạn!"),
+        pet::Stunt::Ok => Some("Ổn áp!"),
+        pet::Stunt::ThumbUp => Some("Tuyệt vời!"),
+        pet::Stunt::ThumbDown => Some("Chán ghê!"),
+        pet::Stunt::Back => Some("Bye bye!"),
+        pet::Stunt::Bump => Some("Bùm!"),
+        pet::Stunt::Heart => Some("Yêu bạn nhiều!"),
+        pet::Stunt::Peace => Some("Yeah!"),
+        _ => None,
+    }
+}
+
+/// What a pet holds out for trick `st`: a person's hand, an animal's paw, or the bouquet.
+fn stunt_show(st: pet::Stunt, human: bool) -> giant::Show {
+    let g = match st {
+        pet::Stunt::Hi => giant::Gesture::Hi,
+        pet::Stunt::Fist => giant::Gesture::Fist,
+        pet::Stunt::Point => giant::Gesture::Point,
+        pet::Stunt::Shush => giant::Gesture::Shush,
+        pet::Stunt::Foot => giant::Gesture::Foot,
+        pet::Stunt::Flex => giant::Gesture::Flex,
+        pet::Stunt::You => giant::Gesture::You,
+        pet::Stunt::FingerHeart => giant::Gesture::FingerHeart,
+        pet::Stunt::Ok => giant::Gesture::Ok,
+        pet::Stunt::ThumbUp => giant::Gesture::ThumbUp,
+        pet::Stunt::ThumbDown => giant::Gesture::ThumbDown,
+        pet::Stunt::Back => giant::Gesture::Back,
+        pet::Stunt::Bump => giant::Gesture::Punch,
+        pet::Stunt::Heart => giant::Gesture::Heart,
+        pet::Stunt::Peace => giant::Gesture::Peace,
+        _ => giant::Gesture::Spread,
+    };
+    match st {
+        pet::Stunt::Flowers => giant::Show::Flowers,
+        _ if human => giant::Show::Hand(g),
+        _ => giant::Show::Paw(g),
+    }
+}
+
+/// The giant limb's skin (hand or fur) and, for people, the sleeve (or trouser leg) it comes
+/// out of: its color, else a dark red one.
+fn limb_colors(ch: &Character, human: bool, st: pet::Stunt) -> (u32, Option<u32>) {
+    let skin = if human { giant::HAND_SKIN } else { fur_color(ch) };
+    // A turning (3D) figure's arm is too thin and shaded to read its sleeve from: its shirt is.
+    let cloth = match st {
+        pet::Stunt::Foot => ch.leg_cloth.or_else(|| ch.pants_color()),
+        _ if ch.turns() => ch.shirt_color(),
+        _ => ch.reach_cloth.or_else(|| ch.shirt_color()),
+    };
+    (skin, human.then(|| cloth.unwrap_or(0xFF8C_2F3A)))
+}
+
+/// The most common bright color of a standing pet (its fur).
+fn fur_color(ch: &Character) -> u32 {
+    let f = ch.frame(Key::Stand);
+    let mut count: HashMap<u32, usize> = HashMap::new();
+    for &c in &f.px {
+        if c >> 24 == 0xFF {
+            let (r, g, b) = ((c >> 16) & 255, (c >> 8) & 255, c & 255);
+            if r + g + b > 180 {
+                *count.entry(c).or_default() += 1;
+            }
+        }
+    }
+    count.into_iter().max_by_key(|(_, n)| *n).map_or(0xFFF4_A259, |(c, _)| c)
+}
+
+/// The friend as a person: from its photo, else a built-in figure dressed unlike the pet.
+fn friend_character(cfg: &Config, female: bool, photo: Option<&PathBuf>, three_d: bool) -> Character {
+    if let Some(p) = photo {
+        if three_d {
+            let views: Vec<image::RgbaImage> = builder::sheet_views(p).iter().filter_map(|v| image::open(v).ok()).map(|i| i.to_rgba8()).collect();
+            if views.len() == 4 || views.len() == 8 {
                 return Character::from_views(&views, cfg.style, cfg.size);
             }
         }
         if let Ok(img) = image::open(p) {
             return Character::from_cutout(&img.to_rgba8(), cfg.style, cfg.size);
+        }
+    }
+    let mut look = Look::for_gender(female);
+    look.hair_color = (cfg.look.hair_color + 2) % look::HAIR_COLORS.len() as u8;
+    look.outfit = match (female, cfg.look.outfit) {
+        (true, 5) => 7,
+        (true, _) => 5,
+        (false, 8) => 1,
+        (false, _) => 8,
+    };
+    if cfg.three_d { Character::person_3d(cfg.size, &look) } else { Character::person(cfg.size, &look) }
+}
+
+/// The photo a photo character is shown with in the shop: its front view or its only picture.
+fn photo_source(cfg: &Config, p: &PathBuf) -> Option<image::RgbaImage> {
+    let path = if cfg.photo_3d { builder::sheet_views(p).into_iter().next().unwrap_or_else(|| p.clone()) } else { p.clone() };
+    image::open(path).ok().map(|i| i.to_rgba8())
+}
+
+/// The user's pet, its poses replaced by a drawn sheet of them when there is one (see
+/// `sheet_name`).
+fn load_character(cfg: &Config) -> Character {
+    if let Some(ch) = mod_character(cfg) {
+        return ch;
+    }
+    let Some(img) = sheet_name(cfg).and_then(|n| mods::art::image(&n)) else { return build_character(cfg) };
+    if is_builtin_person(cfg) {
+        Character::person_with_sheet(cfg.size, &Look { female: cfg.female, ..cfg.look }, &img)
+    } else {
+        Character::animal_with_sheet(cfg.species, cfg.size, cfg.wear, &img)
+    }
+}
+
+/// The mod character chosen, drawn over the built-in pet it is based on, while its mod is on
+/// and no photo character is chosen.
+fn mod_character(cfg: &Config) -> Option<Character> {
+    if cfg.character.is_some() && !is_builtin_person(cfg) {
+        return None;
+    }
+    let mods = mods::current();
+    let m = mods.char(cfg.mod_char.as_deref()?)?;
+    let sheet = image::open(&m.sheet).ok()?.to_rgba8();
+    Some(match m.base {
+        mods::Base::Animal(sp) => Character::animal_with_sheet(sp, cfg.size, look::Wear { coat: 0, ..cfg.wear }, &sheet),
+        mods::Base::Person { female } => Character::person_with_sheet(cfg.size, &Look { female, ..cfg.look }, &sheet),
+    })
+}
+
+/// The art file with every pose of a flat built-in pet: `pets/man.png` or `pets/woman.png`
+/// for a person, else the animal's (`pets/cat.png`...). Shop accessories are drawn over it.
+fn sheet_name(cfg: &Config) -> Option<String> {
+    if cfg.three_d {
+        return None;
+    }
+    if is_builtin_person(cfg) {
+        return Some(format!("pets/{}.png", if cfg.female { "woman" } else { "man" }));
+    }
+    cfg.character.is_none().then(|| format!("pets/{}.png", mods::art::snake(&format!("{:?}", cfg.species))))
+}
+
+fn build_character(cfg: &Config) -> Character {
+    if is_builtin_person(cfg) {
+        return if cfg.three_d { Character::person_3d(cfg.size, &cfg.look) } else { Character::person(cfg.size, &cfg.look) };
+    }
+    if let Some(p) = &cfg.character {
+        // Accessories bought in the shop are drawn onto the photos (glasses only where a face shows).
+        if cfg.photo_3d {
+            let views: Vec<image::RgbaImage> = builder::sheet_views(p)
+                .iter()
+                .filter_map(|v| image::open(v).ok())
+                .enumerate()
+                .map(|(i, img)| character::dress_photo(&img.to_rgba8(), cfg.wear, i == 0))
+                .collect();
+            if views.len() == 4 || views.len() == 8 {
+                return Character::from_views(&views, cfg.style, cfg.size);
+            }
+        }
+        if let Ok(img) = image::open(p) {
+            return Character::from_cutout(&character::dress_photo(&img.to_rgba8(), cfg.wear, true), cfg.style, cfg.size);
         }
     }
     if cfg.three_d { Character::animal_3d(cfg.species, cfg.size, cfg.wear) } else { Character::animal_2d(cfg.species, cfg.size, cfg.wear) }
@@ -422,6 +731,7 @@ fn load_character(cfg: &Config) -> Character {
 impl App {
     fn new() -> Self {
         let mut cfg = Config::load();
+        mods::reload(&cfg.mods_off);
         // First run (or first run of this version): create the pet before it appears.
         let first = !cfg.created;
         if first {
@@ -435,7 +745,7 @@ impl App {
             }
             let photo = (cfg.character.is_some() && !is_builtin_person(&cfg))
                 .then(|| load_character(&cfg).mini(Key::Stand, (170.0 * win::system_scale()) as usize));
-            if let Some(p) = setup::run(&profile_of(&cfg), photo, true) {
+            if let (Some(p), _) = setup::run(&profile_of(&cfg), photo, true, None) {
                 apply_profile(&mut cfg, &p);
             }
             cfg.created = true;
@@ -479,8 +789,16 @@ impl App {
         // Each pet gets its own character the first time it runs.
         let pers = *cfg.personality.get_or_insert((rng.next_u64() % Personality::ALL.len() as u64) as usize);
         pet.brain = Brain::new(Personality::from_index(pers), cfg.energy, cfg.affection);
+        if cfg.saved_at > 0 {
+            // A few points of fondness lost per hour the app was closed, 30 at most.
+            let hours = config::now_secs().saturating_sub(cfg.saved_at) as f32 / 3600.0;
+            pet.brain.like(-(hours * 4.0).min(30.0));
+        }
         let mut sound = Sound::new(cfg.sound, cfg.volume as f32 / 100.0);
         sound.who = who_of(&cfg);
+        for (sfx, data) in voice::load_all() {
+            sound.set_custom(sfx, Some(data));
+        }
         let speech = Speech::new(win::system_scale());
         let talker = Talker::new(persona(&cfg));
         let chat_t = rng.range(4.0, 8.0);
@@ -501,8 +819,20 @@ impl App {
             prop_views: HashMap::new(),
             grab_views: HashMap::new(),
             bubble: None,
+            giant: None,
+            mod_gesture: None,
+            decor: Vec::new(),
+            splats: Vec::new(),
+            cracks: Vec::new(),
+            glitch: None,
+            hand_t: -1.0,
+            scan_cache: None,
             drag_poop: None,
             drag_ball: None,
+            drag_item: None,
+            grab_real: None,
+            grab_block: false,
+            laser_game: None,
             flies: None,
             game: None,
             start: Instant::now(),
@@ -515,6 +845,9 @@ impl App {
             save_t: 60.0,
             hidden: false,
             importing: None,
+            importing_sheet: None,
+            editor: None,
+            import_friend: None,
             updater: update::Updater::new(),
             update_t: 90.0,
             update_manual: false,
@@ -533,10 +866,15 @@ impl App {
             intro: first,
             last_sys_idle: 0.0,
             said_t: 0.0,
+            emote: None,
+            emote_next: 20.0,
+            net: net::Net::default(),
         };
         app.tray.set_tip(&format!("MPets - {}", app.cfg.name));
         app.apply_character();
         app.pet.summon(cx, top as f32);
+        app.net.vip = app.cfg.vip;
+        app.sync_decor();
         app
     }
 
@@ -564,22 +902,46 @@ impl App {
 
     /// Creates, rebuilds or removes the second pet to match the settings.
     fn make_friend(&mut self) {
-        let Some(sp) = self.cfg.friend else {
+        let Some(kind) = self.cfg.friend.clone() else {
             self.friend = None;
             return;
         };
-        let ch = if self.cfg.three_d { Character::animal_3d(sp, self.cfg.size, Wear::default()) } else { Character::animal_2d(sp, self.cfg.size, Wear::default()) };
+        let ch = match &kind {
+            Companion::Animal(sp) => {
+                // Same species as the main pet: a different fur colour, so the two are told apart.
+                let sp = *sp;
+                let n = voxel::coats(sp).len() as u8;
+                let coat = if self.cfg.character.is_none() && self.cfg.species == sp && n > 1 { (self.cfg.wear.coat + 2) % n } else { 0 };
+                let wear = Wear { coat, ..Wear::default() };
+                if self.cfg.three_d { Character::animal_3d(sp, self.cfg.size, wear) } else { Character::animal_2d(sp, self.cfg.size, wear) }
+            }
+            Companion::Person { female, photo, three_d } => friend_character(&self.cfg, *female, photo.as_ref(), *three_d),
+        };
+        self.install_friend(kind, ch);
+    }
+
+    /// Shows `ch` as the second pet (reusing the current one when it is the same kind).
+    fn install_friend(&mut self, kind: Companion, ch: Character) {
         let (w, h) = ch.window_size();
         let mut f = match self.friend.take() {
-            Some(f) if f.species == sp => f,
+            Some(f) if f.kind == kind => f,
             _ => {
                 let mut pet = Pet::new(self.pet.x - 160.0, self.pet.y - 200.0);
                 pet.companion = true;
-                pet.species = sp;
                 pet.sadness = 0;
-                Friend { pet, ch: Character::animal_2d(sp, 0, Wear::default()), win: PetWindow::create(WinKind::Pet), props: Props::new(), species: sp, last: None, pos: (0, 0), shown: false }
+                Friend { pet, ch: Character::animal_2d(Species::Cat, 0, Wear::default()), win: PetWindow::create(WinKind::Pet), props: Props::new(), kind: kind.clone(), last: None, pos: (0, 0), shown: false }
             }
         };
+        match &kind {
+            Companion::Animal(sp) => {
+                f.pet.species = *sp;
+                f.pet.human = false;
+            }
+            Companion::Person { female, .. } => {
+                f.pet.human = true;
+                f.pet.female = *female;
+            }
+        }
         f.win.resize(w as i32, h as i32);
         let (bw, bh) = ch.body_px();
         f.pet.set_body(bw, bh);
@@ -598,8 +960,31 @@ impl App {
     fn socialize(&mut self, dt: f32) {
         let Some(f) = &mut self.friend else { return };
         let (a, b) = (&mut self.pet, &mut f.pet);
-        a.buddy = Some(pet::Buddy { x: b.x, y: b.y, half_w: b.half_w() });
-        b.buddy = Some(pet::Buddy { x: a.x, y: a.y, half_w: a.half_w() });
+        // Each pet sees the other one's toy, so whoever is not playing can join in.
+        let toy_of = |p: &Props| p.ball.as_ref().map(|t| (t.x, t.y, t.grounded() && !t.held)).or(p.toy.as_ref().map(|t| (t.x, t.y, false)));
+        let dot = self.props.laser.as_ref().and_then(|l| l.dot).map(|(x, y)| (x, y, false));
+        let (toy_a, toy_b) = (dot.or(toy_of(&self.props)), toy_of(&f.props));
+        a.buddy = Some(pet::Buddy::of(b, toy_b));
+        b.buddy = Some(pet::Buddy::of(a, toy_a));
+        // A pet that joined in bats the other one's toy about.
+        let rng = &mut self.rng;
+        let mut kick = |dir: Option<f32>, props: &mut Props| {
+            if let (Some(d), Some(t)) = (dir, props.ball.as_mut().filter(|t| !t.held)) {
+                t.vx = d * rng.range(250.0, 500.0);
+                t.vy = -rng.range(150.0, 400.0);
+                t.ground = None;
+            }
+        };
+        kick(b.want_kick.take(), &mut self.props);
+        kick(a.want_kick.take(), &mut f.props);
+        let free = |p: &Pet| p.activity == Activity::None && p.ground().is_some() && p.calm();
+        if !self.fighting {
+            if matches!(a.activity, Activity::Ball | Activity::Toy) && toy_a.is_some() && free(b) {
+                b.start_social(Social::Play, &mut f.props, &mut self.mis);
+            } else if matches!(b.activity, Activity::Ball | Activity::Toy) && toy_b.is_some() && free(a) && !a.human && !b.human {
+                a.start_social(Social::Play, &mut self.props, &mut self.mis);
+            }
+        }
         if self.fighting {
             if a.social() != Some(Social::Fight) && b.social() != Some(Social::Fight) {
                 self.fighting = false;
@@ -621,16 +1006,87 @@ impl App {
             return;
         }
         self.social_cd = self.rng.range(25.0, 60.0);
-        let animals = !a.human;
+        let (props, mis) = (&mut self.props, &mut self.mis);
+        if a.human && b.human {
+            let couple = a.female != b.female;
+            let girls = a.female && b.female;
+            let r = self.rng.f32();
+            if r < 0.3 {
+                // Off somewhere together: shopping for friends, a stroll for a couple.
+                let o = if couple {
+                    Outing::Date
+                } else if girls || self.rng.chance(0.4) {
+                    Outing::Shopping
+                } else {
+                    Outing::Walk
+                };
+                a.start_social(Social::Lead(o), props, mis);
+                b.start_social(Social::Tag(o), &mut f.props, mis);
+            } else if r < 0.48 && girls {
+                // Make-up together at the dressing table.
+                a.start_beauty(props, mis);
+                b.start_social(Social::Primp, &mut f.props, mis);
+            } else if r < 0.48 && couple {
+                a.start_social(Social::Hug, props, mis);
+                b.start_social(Social::Hug, &mut f.props, mis);
+            } else if r < 0.66 {
+                a.start_social(Social::Argue, props, mis);
+                b.start_social(Social::Argue, &mut f.props, mis);
+            } else {
+                a.start_social(Social::Greet, props, mis);
+                b.start_social(Social::Greet, &mut f.props, mis);
+                a.say_topic(Topic::Greet);
+            }
+            return;
+        }
+        if a.human != b.human && self.rng.chance(0.35) {
+            // The person takes the animal out on its lead.
+            if a.human {
+                a.start_social(Social::Lead(Outing::Dog), props, mis);
+                b.start_social(Social::Tag(Outing::Dog), &mut f.props, mis);
+            } else {
+                b.start_social(Social::Lead(Outing::Dog), &mut f.props, mis);
+                a.start_social(Social::Tag(Outing::Dog), props, mis);
+            }
+            return;
+        }
+        let animals = !a.human && !b.human;
         let grumpy = a.needs.angry() || b.needs.angry();
         let r = self.rng.f32();
         let fight = animals && r < if grumpy { 0.5 } else { 0.22 };
-        let (props, mis) = (&mut self.props, &mut self.mis);
         if fight {
             self.fighting = true;
             a.start_social(Social::Fight, props, mis);
             b.start_social(Social::Fight, &mut f.props, mis);
-        } else if r < 0.6 {
+        } else if r < 0.36 && props.laser.as_ref().is_some_and(|l| l.holder == props::Holder::Nobody && l.resting) {
+            // One takes the laser pointer (a person always does); the other chases the dot.
+            let holder = if a.human {
+                0
+            } else if b.human || self.rng.chance(0.5) {
+                1
+            } else {
+                0
+            };
+            let (hold, chase) = if holder == 0 { (&mut *a, &mut *b) } else { (&mut *b, &mut *a) };
+            let start = (chase.x + 120.0, chase.y);
+            if let Some(l) = &mut props.laser {
+                // The pet picks up the pen the user left out.
+                l.pen = hold.mouth();
+                l.dot = Some(start);
+                l.holder = props::Holder::Pet(holder);
+            }
+            self.laser_game = Some((15.0, start, 0.0));
+            if holder == 0 {
+                a.start_social(Social::Laser, props, mis);
+                b.start_social(Social::Play, &mut f.props, mis);
+            } else {
+                b.start_social(Social::Laser, &mut f.props, mis);
+                a.chase_laser(props, mis);
+            }
+        } else if r < 0.45 && animals && props.ball.as_ref().is_some_and(|t| !t.held) {
+            // A toy is lying about: one starts playing with it, the other joins in next tick.
+            a.play_with_ball(props, mis);
+        } else if r < 0.7 {
             a.start_social(Social::Greet, props, mis);
             b.start_social(Social::Greet, &mut f.props, mis);
             if a.human {
@@ -649,13 +1105,19 @@ impl App {
     fn tick_friend(&mut self, dt: f32, inp: &Input) {
         let Some(f) = &mut self.friend else { return };
         let mut fi = *inp;
-        fi.hover = f.win.under_cursor();
+        fi.hover = f.win.under_cursor() && self.grab_real.is_none();
         fi.back = false;
         f.pet.update(dt, &fi, &self.world, &mut f.props, &mut self.mis, &mut self.rng);
         f.props.update(dt, &self.world, inp.cursor);
-        let who = sound::Who::Animal(f.species);
+        let who = match &f.kind {
+            Companion::Animal(sp) => sound::Who::Animal(*sp),
+            Companion::Person { female, .. } => sound::Who::Person { female: *female },
+        };
+        f.pet.cue_sounds(&f.props);
+        // A visiting pet speaks with its owner's recordings when they came along.
+        let rec = self.net.visitor.as_ref().and_then(|v| self.net.voices.get(&v.from));
         for s in std::mem::take(&mut f.pet.sounds) {
-            self.sound.play_as(who, s);
+            self.sound.play_other(who, s, rec.and_then(|m| m.get(&s)).cloned());
         }
         f.pet.says.clear();
     }
@@ -673,14 +1135,119 @@ impl App {
         self.tray.set_icon(win::make_icon(&self.ch.icon_pixels()));
         self.tray.set_tip(&format!("MPets - {}", self.cfg.name));
         self.apply_character();
+        self.sync_look_all();
+    }
+
+    /// Reads the mods again (after one was turned on or off, or its files changed) and shows
+    /// what they change.
+    fn reload_mods(&mut self) {
+        let mods = mods::reload(&self.cfg.mods_off);
+        if mods.errors.is_empty() {
+            let on = mods.list.iter().filter(|m| m.on).count();
+            self.tray.notify("MPets", &format!("Đã nạp {on} mod."));
+        } else {
+            self.tray.notify("MPets", &format!("Có {} lỗi khi nạp mod, xem trong menu Mod.", mods.errors.len()));
+        }
+        self.save();
+        self.reload_character();
+        self.sync_decor();
+    }
+
+    /// Puts the furniture of `cfg.decor` on the desktop, as windows: new pieces stand on the
+    /// ground beside the pet, pieces whose mod is off or gone are taken away.
+    fn sync_decor(&mut self) {
+        let mods = mods::current();
+        self.decor.retain(|d| mods.item(&d.key).is_some() && self.cfg.decor.iter().any(|c| c.0 == d.key));
+        let mut moved = false;
+        for i in 0..self.cfg.decor.len() {
+            let (key, x, y) = self.cfg.decor[i].clone();
+            if self.decor.iter().any(|d| d.key == key) {
+                continue;
+            }
+            let Some(item) = mods.item(&key) else { continue };
+            // Small pixel art is drawn at the pet's own pixel size.
+            let (pw, ph, px) = &item.pic;
+            let k = if (*pw).max(*ph) <= 64 { self.ch.scale } else { 1 };
+            let (w, h) = (pw * k, ph * k);
+            let mut win = PetWindow::create(WinKind::Pet);
+            win.resize(w as i32, h as i32);
+            let buf = win.buffer();
+            for yy in 0..h {
+                for xx in 0..w {
+                    buf[yy * w + xx] = px[(yy / k) * pw + xx / k];
+                }
+            }
+            let pos = if x == i32::MIN {
+                moved = true;
+                let area = self.world.monitor_at(self.pet.x as i32, self.pet.y as i32 - 1).map_or(self.world.virt, |m| m.work);
+                let side = if self.pet.x < (area.left + area.right) as f32 / 2.0 { 1.0 } else { -1.0 };
+                let cx = self.pet.x + side * (self.ch.body_px().0 + w as f32 * 0.6 + 20.0 * i as f32);
+                ((cx - w as f32 / 2.0) as i32, area.bottom - h as i32)
+            } else {
+                (x, y)
+            };
+            self.cfg.decor[i] = (key.clone(), pos.0, pos.1);
+            win.present(pos.0, pos.1);
+            self.decor.push(Decor { key, win, pos, grab: None });
+        }
+        if moved {
+            self.save();
+        }
+        self.restack();
+    }
+
+    /// Dragging a piece of furniture around.
+    fn decor_event(&mut self, i: usize, kind: EvKind, c: (f32, f32)) {
+        let d = &mut self.decor[i];
+        match kind {
+            EvKind::LDown => d.grab = Some((c.0 as i32 - d.pos.0, c.1 as i32 - d.pos.1)),
+            EvKind::Move => {
+                if let Some((gx, gy)) = d.grab {
+                    d.pos = (c.0 as i32 - gx, c.1 as i32 - gy);
+                    d.win.move_to(d.pos.0, d.pos.1);
+                }
+            }
+            EvKind::LUp | EvKind::CaptureLost if d.grab.is_some() => {
+                d.grab = None;
+                let (key, pos) = (d.key.clone(), d.pos);
+                if let Some(e) = self.cfg.decor.iter_mut().find(|e| e.0 == key) {
+                    (e.1, e.2) = pos;
+                }
+                self.save();
+            }
+            _ => {}
+        }
+    }
+
+    /// Opens one of the tabbed windows (profile, shop, sound, support), then each tab clicked in
+    /// it, in turn.
+    fn open_tab(&mut self, tab: tabs::Tab) {
+        let mut next = Some((tab, None));
+        while let Some((t, at)) = next {
+            let switch = match t {
+                tabs::Tab::Profile => self.edit_profile(at),
+                tabs::Tab::Shop => self.open_shop(at),
+                tabs::Tab::Sound => {
+                    let (mut on, mut vol) = (self.cfg.sound, self.cfg.volume);
+                    let sw = voice::run(&self.ch, &mut self.sound, &mut on, &mut vol, at);
+                    (self.cfg.sound, self.cfg.volume) = (on, vol);
+                    self.save();
+                    sw
+                }
+                tabs::Tab::Donate => about::run(at),
+            };
+            next = switch.map(|(t, c)| (t, Some(c)));
+        }
     }
 
     /// The clothes shop. Photo characters keep their own clothes.
-    fn open_shop(&mut self) {
+    fn open_shop(&mut self, at: Option<(i32, i32)>) -> tabs::Switch {
         let person = is_builtin_person(&self.cfg);
-        if !person && self.cfg.character.is_some() {
-            win::message(self.win.hwnd, "Nhân vật tạo từ ảnh giữ nguyên trang phục của ảnh, nên chưa thay đồ được.");
-            return;
+        // Photo characters try on accessories drawn over their (front) photo.
+        let photo = if person { None } else { self.cfg.character.as_ref().and_then(|p| photo_source(&self.cfg, p)) };
+        if !person && self.cfg.character.is_some() && photo.is_none() {
+            win::message(self.win.hwnd, "Không mở được ảnh của nhân vật.");
+            return None;
         }
         let start = shop::State {
             coins: self.pet.needs.coins,
@@ -690,39 +1257,65 @@ impl App {
             human: person,
             species: self.cfg.species,
             three_d: self.cfg.three_d,
+            photo,
+            decor: mods::current().items.iter().map(|i| shop::Decor { key: i.key.clone(), name: i.name, price: i.price, pic: i.pic.clone() }).collect(),
+            placed: self.cfg.decor.iter().map(|d| d.0.clone()).collect(),
         };
-        let end = shop::run(start.clone());
+        let (end, switch) = shop::run(start.clone(), at);
         let changed = end.look != start.look || end.wear != start.wear;
         self.pet.needs.coins = end.coins;
         self.cfg.owned = end.owned;
         self.cfg.look = end.look;
         self.cfg.wear = end.wear;
+        // Furniture put away leaves the desktop; new furniture stands next to the pet.
+        self.cfg.decor.retain(|d| end.placed.contains(&d.0));
+        for key in &end.placed {
+            if !self.cfg.decor.iter().any(|d| d.0 == *key) {
+                self.cfg.decor.push((key.clone(), i32::MIN, i32::MIN));
+            }
+        }
+        self.sync_decor();
         self.save();
         if changed {
             self.reload_character();
+            if self.cfg.human {
+                self.sound.play(Sfx::Zip);
+            }
             let line = self.talker.line(Topic::Dressed, &mut self.rng);
             self.pet_says(line);
         }
+        switch
     }
 
     /// Profile dialog from the settings menu.
-    fn edit_profile(&mut self) {
+    fn edit_profile(&mut self, at: Option<(i32, i32)>) -> tabs::Switch {
         let photo = (self.cfg.character.is_some() && !is_builtin_person(&self.cfg))
             .then(|| self.ch.mini(Key::Stand, (170.0 * win::system_scale()) as usize));
-        if let Some(p) = setup::run(&profile_of(&self.cfg), photo, false) {
+        let (edit, switch) = setup::run(&profile_of(&self.cfg), photo, false, at);
+        if let Some(p) = edit {
+            let before = profile_of(&self.cfg);
+            if before.kind != p.kind || before.species != p.species {
+                self.cfg.mod_char = None;
+            }
             apply_profile(&mut self.cfg, &p);
             self.pet.brain.personality = Personality::from_index(p.personality);
             self.save();
-            self.reload_character();
-            let line = self.talker.line(Topic::Dressed, &mut self.rng);
-            self.pet_says(line);
+            if switch.is_none() || before != p {
+                self.reload_character();
+                let line = self.talker.line(Topic::Dressed, &mut self.rng);
+                self.pet_says(line);
+            }
         }
+        switch
     }
 
     /// Shows a line in the pet's speech bubble and makes it talk.
     fn pet_says(&mut self, text: String) {
         let secs = (3.0 + text.chars().count() as f32 * 0.07).clamp(4.0, 14.0);
         self.speech.say(&text);
+        if self.pet.human && self.rng.chance(0.5) {
+            self.sound.play(Sfx::Talk);
+        }
         self.pet.talking(secs.min(5.0));
         self.said_t = 0.0;
         self.restack();
@@ -941,6 +1534,10 @@ impl App {
             return 1.0;
         }
         let mut iv = self.pet.interval().min(self.props.interval()).min(self.mis.interval());
+        // The second pet runs on the same loop: it must not be held to the main pet's pace.
+        if let Some(f) = &self.friend {
+            iv = iv.min(f.pet.interval()).min(f.props.interval());
+        }
         if let Some(b) = &self.bubble {
             iv = iv.min(b.interval());
         }
@@ -951,6 +1548,15 @@ impl App {
             iv = iv.min(0.1);
         }
         iv = iv.min(self.speech.interval());
+        if self.net.cinema.as_ref().is_some_and(|c| c.animating()) {
+            iv = iv.min(1.0 / 20.0);
+        }
+        if self.pads_busy() || self.giant.is_some() || !self.splats.is_empty() || self.glitch.is_some() || self.mirrors_busy() {
+            iv = iv.min(1.0 / 60.0);
+        }
+        if !self.cracks.is_empty() {
+            iv = iv.min(0.25);
+        }
         iv
     }
 
@@ -994,6 +1600,20 @@ impl App {
                 self.ball_event(ev.kind, c, now);
                 return;
             }
+            Some(2) => {
+                // Clicking the dangling yarn lets go of it: it drops and the pet plays with it.
+                if ev.kind == EvKind::LUp {
+                    self.props.drop_toy();
+                    if self.props.ball.is_some() {
+                        self.pet.ball_thrown(&mut self.props, &mut self.mis);
+                    }
+                }
+                return;
+            }
+            Some(s @ (0 | props::SLOT_PEN | props::SLOT_BROOM | scene::SLOT_BACK | scene::SLOT_FRONT)) => {
+                self.item_event(s, ev.kind, c);
+                return;
+            }
             Some(SLOT_GIFT) => {
                 if ev.kind == EvKind::LUp {
                     self.props.gift = None;
@@ -1003,16 +1623,51 @@ impl App {
             }
             _ => {}
         }
+        if let Some(g) = self.giant.as_mut().filter(|g| g.hwnd() == ev.hwnd) {
+            g.event(ev.kind);
+            return;
+        }
+        if let Some(i) = self.decor.iter().position(|d| d.win.hwnd as usize == ev.hwnd) {
+            self.decor_event(i, ev.kind, c);
+            return;
+        }
+        if self.mirror_event(&ev, c, now) {
+            return;
+        }
+        if let Some(sp) = self.splats.iter_mut().find(|sp| sp.hwnd() == ev.hwnd) {
+            sp.event(ev.kind);
+            return;
+        }
+        if self.net.remote_pad.as_ref().is_some_and(|p| p.1.hwnd() == ev.hwnd) {
+            self.remote_pad_event(ev.kind, c);
+            return;
+        }
+        if self.net.pad.as_ref().is_some_and(|p| p.hwnd() == ev.hwnd) {
+            self.pad_event(ev.kind, c);
+            return;
+        }
+        if self.cinema_event(ev.hwnd, ev.kind, c) {
+            return;
+        }
         if self.speech.is_pet_bubble(ev.hwnd) {
             // Only people talk; animals just meow.
-            if ev.kind == EvKind::LUp && self.pet.human {
+            if ev.kind == EvKind::LUp && (self.pet.human || self.net.lan.is_some()) {
                 self.speech.open_input();
             }
             return;
         }
         if self.speech.input_hwnd() == Some(ev.hwnd) {
-            if let Some(InputAction::Send(text)) = self.speech.input_event(ev.kind) {
-                self.chat(text);
+            match self.speech.input_event(ev.kind) {
+                Some(InputAction::Send(text)) => {
+                    if !self.play_link(&text) && !self.lan_send(&text) {
+                        self.chat(text);
+                    }
+                }
+                Some(InputAction::Close) => {
+                    self.net.chat_to = None;
+                    self.net.nick_for = None;
+                }
+                None => {}
             }
             return;
         }
@@ -1059,9 +1714,21 @@ impl App {
             }
             EvKind::RUp if on_pet => self.open_bubble(),
             EvKind::LUp if on_bubble => {
+                let typed = self.bubble.as_ref().map(|b| b.text.clone()).unwrap_or_default();
                 let chosen = self.bubble.as_mut().and_then(|b| b.click(c));
-                if let Some(id) = chosen {
-                    self.act(id);
+                match chosen {
+                    Some(net::LAN_QUICK) => self.quick_join(&typed),
+                    Some(id) => self.act(id),
+                    None => {}
+                }
+            }
+            EvKind::Char(_) if on_bubble => {
+                let typed = self.bubble.as_ref().map(|b| b.text.clone()).unwrap_or_default();
+                if self.bubble.as_mut().and_then(|b| b.key(ev.kind)) == Some(net::LAN_QUICK) {
+                    if let Some(b) = &mut self.bubble {
+                        b.close();
+                    }
+                    self.quick_join(&typed);
                 }
             }
             EvKind::RUp | EvKind::Deactivate | EvKind::Escape if on_bubble => {
@@ -1073,8 +1740,10 @@ impl App {
             EvKind::TrayClick => self.summon_to_cursor(),
             EvKind::TaskbarCreated => self.tray.add(),
             EvKind::Wake => {
+                self.lan_tick(0.0);
                 self.check_import();
                 self.check_update();
+                self.check_editor();
             }
             _ => {}
         }
@@ -1153,6 +1822,229 @@ impl App {
         }
     }
 
+    /// Where a carried thing is: bowl, laser pen or furniture.
+    fn item_pos(&mut self, slot: u32) -> Option<(f32, f32)> {
+        match slot {
+            0 => self.props.bowl.as_ref().map(|b| (b.x, b.y)),
+            props::SLOT_PEN => self.props.laser.as_ref().map(|l| l.pen),
+            props::SLOT_BROOM => self.props.broom.as_ref().map(|b| b.pos),
+            _ => self.props.scene.as_ref().map(|s| (s.x, s.y)),
+        }
+    }
+
+    fn set_item_pos(&mut self, slot: u32, x: f32, y: f32) {
+        match slot {
+            0 => {
+                if let Some(b) = &mut self.props.bowl {
+                    (b.x, b.y, b.ground_y, b.vy) = (x, y, y, 0.0);
+                    b.held = false;
+                    b.dragged = true;
+                }
+            }
+            props::SLOT_BROOM => {
+                if let Some(b) = &mut self.props.broom {
+                    b.pos = (x, y);
+                    b.held = true;
+                    b.resting = false;
+                }
+                // The bristles sweep away holes, paw prints and the pet's mischief.
+                let swept = self.props.sweep(x, y, 46.0);
+                let near: Vec<u32> = self
+                    .mis
+                    .grabs
+                    .iter()
+                    .filter(|g| {
+                        let r = g.el.rect();
+                        (x as i32) > r.left - 30 && (x as i32) < r.right + 30 && (y as i32) > r.top - 30 && (y as i32) < r.bottom + 40
+                    })
+                    .map(|g| g.id)
+                    .collect();
+                for id in &near {
+                    self.mis.discard(*id);
+                }
+                if swept + near.len() > 0 {
+                    self.sound.play(Sfx::Sweep);
+                }
+            }
+            props::SLOT_PEN => {
+                if let Some(l) = &mut self.props.laser {
+                    l.pen = (x, y);
+                    // The dot shines where the pointer is aimed: just below the pen tip.
+                    l.dot = Some((x + 30.0, y + 26.0));
+                }
+            }
+            _ => {
+                if let Some(sc) = &mut self.props.scene {
+                    sc.place_at(x, y, 0);
+                }
+            }
+        }
+    }
+
+    /// Bowl, furniture and laser pen: press to pick up, drag, let go to drop it where it is
+    /// (it falls onto whatever is below), or drop it on the bin to put it away.
+    fn item_event(&mut self, slot: u32, kind: EvKind, c: (f32, f32)) {
+        match kind {
+            EvKind::LDown => {
+                let Some((x, y)) = self.item_pos(slot) else { return };
+                self.drag_item = Some((slot, x - c.0, y - c.1));
+                if slot == props::SLOT_PEN {
+                    if let Some(l) = &mut self.props.laser {
+                        l.holder = props::Holder::User;
+                        l.resting = false;
+                    }
+                    self.laser_game = None;
+                    self.pet.chase_laser(&mut self.props, &mut self.mis);
+                }
+            }
+            EvKind::Move => {
+                let Some((slot, ox, oy)) = self.drag_item else { return };
+                self.set_item_pos(slot, c.0 + ox, c.1 + oy);
+                let open = self.props.bin_hit(c.0, c.1);
+                if let Some(b) = &mut self.props.bin {
+                    b.open = open;
+                }
+            }
+            EvKind::LUp | EvKind::CaptureLost => {
+                let Some((slot, _, _)) = self.drag_item.take() else { return };
+                let binned = self.props.bin_hit(c.0, c.1);
+                if let Some(b) = &mut self.props.bin {
+                    b.open = false;
+                }
+                if let Some(b) = self.props.bowl.as_mut().filter(|_| slot == 0) {
+                    b.dragged = false;
+                }
+                let (props, mis) = (&mut self.props, &mut self.mis);
+                match (slot, binned) {
+                    (0, true) => {
+                        if self.pet.activity == Activity::Feed {
+                            self.pet.end_activity(props, mis);
+                        }
+                        props.bowl = None;
+                    }
+                    (0, false) => props.settle_bowl(&self.world),
+                    (props::SLOT_PEN, true) => props.laser = None,
+                    (props::SLOT_BROOM, true) => props.put_broom_away(),
+                    (props::SLOT_BROOM, false) => {
+                        if let Some(b) = &mut props.broom {
+                            b.held = false;
+                            b.resting = false;
+                            b.vy = 0.0;
+                        }
+                    }
+                    (props::SLOT_PEN, false) => {
+                        if let Some(l) = &mut props.laser {
+                            l.holder = props::Holder::Nobody;
+                            l.dot = None;
+                        }
+                    }
+                    (_, true) => self.pet.end_activity(props, mis),
+                    (_, false) => {
+                        props.settle_scene(&self.world);
+                        self.pet.scene_moved();
+                    }
+                }
+                if binned {
+                    self.sound.play(Sfx::Drop);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Pets playing with the laser pointer: one holds it, the dot darts about near the other.
+    fn laser_play(&mut self, dt: f32) {
+        let Some((left, goal, turn)) = self.laser_game else { return };
+        let Some(f) = &mut self.friend else {
+            self.laser_game = None;
+            return;
+        };
+        let holder = match self.props.laser.as_ref().map(|l| l.holder) {
+            Some(props::Holder::Pet(i)) => i,
+            _ => {
+                self.laser_game = None;
+                return;
+            }
+        };
+        let (hold, chase) = if holder == 0 { (&self.pet, &f.pet) } else { (&f.pet, &self.pet) };
+        let left = left - dt;
+        if left <= 0.0 || hold.social() != Some(Social::Laser) {
+            // Done: the pen is dropped where the holder sat, not taken away.
+            self.laser_game = None;
+            if let Some(l) = &mut self.props.laser {
+                l.holder = props::Holder::Nobody;
+                l.dot = None;
+                l.resting = false;
+                l.vy = 0.0;
+            }
+            return;
+        }
+        let mouth = hold.mouth();
+        let (cx, cy) = (chase.x, chase.y);
+        let mut turn = turn - dt;
+        let mut goal = goal;
+        if turn <= 0.0 {
+            // A new spot a little away from the chaser, on its own floor level unless roaming.
+            turn = self.rng.range(0.6, 1.3);
+            let gy = if self.cfg.roam { cy + self.rng.range(-160.0, 160.0) } else { cy };
+            goal = (cx + self.rng.range(-320.0, 320.0), gy);
+        }
+        if let Some(l) = &mut self.props.laser {
+            l.pen = (mouth.0, mouth.1 + 4.0);
+            let d = l.dot.unwrap_or(mouth);
+            let k = (dt * 6.0).min(1.0);
+            l.dot = Some((d.0 + (goal.0 - d.0) * k, d.1 + (goal.1 - d.1) * k));
+        }
+        self.laser_game = Some((left, goal, turn));
+    }
+
+    /// While "steal the pointer" is on, the real mouse pointer follows the pet's cursor copy
+    /// (carried in the mouth, swatted or thrown) and the copy is not drawn. The user takes it
+    /// back by moving the mouse away from where the app put it or by pressing a button.
+    fn grab_pointer(&mut self, dt: f32) {
+        let live = |p: &props::Props| p.cursor.as_ref().filter(|c| c.state != props::CursorState::Resting).map(|c| (c.x, c.y));
+        let mine = live(&self.props).map(|p| (false, p));
+        let target = mine.or_else(|| self.friend.as_ref().and_then(|f| live(&f.props)).map(|p| (true, p)));
+        let Some((of_friend, p)) = target else {
+            if self.grab_real.take().is_some() {
+                // The copy came to rest where the real pointer already is.
+                self.props.cursor = None;
+                if let Some(f) = &mut self.friend {
+                    f.props.cursor = None;
+                }
+            }
+            self.grab_block = false;
+            return;
+        };
+        if !(self.cfg.steal || self.now() < self.net.prank_until) || self.grab_block {
+            return;
+        }
+        let busy = win::mouse_busy();
+        let (t, last) = match self.grab_real {
+            Some(g) => g,
+            None if busy => return,
+            None => (0.0, win::cursor()),
+        };
+        let now = win::cursor();
+        let fought = t > 0.2 && (busy || (now.0 - last.0).abs() + (now.1 - last.1).abs() > 6.0);
+        if fought || t > CURSOR_GRAB {
+            self.grab_real = None;
+            self.grab_block = true;
+            let (pet, props) = match (&mut self.friend, of_friend) {
+                (Some(f), true) => (&mut f.pet, &mut f.props),
+                _ => (&mut self.pet, &mut self.props),
+            };
+            if fought {
+                pet.cursor_snatched(props);
+            }
+            props.cursor = None;
+            return;
+        }
+        win::set_cursor_pos(p.0, p.1);
+        // Read back: the system may clip or round the position.
+        self.grab_real = Some((t + dt, win::cursor()));
+    }
+
     /// Pick up the ball with the mouse, carry it and let go to throw it.
     fn ball_event(&mut self, kind: EvKind, c: (f32, f32), now: f64) {
         let r = self.props.ball_r();
@@ -1167,6 +2059,10 @@ impl App {
                 if let Some(s) = &mut self.drag_ball {
                     b.x = c.0;
                     b.y = c.1 + r;
+                    let open = self.props.bin_hit(c.0, c.1);
+                    if let Some(bin) = &mut self.props.bin {
+                        bin.open = open;
+                    }
                     s.push((now, c.0, c.1));
                     if s.len() > 8 {
                         s.remove(0);
@@ -1186,6 +2082,18 @@ impl App {
                 b.held = false;
                 b.vx = vx.clamp(-1800.0, 1800.0);
                 b.vy = vy.clamp(-1800.0, 1200.0);
+                if self.props.bin_hit(c.0, c.1) {
+                    // Put away: playtime is over.
+                    self.props.ball = None;
+                    if self.pet.activity == Activity::Ball {
+                        self.pet.end_activity(&mut self.props, &mut self.mis);
+                    }
+                    if let Some(b) = &mut self.props.bin {
+                        b.open = false;
+                    }
+                    self.sound.play(Sfx::Drop);
+                    return;
+                }
                 self.pet.ball_thrown(&mut self.props, &mut self.mis);
             }
             _ => {}
@@ -1205,11 +2113,17 @@ impl App {
 
     fn tick(&mut self, dt: f32) {
         self.update_tick(dt);
+        self.lan_tick(dt);
+        self.sync_tick(dt);
+        self.steer_tick(dt);
+        self.stunt_tick(dt);
+        self.hit_tick(dt);
         // A fullscreen app (game, video) is in front: hide everything and idle.
         self.fs_t -= dt;
         if self.fs_t <= 0.0 {
             self.fs_t = 1.0;
-            let fs = world::fullscreen_app_active(self.win.hwnd as usize);
+            // While our pet visits another computer it is hidden here the same way.
+            let fs = world::fullscreen_app_active(self.win.hwnd as usize) || self.net.away.is_some();
             let h = win::local_hour();
             self.late = !(6..23).contains(&h);
             if let Some(path) = std::env::var_os("MPETS_LOG") {
@@ -1223,6 +2137,7 @@ impl App {
                     f.shown = !fs;
                     f.last = None;
                 }
+                self.hide_mirrors();
                 self.pet_shown = !fs && self.pet.visible();
                 if fs {
                     self.prop_views.clear();
@@ -1270,7 +2185,8 @@ impl App {
             }
         }
 
-        if self.props.poops.is_empty() && self.drag_poop.is_none() {
+        let dragging_player = self.net.cinema.as_ref().is_some_and(|c| c.dragging()) || self.pad_dragging();
+        if self.props.poops.is_empty() && self.drag_poop.is_none() && self.drag_item.is_none() && self.drag_ball.is_none() && !dragging_player {
             self.props.bin = None;
         } else if self.props.bin.is_none() {
             let (px, py) = (self.pet.x as i32, self.pet.y as i32 - 1);
@@ -1283,7 +2199,7 @@ impl App {
         let cursor = win::cursor();
         let inp = Input {
             cursor,
-            hover: self.win.under_cursor(),
+            hover: self.win.under_cursor() && self.grab_real.is_none(),
             buttons: win::mouse_busy(),
             stinky: self.props.stink > 0.0,
             night: self.late,
@@ -1298,7 +2214,12 @@ impl App {
         // Free-roam: the work area to wander in, and a floor line at each pet's height for its toys.
         let area = self.world.monitor_at(self.pet.x as i32, self.pet.y as i32 - 1).map_or(self.world.virt, |m| m.work);
         let area = [area.left as f32, area.top as f32, area.right as f32, area.bottom as f32];
-        self.pet.roam = self.cfg.roam;
+        // Steered by hand the pet moves over the whole screen, up and down too.
+        let was_roam = self.pet.roam;
+        self.pet.roam = self.cfg.roam || self.pet.manual;
+        if was_roam && !self.pet.roam {
+            self.pet.let_go();
+        }
         self.pet.roam_area = area;
         self.props.floor = self.cfg.roam.then_some((self.pet.y, area[0], area[2]));
         if let Some(f) = &mut self.friend {
@@ -1317,13 +2238,23 @@ impl App {
         }
         self.pet.update(dt, &inp, &self.world, &mut self.props, &mut self.mis, &mut self.rng);
         self.props.update(dt, &self.world, cursor);
-        self.mis.update(dt, &self.world);
-        for s in std::mem::take(&mut self.pet.sounds) {
+        let own = if self.mis.active() { self.own_rects() } else { Vec::new() };
+        self.mis.update(dt, &self.world, &own);
+        self.pet.cue_sounds(&self.props);
+        let played = std::mem::take(&mut self.pet.sounds);
+        for &s in &played {
             self.sound.play(s);
         }
         self.sound.set_loop(self.pet.loop_sfx());
+        self.echo_sounds(&played, self.pet.loop_sfx());
         self.tick_friend(dt, &inp);
         self.socialize(dt);
+        self.laser_play(dt);
+        // The user aims the pointer: the main pet (an animal) runs after the dot.
+        if self.props.laser.as_ref().is_some_and(|l| l.holder == props::Holder::User && l.dot.is_some()) && self.pet.activity == Activity::None {
+            self.pet.chase_laser(&mut self.props, &mut self.mis);
+        }
+        self.grab_pointer(dt);
         // Lines the pet wants to say; skipped while another bubble is up (except important ones).
         for t in std::mem::take(&mut self.pet.says) {
             let important = matches!(t, Topic::Reunion | Topic::GameWin | Topic::GameLose | Topic::GoodNight);
@@ -1422,7 +2353,32 @@ impl App {
         }
     }
 
-    /// Captures a strip of screen around the pet and picks a text/icon to play with.
+    /// Points round the pet where it could take something: in front first, then behind, from
+    /// near to far, just under its feet (a title bar or the taskbar), at hand and head height.
+    fn probe_points(&self, ground: f32, bh: f32) -> Vec<(i32, i32)> {
+        let front = if self.pet.facing >= 0.0 { 1.0 } else { -1.0 };
+        let mut v = Vec::new();
+        for d in [24.0, 50.0, 80.0, 115.0, 155.0, 200.0, 250.0] {
+            for side in [front, -front] {
+                for y in [ground + 14.0, ground - bh * 0.35, ground - bh * 0.8, ground + 34.0] {
+                    v.push(((self.pet.x + side * d) as i32, y as i32));
+                }
+            }
+        }
+        v
+    }
+
+    /// A person pet now and then says something about what it took.
+    fn quip(&mut self, kind: mischief::Kind) {
+        let lines = kind.quips();
+        if self.pet.human && !lines.is_empty() && self.rng.chance(0.5) {
+            let line = lines[(self.rng.next_u64() % lines.len() as u64) as usize];
+            self.pet_says(line.to_string());
+        }
+    }
+
+    /// Captures a strip of screen around the pet and picks something to play with: a part of a
+    /// window Windows can name, else a text or icon found in the pixels.
     fn scan(&mut self) {
         let Some(g) = self.pet.ground() else { return };
         let v = self.world.virt;
@@ -1434,19 +2390,44 @@ impl App {
             top: ((g.y as f32 - bh * 1.4 - 10.0) as i32).max(v.top),
             bottom: (g.y + 50).min(v.bottom),
         };
-        let mut avoid = vec![self.win.rect()];
-        avoid.extend(self.prop_views.values().map(|o| o.win.rect()));
-        avoid.extend(self.mis.rects());
-        avoid.extend(self.speech.rects());
-        if let Some(sc) = &self.props.scene {
-            let s = self.props.s;
-            let (l, r) = scene::Scene::extent(sc.kind);
-            avoid.push(RECT {
-                left: (sc.x - l * s) as i32,
-                right: (sc.x + r * s) as i32,
-                top: (sc.y - 30.0 * s) as i32,
-                bottom: sc.y as i32 + 2,
-            });
+        let avoid = self.scan_avoid();
+        // Now and then a window corner nearby gets chewed instead.
+        if self.rng.chance(0.3) {
+            let (px, py) = (self.pet.x, self.pet.y);
+            let corner = self
+                .world
+                .surfaces
+                .iter()
+                .filter(|s| s.hwnd != 0 && (s.y as f32 - py).abs() < 220.0)
+                .flat_map(|s| [(s.hwnd, s.left as f32, false), (s.hwnd, s.right as f32, true)])
+                .filter(|(_, x, _)| (x - px).abs() < 280.0)
+                .min_by(|a, b| (a.1 - px).abs().total_cmp(&(b.1 - px).abs()));
+            if let Some((hwnd, _, right)) = corner {
+                if let Some(el) = world::window_rect(hwnd).and_then(|r| mischief::window_corner(r, right)) {
+                    if !avoid.iter().any(|a| a.left < el.x0 + el.w as i32 && el.x0 < a.right && a.top < el.y0 + el.h as i32 && el.y0 < a.bottom) {
+                        let id = self.mis.add(el);
+                        self.pet.start_bite(id, &mut self.props, &mut self.mis);
+                        return;
+                    }
+                }
+            }
+        }
+        // Things Windows can name round the pet (title bars and their buttons, menus, buttons,
+        // tabs, taskbar buttons...) come first: whatever it stands next to or on.
+        let reachable = |r: &RECT| {
+            let cx = (r.left + r.right) as f32 / 2.0;
+            cx > g.left as f32 + 10.0 && cx < g.right as f32 - 10.0 && (r.bottom as f32) > g.y as f32 - bh * 1.3 && (r.top as f32) < g.y as f32 + 40.0
+        };
+        let found: Vec<_> = mischief::objects::near(&self.probe_points(g.y as f32, bh), &avoid, 30, 4).into_iter().filter(|f| reachable(&f.rect)).collect();
+        if !found.is_empty() && self.rng.chance(0.7) {
+            let pick = (self.rng.next_u64() % found.len().min(2) as u64) as usize;
+            if let Some(el) = mischief::objects::element_of(&found[pick]) {
+                let kind = el.kind;
+                let id = self.mis.add(el);
+                self.pet.start_mischief(id, &mut self.props, &mut self.mis, &mut self.rng);
+                self.quip(kind);
+                return;
+            }
         }
         let mut els = mischief::scan(region, &avoid);
         els.retain(|e| {
@@ -1479,14 +2460,46 @@ impl App {
         if let Some(v) = self.pet.gear(s) {
             views.push((SLOT_GEAR, v));
         }
+        let now = self.now();
+        let top = self.pet.y + self.pet.sink_px(s) - self.pet.body_h() - 3.0;
+        self.mood_emote(now);
+        if let Some((e, _)) = self.emote {
+            let side = self.pet.facing * (self.ch.body_px().0 * 0.35);
+            views.push((SLOT_EMOTE, scene::emote_view(e, self.pet.x + side, top, EMOTE_PS)));
+        }
         if let Some(f) = &self.friend {
             views.extend(f.props.views().into_iter().filter(|(slot, _)| *slot < POOP_SLOT).map(|(slot, v)| (FRIEND_SLOT + slot, v)));
+            if let Some(v) = f.pet.gear(s) {
+                views.push((FRIEND_SLOT + SLOT_GEAR, v));
+            }
+            if self.pet.dog_walk() && f.pet.dog_walk() {
+                let (from, to) = if self.pet.human { (self.pet.lead_point(), f.pet.lead_point()) } else { (f.pet.lead_point(), self.pet.lead_point()) };
+                let (dx, dy) = (((to.0 - from.0) / s).round() as i32, ((to.1 - from.1) / s).round() as i32);
+                let (art, ox, oy) = scene::lead(dx, dy);
+                let (w, h) = (art.first().map_or(0, |r| r.len()) as f32, art.len() as f32);
+                let (left, top) = (from.0 - ox as f32 * s, from.1 - oy as f32 * s);
+                let mut v = scene::View::single(art, 0, left + w * s / 2.0, top + h * s);
+                v.layer = Layer::Front;
+                views.push((SLOT_LEAD, v));
+            }
+        }
+        if self.grab_real.is_some() {
+            // The real pointer is in the pet's mouth: no copy of it.
+            views.retain(|(slot, _)| *slot != props::SLOT_CURSOR && *slot != FRIEND_SLOT + props::SLOT_CURSOR);
         }
         self.prop_views.retain(|slot, _| views.iter().any(|(sl, _)| sl == slot));
         for (slot, v) in &views {
             let ps = if v.ps > 0.0 { v.ps } else { s }.max(1.0) as usize;
             let (w, h) = (v.w * ps, v.h * ps);
             let kind = if v.click { WinKind::Pet } else { WinKind::Overlay };
+            // The dreamer pictured inside its own dream bubble.
+            let dreamer = if *slot == SLOT_GEAR {
+                self.pet.dream().map(|d| (&self.ch, d))
+            } else if *slot == FRIEND_SLOT + SLOT_GEAR {
+                self.friend.as_ref().and_then(|f| f.pet.dream().map(|d| (&f.ch, d)))
+            } else {
+                None
+            };
             let o = self.prop_views.entry(*slot).or_insert_with(|| {
                 raised = true;
                 Overlay::with_kind(w, h, kind)
@@ -1500,7 +2513,26 @@ impl App {
             o.show(v.key, x, y, |buf, bw, bh| {
                 buf.fill(0);
                 for p in &v.parts {
-                    blit_rows(buf, bw, bh, p.rows, p.x * ps as i32, p.y * ps as i32, ps as i32);
+                    mods::items::blit(buf, bw, bh, p.rows, p.x * ps as i32, p.y * ps as i32, ps as i32);
+                }
+                if let (Some((ch, kind)), Some(p)) = (dreamer, v.parts.first()) {
+                    let (cx, bottom, size) = scene::DREAM_SELF;
+                    let key = if kind == 5 { Key::Alert } else { Key::Happy };
+                    let (mw, mh, px) = ch.mini(key, size as usize * ps);
+                    let (x0, y0) = ((p.x + cx) * ps as i32 - mw as i32 / 2, (p.y + bottom) * ps as i32 - mh as i32);
+                    for y in 0..mh {
+                        for x in 0..mw {
+                            let c = px[y * mw + x];
+                            let (bx, by) = (x0 + x as i32, y0 + y as i32);
+                            if c >> 24 == 0 || bx < 0 || by < 0 || bx as usize >= bw || by as usize >= bh {
+                                continue;
+                            }
+                            let d = &mut buf[by as usize * bw + bx as usize];
+                            let a = c >> 24;
+                            let mix = |sh: u32| ((((c >> sh) & 0xFF) + ((*d >> sh) & 0xFF) * (255 - a) / 255).min(255)) << sh;
+                            *d = mix(24) | mix(16) | mix(8) | mix(0);
+                        }
+                    }
                 }
             });
         }
@@ -1510,7 +2542,14 @@ impl App {
         self.grab_views.retain(|id, _| ids.contains(id));
         for g in &self.mis.grabs {
             let e = &g.el;
-            let look = if g.scratched > 0.0 { 1 } else { 2 + g.shown_angle().round() as i32 };
+            let look = if g.scratched > 0.0 {
+                1
+            } else if g.altered > 0.0 {
+                // Bitten or jumbled copy: redrawn whenever its pixels change.
+                10_000 + g.rev as i32
+            } else {
+                2 + g.shown_angle().round() as i32
+            };
             let gv = self.grab_views.entry(g.id).or_insert_with(|| {
                 raised = true;
                 GrabView::new(g, look)
@@ -1554,9 +2593,9 @@ impl App {
         if visible {
             let sink = self.pet.sink_px(s).round() as i32;
             let content = Content {
-                key: self.pet.key(),
+                key: self.local_key(self.pet.key()),
                 view: self.ch.view_of(self.pet.yaw),
-                dirt: self.pet.needs.dirt_level(),
+                dirt: self.pet.needs.look_dirt(),
                 parts: self
                     .pet
                     .particles
@@ -1615,7 +2654,8 @@ impl App {
 
         if self.speech.active() {
             let s = self.props.s;
-            let head = (self.pet.x, self.pet.y + self.pet.sink_px(s) - self.pet.body_h() - 4.0);
+            let lift = if self.emote.is_some() { 19.0 * EMOTE_PS + 2.0 } else { 0.0 };
+            let head = (self.pet.x, self.pet.y + self.pet.sink_px(s) - self.pet.body_h() - 4.0 - lift);
             let area = self
                 .world
                 .monitor_at(self.pet.x as i32, self.pet.y as i32 - 1)
@@ -1623,6 +2663,8 @@ impl App {
                 .unwrap_or(self.world.virt);
             self.speech.layout(head, self.ch.body_px().0 / 2.0, area);
         }
+
+        self.render_mirrors();
 
         if let Some(b) = &mut self.bubble {
             b.present();
@@ -1633,6 +2675,10 @@ impl App {
     /// props in front of it (desk, tub, blanket...), stinky-cursor flies, the bubble menu.
     fn restack(&mut self) {
         self.night.lower();
+        // Furniture stands behind everything else.
+        for d in &self.decor {
+            d.win.keep_on_top();
+        }
         for o in self.prop_views.values().filter(|o| o.layer == Layer::Back) {
             o.win.keep_on_top();
         }
@@ -1711,6 +2757,43 @@ impl App {
         });
     }
 
+    /// Shows an emote bubble above the pet for a few seconds.
+    fn show_emote(&mut self, e: Emote) {
+        let now = self.now();
+        self.emote = Some((e, now + 3.0));
+        self.emote_next = self.emote_next.max(now + 15.0);
+    }
+
+    /// Now and then the pet shows how it feels; also clears an emote whose time is up.
+    fn mood_emote(&mut self, now: f64) {
+        if self.emote.is_some_and(|(_, until)| now >= until) {
+            self.emote = None;
+        }
+        if self.emote.is_some() || now < self.emote_next || !self.pet.visible() {
+            return;
+        }
+        self.emote_next = now + self.rng.range(25.0, 55.0) as f64;
+        let (p, n) = (&self.pet, &self.pet.needs);
+        let aff = p.brain.affection;
+        let e = match p.state() {
+            State::Sleeping => Some(Emote::Sleepy),
+            State::Crying => Some(Emote::Cry),
+            State::Sad => Some(Emote::Sad),
+            _ if p.unwell() => Some(Emote::Sick),
+            _ if n.angry() => Some(Emote::Angry),
+            _ if n.hunger > 70.0 => Some(Emote::Hungry),
+            _ if p.brain.energy < 15.0 => Some(Emote::Sleepy),
+            _ if n.mood < 30.0 || aff < 25.0 => Some(Emote::Sad),
+            State::Playing | State::Gaming => Some(Emote::Laugh),
+            _ if aff > 80.0 && self.rng.chance(0.5) => Some(if self.rng.chance(0.5) { Emote::Love } else { Emote::Heart }),
+            _ if n.mood > 75.0 => Some(if self.rng.chance(0.3) { Emote::Cool } else { Emote::Happy }),
+            _ => None,
+        };
+        if let Some(e) = e {
+            self.emote = Some((e, now + 2.5));
+        }
+    }
+
     fn status_text(&self) -> String {
         let n = &self.pet.needs;
         let b = &self.pet.brain;
@@ -1750,17 +2833,21 @@ impl App {
                 },
                 item(cmd::TALK, Icon::Rows(bubble::ICON_TALK), true, 0xFF5A_A9E6),
                 item(cmd::GROUP_POSE, mini(Key::Sit), true, 0xFF7C_E38B),
+                item(cmd::GROUP_EMOTE, Icon::Rows(scene::emote_rows(Emote::Happy)), true, 0xFFFF_D25A),
+                item(cmd::GROUP_FRIEND, Icon::Rows(bubble::ICON_FRIENDS), true, 0xFF8E_6BD9),
                 item(cmd::SHOP, Icon::Rows(shop::ICON), true, 0xFFFF_D25A),
                 item(cmd::SETTINGS, Icon::Rows(bubble::ICON_GEAR), true, 0xFF9A_A0A6),
             ]
             .into_iter()
-            .filter(|i| i.id != cmd::TALK || p.human)
+            .filter(|i| i.id != cmd::TALK || p.human || self.net.lan.is_some())
+            .filter(|i| i.id != cmd::GROUP_FRIEND || self.net.lan.as_ref().is_some_and(|l| l.me != 0 && l.members.len() > 1))
             .collect(),
             Some(cmd::GROUP_CARE) => {
                 let can_pay = !p.human || p.needs.coins >= FOOD_PRICE;
                 let mut v = vec![
                     item(cmd::FEED, Icon::Rows(props::BOWL_FULL), can_pay, busy(Activity::Feed, 0xFFF4_A259)),
                     item(cmd::BATH, Icon::Rows(bubble::ICON_BATH), true, busy(Activity::Bath, 0xFF5A_A9E6)),
+                    item(cmd::BROOM, Icon::Rows(props::BROOM), true, 0xFFC8_9A5E),
                     item(cmd::SLEEP, Icon::Rows(bubble::ICON_BED), true, busy(Activity::Sleep, 0xFF9A_7BD0)),
                     item(cmd::PRAISE, Icon::Rows(bubble::ICON_STAR), true, 0xFFFF_B703),
                 ];
@@ -1777,18 +2864,69 @@ impl App {
                 item(cmd::GROUP_GAMES, Icon::Rows(games::ICON_BLOCKS), true, 0xFFFF_7EB6),
                 item(cmd::THROW_BALL, Icon::Rows(props::BALL), true, 0xFFF4_A259),
                 item(cmd::BEAUTY, Icon::Rows(bubble::ICON_MIRROR), true, busy(Activity::Beauty, 0xFFFF_7EB6)),
+                item(cmd::GROUP_TRICKS, Icon::Rows(bubble::ICON_HAND), true, 0xFFF4_A259),
                 back(),
             ],
             Some(cmd::GROUP_PLAY) => vec![
                 item(cmd::TOY, Icon::Rows(&props::TOY[8..]), true, busy(Activity::Toy, 0xFFFF_7EB6)),
                 item(cmd::THROW_BALL, Icon::Rows(props::BALL), true, 0xFFF4_A259),
+                item(cmd::TOY_MOUSE, Icon::Rows(props::TOY_MOUSE), !p.human, 0xFF9A_A0A6),
+                item(cmd::LASER, Icon::Rows(props::LASER_PEN), !p.human, 0xFFFF_4D6D),
+                item(cmd::GROUP_TRICKS, Icon::Rows(bubble::ICON_PAW), true, 0xFFF4_A259),
                 back(),
             ],
+            Some(cmd::GROUP_TRICKS) => vec![
+                item(cmd::COVER, Icon::Rows(if p.human { bubble::ICON_HAND } else { bubble::ICON_PAW }), true, 0xFFF4_A259),
+                item(cmd::GROUP_GESTURES, Icon::Rows(bubble::ICON_PEACE), true, 0xFF7C_E38B),
+                item(cmd::FOOT, Icon::Rows(bubble::ICON_FOOT), true, 0xFFFF_B703),
+                item(cmd::FLOWERS, Icon::Rows(bubble::ICON_FLOWER), true, 0xFFFF_8FAB),
+                item(cmd::THROW_POOP, Icon::Rows(props::POOP), true, 0xFFC8_9A5E),
+                item(cmd::PUNCH, Icon::Rows(bubble::ICON_FIST), true, 0xFFE0_5A47),
+                item(cmd::KICK, Icon::Rows(bubble::ICON_FOOT), true, 0xFF8A_6FD1),
+                back(),
+            ],
+            Some(cmd::GROUP_GESTURES) => vec![
+                item(cmd::HI, Icon::Rows(bubble::ICON_HI), true, 0xFF7C_E38B),
+                item(cmd::FIST, Icon::Rows(bubble::ICON_FIST), true, 0xFFFF_4D6D),
+                item(cmd::POINT, Icon::Rows(bubble::ICON_POINT), true, 0xFF5A_A9E6),
+                item(cmd::SHUSH, Icon::Rows(bubble::ICON_SHUSH), true, 0xFF9A_7BD0),
+                item(cmd::FLEX, Icon::Rows(bubble::ICON_FLEX), true, 0xFFF4_A259),
+                item(cmd::YOU, Icon::Rows(bubble::ICON_YOU), true, 0xFF5A_A9E6),
+                item(cmd::FINGER_HEART, Icon::Rows(bubble::ICON_SNAP), true, 0xFFFF_7EB6),
+                item(cmd::OK_HAND, Icon::Rows(bubble::ICON_OK), true, 0xFF7C_E38B),
+                item(cmd::THUMB_UP, Icon::Rows(bubble::ICON_LIKE), true, 0xFF4A_7BD0),
+                item(cmd::THUMB_DOWN, Icon::Rows(bubble::ICON_DISLIKE), true, 0xFF9A_A0A6),
+                item(cmd::BACK_HAND, Icon::Rows(bubble::ICON_BACKHAND), true, 0xFFFF_B703),
+                item(cmd::BUMP, Icon::Rows(bubble::ICON_BUMP), true, 0xFFE0_5A47),
+                item(cmd::HEART_HANDS, Icon::Rows(bubble::ICON_HEARTS), true, 0xFFFF_4D6D),
+                item(cmd::PEACE, Icon::Rows(bubble::ICON_PEACE), true, 0xFFB7_7BE8),
+            ]
+            .into_iter()
+            .chain(mods::current().gestures.iter().enumerate().map(|(i, g)| {
+                let (w, h, px) = g.icon.clone();
+                item(cmd::MODGEST0 + i as u32, Icon::Pixels(w, h, px), true, 0xFFFF_D25A)
+            }))
+            .chain([back()])
+            .collect(),
             Some(cmd::GROUP_EXERCISE) => {
                 let mut v: Vec<BubbleItem> = Exercise::ALL
                     .iter()
                     .enumerate()
                     .map(|(i, _)| item(cmd::EX0 + i as u32, Icon::Rows(bubble::ICON_EXERCISE[i]), true, 0xFF7C_E38B))
+                    .collect();
+                v.push(back());
+                v
+            }
+            Some(cmd::GROUP_FRIEND) => {
+                let mut v = self.friend_items();
+                v.push(back());
+                v
+            }
+            Some(cmd::GROUP_EMOTE) => {
+                let mut v: Vec<BubbleItem> = Emote::ALL
+                    .iter()
+                    .enumerate()
+                    .map(|(i, e)| item(cmd::EMOTE0 + i as u32, Icon::Rows(scene::emote_rows(*e)), true, 0xFFFF_D25A))
                     .collect();
                 v.push(back());
                 v
@@ -1829,18 +2967,28 @@ impl App {
         let k = self.win.dpi_scale();
         let items = self.bubble_items(group);
         let n = &self.pet.needs;
-        let stat = |value: f32, color: u32| bubble::Stat { value: value / 100.0, color };
+        let stat = |value: f32, color: u32, icon| bubble::Stat { value: value / 100.0, color, icon };
         let stats = vec![
-            stat(100.0 - n.hunger, 0xFFF4_A259),
-            stat(100.0 - n.dirt, 0xFF5A_A9E6),
-            stat(n.mood, 0xFFFF_7EB6),
+            stat(100.0 - n.hunger, 0xFFF4_A259, bubble::STAT_FOOD),
+            stat(100.0 - n.dirt, 0xFF5A_A9E6, bubble::STAT_CLEAN),
+            stat(n.mood, 0xFFFF_7EB6, bubble::STAT_MOOD),
+            stat(self.pet.brain.affection, 0xFFFF_4D6D, bubble::STAT_LOVE),
         ];
         let (bw, bh) = self.ch.body_px();
-        self.bubble = Some(BubbleMenu::open(items, stats, center, (bw, bh), area, k));
+        let bar = match group {
+            None => Some(self.lan_bar()),
+            Some(cmd::GROUP_FRIEND) => self.friend_bar(),
+            _ => None,
+        };
+        self.bubble = Some(BubbleMenu::open(items, stats, bar, center, (bw, bh), area, k));
     }
 
     /// Runs a pet action chosen from the bubble menu or the tray menu.
     fn act(&mut self, id: u32) {
+        if let cmd::PUNCH | cmd::KICK = id {
+            self.hand_act(if id == cmd::PUNCH { control::HandAct::Punch } else { control::HandAct::Kick });
+            return;
+        }
         let (props, mis) = (&mut self.props, &mut self.mis);
         let toggle = |pet: &mut Pet, a: Activity, props: &mut Props, mis: &mut Mischief| {
             if pet.activity == a {
@@ -1874,6 +3022,28 @@ impl App {
                 self.pet.start_exercise(Exercise::ALL[i], props, mis);
             }
             cmd::THROW_BALL => self.pet.throw_ball(win::cursor(), props, mis, &mut self.rng),
+            cmd::COVER => self.pet.want_stunt(pet::Stunt::Cover, props, mis),
+            cmd::FLOWERS => self.pet.want_stunt(pet::Stunt::Flowers, props, mis),
+            cmd::THROW_POOP => self.pet.want_stunt(pet::Stunt::Throw, props, mis),
+            cmd::HI => self.pet.want_stunt(pet::Stunt::Hi, props, mis),
+            c @ cmd::MODGEST0..=cmd::MODGEST_LAST => {
+                self.mod_gesture = Some(((c - cmd::MODGEST0) as usize, self.now()));
+                self.pet.want_stunt(pet::Stunt::Hi, &mut self.props, &mut self.mis);
+            }
+            cmd::FIST => self.pet.want_stunt(pet::Stunt::Fist, props, mis),
+            cmd::POINT => self.pet.want_stunt(pet::Stunt::Point, props, mis),
+            cmd::SHUSH => self.pet.want_stunt(pet::Stunt::Shush, props, mis),
+            cmd::FOOT => self.pet.want_stunt(pet::Stunt::Foot, props, mis),
+            cmd::FLEX => self.pet.want_stunt(pet::Stunt::Flex, props, mis),
+            cmd::YOU => self.pet.want_stunt(pet::Stunt::You, props, mis),
+            cmd::FINGER_HEART => self.pet.want_stunt(pet::Stunt::FingerHeart, props, mis),
+            cmd::OK_HAND => self.pet.want_stunt(pet::Stunt::Ok, props, mis),
+            cmd::THUMB_UP => self.pet.want_stunt(pet::Stunt::ThumbUp, props, mis),
+            cmd::THUMB_DOWN => self.pet.want_stunt(pet::Stunt::ThumbDown, props, mis),
+            cmd::BACK_HAND => self.pet.want_stunt(pet::Stunt::Back, props, mis),
+            cmd::BUMP => self.pet.want_stunt(pet::Stunt::Bump, props, mis),
+            cmd::HEART_HANDS => self.pet.want_stunt(pet::Stunt::Heart, props, mis),
+            cmd::PEACE => self.pet.want_stunt(pet::Stunt::Peace, props, mis),
             cmd::BEAUTY => {
                 if self.pet.activity == Activity::Beauty {
                     self.pet.end_activity(props, mis);
@@ -1881,8 +3051,8 @@ impl App {
                     self.pet.start_beauty(props, mis);
                 }
             }
-            cmd::TALK if self.pet.human => {
-                if !self.speech.pet_talking() {
+            cmd::TALK if self.pet.human || self.net.lan.is_some() => {
+                if !self.speech.pet_talking() && self.net.lan.is_none() {
                     let line = self.talker.line(Topic::Greet, &mut self.rng);
                     self.pet_says(line);
                 }
@@ -1894,11 +3064,36 @@ impl App {
                 self.pet_says(line);
             }
             cmd::DRESS => self.change_outfit(),
-            cmd::PROFILE => self.edit_profile(),
+            cmd::PROFILE => self.open_tab(tabs::Tab::Profile),
             cmd::GAME_BADMINTON => self.start_game(GameKind::Badminton),
             cmd::GAME_BLOCKS => self.start_game(GameKind::Blocks),
             cmd::GAME_SHOOTER => self.start_game(GameKind::Shooter),
             cmd::TOY if self.game.is_some() => self.stop_game(),
+            cmd::TOY_MOUSE => {
+                // A toy mouse (or the animal's own toy) comes out to play with.
+                self.pet.noticed();
+                props.ball = None;
+                self.pet.start_ball(props::BallKind::Mouse, props, mis);
+            }
+            cmd::BROOM => {
+                // The broom comes out next to the cursor: pick it up and sweep.
+                if props.broom.is_some() {
+                    props.put_broom_away();
+                } else {
+                    let c = win::cursor();
+                    props.broom = Some(props::Broom { pos: (c.0 + 40.0, c.1), vy: 0.0, resting: false, held: false, tilt: props::Tilt::default(), auto: false });
+                }
+            }
+            cmd::LASER => {
+                // Out comes the laser pointer, next to the cursor: pick it up to aim the dot.
+                if props.laser.is_some() {
+                    props.laser = None;
+                    self.laser_game = None;
+                } else {
+                    let c = win::cursor();
+                    props.spawn_laser((c.0 + 40.0, c.1));
+                }
+            }
             cmd::TOY => {
                 if self.pet.activity == Activity::Toy {
                     self.pet.end_activity(props, mis);
@@ -1912,14 +3107,25 @@ impl App {
                     self.pet.end_activity(props, mis);
                 }
             }
-            cmd::GROUP_CARE | cmd::GROUP_POSE | cmd::GROUP_GAMES | cmd::GROUP_PLAY | cmd::GROUP_EXERCISE => {
+            cmd::GROUP_FRIEND => {
+                if self.pick_friend() {
+                    self.show_bubble_level(Some(id));
+                }
+            }
+            cmd::GROUP_CARE | cmd::GROUP_EMOTE | cmd::GROUP_POSE | cmd::GROUP_GAMES | cmd::GROUP_PLAY | cmd::GROUP_EXERCISE | cmd::GROUP_TRICKS | cmd::GROUP_GESTURES => {
                 self.show_bubble_level(Some(id))
             }
             cmd::BACK => self.show_bubble_level(None),
             cmd::SIT => self.pet.command_pose(Mode::Sit, props, mis),
             cmd::LIE => self.pet.command_pose(Mode::Lie, props, mis),
             cmd::SETTINGS => self.settings_menu(),
-            cmd::SHOP => self.open_shop(),
+            cmd::SHOP => self.open_tab(tabs::Tab::Shop),
+            c @ cmd::LAN0..=net::LAN_LAST => self.lan_command(c),
+            c @ cmd::EMOTE0..=cmd::EMOTE_LAST => {
+                if let Some(e) = Emote::from_index((c - cmd::EMOTE0) as usize) {
+                    self.emote_chosen(e);
+                }
+            }
             _ => self.setting(id),
         }
     }
@@ -1927,7 +3133,7 @@ impl App {
     fn settings_items(&self) -> Vec<Item<'static>> {
         let s = self.cfg.size;
         let custom = self.cfg.character.is_some();
-        let busy = self.importing.is_some();
+        let busy = self.importing.is_some() || self.importing_sheet.is_some();
         let person = is_builtin_person(&self.cfg);
         let photo = custom && !person;
         let current = self.pet.brain.personality;
@@ -1940,10 +3146,10 @@ impl App {
         let sound = vec![
             Item::Cmd(cmd::SOUND_TOGGLE, "Bật âm thanh", self.cfg.sound),
             Item::Sep,
-            Item::Cmd(cmd::VOL0, "Âm lượng nhỏ", vol <= 25),
-            Item::Cmd(cmd::VOL0 + 1, "Âm lượng vừa", vol > 25 && vol <= 50),
-            Item::Cmd(cmd::VOL0 + 2, "Âm lượng to", vol > 50 && vol <= 75),
-            Item::Cmd(cmd::VOL0 + 3, "Âm lượng rất to", vol > 75),
+            Item::Cmd(cmd::VOL0, "Nhỏ", vol <= 25),
+            Item::Cmd(cmd::VOL0 + 1, "Vừa", vol > 25 && vol <= 50),
+            Item::Cmd(cmd::VOL0 + 2, "To", vol > 50 && vol <= 75),
+            Item::Cmd(cmd::VOL0 + 3, "Rất to", vol > 75),
         ];
         let c = &self.cfg;
         let talk = ["Tắt", "Ít", "Vừa", "Nhiều"]
@@ -1951,7 +3157,7 @@ impl App {
             .enumerate()
             .map(|(i, t)| Item::Cmd(cmd::TALK0 + i as u32, t, c.talk == i as u32))
             .collect();
-        let auto = ["Ít (điềm tĩnh)", "Vừa", "Nhiều (hiếu động)"]
+        let auto = ["Ít", "Vừa", "Nhiều"]
             .iter()
             .enumerate()
             .map(|(i, t)| Item::Cmd(cmd::AUTO0 + i as u32, t, c.autonomy == i as u32))
@@ -1961,7 +3167,7 @@ impl App {
             .enumerate()
             .map(|(i, t)| Item::Cmd(cmd::SAD0 + i as u32, t, c.sadness == i as u32))
             .collect();
-        let mut sleep = vec![Item::Cmd(cmd::SLEEP_OFF, "Ngủ khi mệt (không theo giờ)", c.sleep_hour.is_none())];
+        let mut sleep = vec![Item::Cmd(cmd::SLEEP_OFF, "Ngủ khi mệt", c.sleep_hour.is_none())];
         for (i, (h, t)) in [(21, "Ngủ lúc 21 giờ"), (22, "Ngủ lúc 22 giờ"), (23, "Ngủ lúc 23 giờ"), (0, "Ngủ lúc 0 giờ")].iter().enumerate() {
             sleep.push(Item::Cmd(cmd::SLEEP0 + i as u32, t, c.sleep_hour == Some(*h)));
         }
@@ -1969,42 +3175,23 @@ impl App {
         for (i, (h, t)) in [(6, "Thức lúc 6 giờ"), (7, "Thức lúc 7 giờ"), (8, "Thức lúc 8 giờ"), (9, "Thức lúc 9 giờ")].iter().enumerate() {
             sleep.push(Item::Cmd(cmd::WAKE0 + i as u32, t, c.wake_hour == *h));
         }
-        let mut v = vec![
-            Item::Cmd(cmd::SUMMON, "Gọi pet tới đây", false),
-            Item::Cmd(cmd::PROFILE, "Hồ sơ pet (tên, ngoại hình, xưng hô)...", false),
-            Item::Cmd(cmd::SHOP, "Cửa hàng trang phục, phụ kiện...", false),
+        let sizes = vec![Item::Cmd(cmd::SIZE0, "Nhỏ", s == 0), Item::Cmd(cmd::SIZE0 + 1, "Vừa", s == 1), Item::Cmd(cmd::SIZE0 + 2, "Lớn", s == 2)];
+        let mods = mods::current();
+        let modded = (!custom || person) && self.cfg.mod_char.as_deref().is_some_and(|k| mods.char(k).is_some());
+        let mut pets: Vec<Item<'static>> = Species::ALL.iter().enumerate().map(|(i, sp)| Item::Cmd(cmd::SPECIES0 + i as u32, sp.name(), !custom && !modded && self.cfg.species == *sp)).collect();
+        if !mods.chars.is_empty() {
+            pets.push(Item::Sep);
+            pets.extend(mods.chars.iter().enumerate().map(|(i, m)| Item::Cmd(cmd::MODCHAR0 + i as u32, m.name, modded && self.cfg.mod_char.as_deref() == Some(m.key.as_str()))));
+        }
+        let mut look = vec![
+            Item::Cmd(cmd::PROFILE, "Hồ sơ pet", false),
             Item::Sep,
-            Item::Sub("Trò chuyện", talk),
-            Item::Sub("Mức tự sinh hoạt", auto),
-            Item::Sub("Buồn khi bị bỏ mặc", sad),
-            Item::Sub("Giờ ngủ", sleep),
-            Item::Cmd(cmd::AUTO_OUTFIT, "Tự thay trang phục", c.auto_outfit),
-            Item::Cmd(cmd::DRESS, "Thay trang phục ngẫu nhiên", false),
-            Item::Sep,
-            Item::Cmd(cmd::ROAM, "Đi lại tự do khắp màn hình", self.cfg.roam),
-            Item::Cmd(cmd::CHASE, "Đuổi theo chuột", self.cfg.chase),
-            Item::Cmd(cmd::STEAL, "Nghịch con trỏ chuột", self.cfg.steal),
-            Item::Cmd(cmd::MISCHIEF_TOGGLE, "Nghịch app", self.cfg.mischief),
-            Item::Cmd(cmd::NIGHT_TOGGLE, "Làm tối màn hình khi ngủ", self.cfg.night),
-            Item::Sub("Tính cách", personalities),
-            Item::Sub("Âm thanh", sound),
-            Item::Sep,
-            Item::Cmd(cmd::SIZE0, "Cỡ nhỏ", s == 0),
-            Item::Cmd(cmd::SIZE0 + 1, "Cỡ vừa", s == 1),
-            Item::Cmd(cmd::SIZE0 + 2, "Cỡ lớn", s == 2),
-            Item::Cmd(cmd::VIEW_3D, "Hiển thị 3D (lăn chuột trên pet để xoay)", self.cfg.three_d),
-            Item::Sep,
-            Item::Sub("Thú cưng", Species::ALL.iter().enumerate().map(|(i, sp)| Item::Cmd(cmd::SPECIES0 + i as u32, sp.name(), !custom && self.cfg.species == *sp)).collect()),
-            Item::Sub("Thêm bạn cho pet", {
-                let mut v = vec![Item::Cmd(cmd::FRIEND_NONE, "Không có", self.cfg.friend.is_none())];
-                v.extend(Species::ALL.iter().enumerate().map(|(i, sp)| Item::Cmd(cmd::FRIEND0 + i as u32, sp.name(), self.cfg.friend == Some(*sp))));
-                v
-            }),
-            Item::Cmd(cmd::DEFAULT_PERSON, "Người", person),
-            Item::Cmd(cmd::IMPORT, if busy { "Đang dựng nhân vật..." } else { "Tạo nhân vật bằng AI / từ ảnh..." }, photo),
+            Item::Sub("Thú cưng", pets),
+            Item::Cmd(cmd::DEFAULT_PERSON, "Người", person && !modded),
+            Item::Cmd(cmd::IMPORT, if busy { "Đang dựng nhân vật" } else { "Tạo nhân vật từ ảnh" }, photo),
         ];
         if photo {
-            v.extend([
+            look.extend([
                 Item::Sep,
                 Item::Cmd(cmd::STYLE_PIXEL, "Kiểu pixel", self.cfg.style == Style::Pixel),
                 Item::Cmd(cmd::STYLE_DETAIL, "Kiểu chi tiết", self.cfg.style == Style::Detail),
@@ -2012,20 +3199,79 @@ impl App {
                 Item::Cmd(cmd::KIND_HUMAN, "Ảnh là người", self.cfg.human),
             ]);
         }
-        v.extend([
-            Item::Sep,
+        look.extend([Item::Sep, Item::Sub("Kích cỡ", sizes), Item::Cmd(cmd::VIEW_3D, "Hiển thị 3D", self.cfg.three_d)]);
+        let outfit = vec![
+            Item::Cmd(cmd::SHOP, "Cửa hàng", false),
+            Item::Cmd(cmd::DRESS, "Thay đồ ngẫu nhiên", false),
+            Item::Cmd(cmd::AUTO_OUTFIT, "Tự thay trang phục", c.auto_outfit),
+        ];
+        let friend = {
+            let mut v = vec![Item::Cmd(cmd::FRIEND_NONE, "Không có", self.cfg.friend.is_none())];
+            v.extend(Species::ALL.iter().enumerate().map(|(i, sp)| Item::Cmd(cmd::FRIEND0 + i as u32, sp.name(), self.cfg.friend == Some(Companion::Animal(*sp)))));
+            let person = |f: bool, ph: bool| matches!(&self.cfg.friend, Some(Companion::Person { female, photo, .. }) if *female == f && photo.is_some() == ph);
+            v.extend([
+                Item::Sep,
+                Item::Cmd(cmd::FRIEND_MAN, "Người nam", person(false, false)),
+                Item::Cmd(cmd::FRIEND_WOMAN, "Người nữ", person(true, false)),
+                Item::Cmd(cmd::FRIEND_PHOTO_MAN, "Người nam từ ảnh", person(false, true)),
+                Item::Cmd(cmd::FRIEND_PHOTO_WOMAN, "Người nữ từ ảnh", person(true, true)),
+            ]);
+            v
+        };
+        let habits = vec![
+            Item::Sub("Tính cách", personalities),
+            Item::Sub("Trò chuyện", talk),
+            Item::Sub("Tự sinh hoạt", auto),
+            Item::Sub("Buồn khi bị bỏ mặc", sad),
+            Item::Sub("Giờ ngủ", sleep),
+        ];
+        let roam = vec![
+            Item::Cmd(cmd::ROAM, "Đi khắp màn hình", self.cfg.roam),
+            Item::Cmd(cmd::CHASE, "Đuổi theo chuột", self.cfg.chase),
+            Item::Cmd(cmd::STEAL, "Nghịch con trỏ chuột", self.cfg.steal),
+            Item::Cmd(cmd::MISCHIEF_TOGGLE, "Nghịch cửa sổ app", self.cfg.mischief),
+            Item::Cmd(cmd::NIGHT_TOGGLE, "Làm tối màn hình khi ngủ", self.cfg.night),
+        ];
+        let mut sound = sound;
+        sound.extend([Item::Sep, Item::Cmd(cmd::VOICE, "Giọng của pet", false)]);
+        let mut mod_items: Vec<Item<'static>> = mods.list.iter().enumerate().map(|(i, m)| Item::Cmd(cmd::MOD_TOGGLE0 + i as u32, m.name, m.on)).collect();
+        if mod_items.is_empty() {
+            mod_items.push(Item::Info("Chưa có mod nào".into()));
+        }
+        mod_items.extend(mods.errors.iter().map(|e| Item::Info(e.clone())));
+        mod_items.extend([Item::Sep, Item::Cmd(cmd::MOD_EDIT, "Chỉnh ảnh mod", false), Item::Cmd(cmd::MOD_RELOAD, "Nạp lại mod", false), Item::Cmd(cmd::MOD_OPEN, "Mở thư mục mod", false)]);
+        let app = vec![
             Item::Sub("Cập nhật", self.update_items()),
             Item::Cmd(cmd::AUTOSTART, "Khởi động cùng Windows", self.cfg.autostart),
-            Item::Cmd(cmd::ABOUT, "Giới thiệu · Buy me a coffee...", false),
+            Item::Cmd(cmd::ABOUT, "Giới thiệu", false),
+        ];
+        let v = vec![
+            Item::Cmd(cmd::SUMMON, "Gọi pet tới đây", false),
+            Item::Sep,
+            Item::Sub("Nhân vật", look),
+            Item::Sub("Trang phục", outfit),
+            Item::Sub("Bạn đồng hành", friend),
+            Item::Sep,
+            Item::Sub("Tính cách và thói quen", habits),
+            Item::Sub("Di chuyển và nghịch ngợm", roam),
+            Item::Sub("Âm thanh", sound),
+            Item::Sep,
+            Item::Sub("Mod", mod_items),
+            Item::Sub("Ứng dụng", app),
             Item::Cmd(cmd::EXIT, "Thoát", false),
-        ]);
+        ];
         v
     }
 
     fn settings_menu(&mut self) {
-        let items = self.settings_items();
+        let mut items = vec![Item::Sub("Chơi qua mạng LAN", self.lan_items()), Item::Sep];
+        items.extend(self.settings_items());
         let id = win::popup_menu(self.win.hwnd, &items);
-        self.setting(id);
+        if (cmd::LAN0..=net::LAN_LAST).contains(&id) {
+            self.lan_command(id);
+        } else {
+            self.setting(id);
+        }
     }
 
     fn tray_menu(&mut self) {
@@ -2035,7 +3281,7 @@ impl App {
         let human = self.pet.human;
         let a = self.pet.activity;
         let mut items = vec![
-            Item::Info(format!("{} ({})", self.cfg.name, if self.pet.human { if self.cfg.female { "nữ" } else { "nam" } } else { "thú cưng" })),
+            Item::Info(format!("{} - {}", self.cfg.name, if self.pet.human { if self.cfg.female { "nữ" } else { "nam" } } else { "thú cưng" })),
             Item::Info(self.status_text()),
             Item::Info(format!("Tính cách: {} · Trạng thái: {}", self.pet.brain.personality.name(), state_name(self.pet.state()))),
             Item::Sep,
@@ -2056,9 +3302,17 @@ impl App {
         }
         items.extend([
             Item::Cmd(cmd::THROW_BALL, "Ném bóng", false),
+            Item::Sub("Biểu cảm", emote_items()),
+        ]);
+        let gestures = mods::current().gestures.iter().enumerate().map(|(i, g)| Item::Cmd(cmd::MODGEST0 + i as u32, g.name, false)).collect::<Vec<_>>();
+        if !gestures.is_empty() {
+            items.push(Item::Sub("Cử chỉ mod", gestures));
+        }
+        items.extend([
+            Item::Sub("Chơi qua mạng LAN", self.lan_items()),
             Item::Sep,
             Item::Sub("Cài đặt", self.settings_items()),
-            Item::Cmd(cmd::ABOUT, "Giới thiệu · Buy me a coffee...", false),
+            Item::Cmd(cmd::ABOUT, "Giới thiệu", false),
         ]);
         let id = win::popup_menu(self.win.hwnd, &items);
         if id != 0 {
@@ -2091,13 +3345,14 @@ impl App {
                 self.cfg.night = !self.cfg.night;
                 self.save();
             }
-            cmd::PROFILE => self.edit_profile(),
-            cmd::SHOP => self.open_shop(),
+            cmd::PROFILE => self.open_tab(tabs::Tab::Profile),
+            cmd::SHOP => self.open_tab(tabs::Tab::Shop),
+            cmd::VOICE => self.open_tab(tabs::Tab::Sound),
             cmd::ROAM => {
                 self.cfg.roam = !self.cfg.roam;
                 self.save();
             }
-            cmd::ABOUT => about::run(),
+            cmd::ABOUT => self.open_tab(tabs::Tab::Donate),
             cmd::DRESS => self.change_outfit(),
             cmd::VIEW_3D => {
                 self.cfg.three_d = !self.cfg.three_d;
@@ -2176,19 +3431,38 @@ impl App {
                 self.save();
                 self.reload_character();
             }
-            cmd::IMPORT if self.importing.is_none() => self.start_import(),
-            cmd::FRIEND_NONE => {
-                self.cfg.friend = None;
-                self.friend = None;
-                self.prop_views.retain(|slot, _| *slot < FRIEND_SLOT);
-                self.save();
-            }
+            cmd::IMPORT if self.importing.is_none() && self.importing_sheet.is_none() => self.start_import(),
+            cmd::FRIEND_NONE => self.set_friend(None),
             c @ cmd::FRIEND0..=cmd::FRIEND_LAST => {
-                self.cfg.friend = Some(Species::ALL[(c - cmd::FRIEND0) as usize]);
-                self.make_friend();
-                self.save();
+                self.set_friend(Some(Companion::Animal(Species::ALL[(c - cmd::FRIEND0) as usize])));
             }
+            c @ (cmd::FRIEND_MAN | cmd::FRIEND_WOMAN) => {
+                self.set_friend(Some(Companion::Person { female: c == cmd::FRIEND_WOMAN, photo: None, three_d: false }));
+            }
+            c @ (cmd::FRIEND_PHOTO_MAN | cmd::FRIEND_PHOTO_WOMAN) if self.importing.is_none() => {
+                self.start_import_for(Some(c == cmd::FRIEND_PHOTO_WOMAN));
+            }
+            c @ cmd::MODCHAR0..=cmd::MODCHAR_LAST => {
+                let mods = mods::current();
+                if let Some(m) = mods.chars.get((c - cmd::MODCHAR0) as usize) {
+                    self.use_mod_char(m);
+                }
+            }
+            c @ cmd::MOD_TOGGLE0..=cmd::MOD_TOGGLE_LAST => {
+                let mods = mods::current();
+                let Some(m) = mods.list.get((c - cmd::MOD_TOGGLE0) as usize) else { return };
+                if m.on {
+                    self.cfg.mods_off.push(m.id.clone());
+                } else {
+                    self.cfg.mods_off.retain(|id| *id != m.id);
+                }
+                self.reload_mods();
+            }
+            cmd::MOD_RELOAD => self.reload_mods(),
+            cmd::MOD_EDIT => self.open_editor(),
+            cmd::MOD_OPEN => mods::open_folder(),
             c @ cmd::SPECIES0..=cmd::SPECIES_LAST => {
+                self.cfg.mod_char = None;
                 self.cfg.character = None;
                 self.cfg.human = false;
                 self.cfg.species = Species::ALL[(c - cmd::SPECIES0) as usize];
@@ -2196,6 +3470,7 @@ impl App {
                 self.reload_character();
             }
             cmd::DEFAULT_PERSON => {
+                self.cfg.mod_char = None;
                 self.cfg.character = Some(PathBuf::from(BUILTIN_PERSON));
                 self.cfg.human = true;
                 self.save();
@@ -2219,14 +3494,55 @@ impl App {
         }
     }
 
+    /// Changes the friend; a photo friend's old cut-out files are deleted.
+    fn set_friend(&mut self, friend: Option<Companion>) {
+        if let Some(Companion::Person { photo: Some(old), three_d, .. }) = &self.cfg.friend {
+            let keep = matches!(&friend, Some(Companion::Person { photo: Some(p), .. }) if p == old);
+            if !keep && old.starts_with(config::characters_dir()) {
+                let files = if *three_d { builder::sheet_views(old) } else { vec![old.clone()] };
+                for f in files {
+                    let _ = std::fs::remove_file(f);
+                }
+            }
+        }
+        self.cfg.friend = friend;
+        if self.cfg.friend.is_none() {
+            self.friend = None;
+            self.prop_views.retain(|slot, _| *slot < FRIEND_SLOT);
+        } else {
+            self.make_friend();
+        }
+        self.save();
+    }
+
     fn start_import(&mut self) {
-        let Some(req) = import::run(self.cfg.human) else { return };
+        self.start_import_for(None);
+    }
+
+    /// Opens the photo import window, for the pet itself or (`friend` = woman?) for its friend.
+    fn start_import_for(&mut self, friend: Option<bool>) {
+        let own = if self.cfg.human || is_builtin_person(&self.cfg) { mods::Base::Person { female: self.cfg.female } } else { mods::Base::Animal(self.cfg.species) };
+        let Some(req) = import::run(friend.is_some() || self.cfg.human, own) else { return };
+        if let Some(base) = req.sheet {
+            let (tx, rx) = mpsc::channel();
+            let hwnd = self.win.hwnd as usize;
+            std::thread::spawn(move || {
+                let r = builder::import_pose_sheet(&req.path, &base.template()).and_then(|sheet| mods::save_ai_sheet(base, &sheet)).map(|_| base);
+                let _ = tx.send(r);
+                win::post_wake(hwnd);
+            });
+            self.importing_sheet = Some(rx);
+            self.tray.set_tip("MPets - đang dựng bảng dáng...");
+            return;
+        }
+        self.import_friend = friend;
         let (tx, rx) = mpsc::channel();
         let hwnd = self.win.hwnd as usize;
         std::thread::spawn(move || {
             let dir = config::characters_dir();
-            let r = if req.three_d { builder::import_sheet(&req.path, &dir) } else { builder::import(&req.path, &dir) };
-            let _ = tx.send((r, req.three_d, req.human));
+            let three_d = req.three_d || builder::is_sheet(&req.path);
+            let r = if three_d { builder::import_sheet(&req.path, &dir) } else { builder::import(&req.path, &dir) };
+            let _ = tx.send((r, three_d, req.human));
             win::post_wake(hwnd);
         });
         self.importing = Some(rx);
@@ -2237,19 +3553,123 @@ impl App {
         let mut v = Vec::new();
         match &self.updater.found {
             Some(r) => {
-                v.push(Item::Info(format!("Có bản mới: {} (đang dùng v{})", r.version, env!("CARGO_PKG_VERSION"))));
-                let label = if self.updater.installing { "Đang tải bản mới..." } else { "Cập nhật ngay" };
+                v.push(Item::Info(format!("Có bản mới {}, đang dùng v{}", r.version, env!("CARGO_PKG_VERSION"))));
+                let label = if self.updater.installing { "Đang tải bản mới" } else { "Cập nhật ngay" };
                 v.push(Item::Cmd(cmd::UPDATE_INSTALL, label, false));
             }
             None => v.push(Item::Info(format!("Phiên bản hiện tại: v{}", env!("CARGO_PKG_VERSION")))),
         }
         let checking = self.updater.busy() && !self.updater.installing;
-        v.push(Item::Cmd(cmd::UPDATE_CHECK, if checking { "Đang kiểm tra..." } else { "Kiểm tra cập nhật" }, false));
+        v.push(Item::Cmd(cmd::UPDATE_CHECK, if checking { "Đang kiểm tra" } else { "Kiểm tra cập nhật" }, false));
         v.push(Item::Cmd(cmd::UPDATE_AUTO, "Tự kiểm tra mỗi ngày", self.cfg.update_check));
         v
     }
 
-    /// Daily background check for a new version (the first one shortly after start).
+    /// Starts the big trick the pet asked for, and moves the ones on screen along. Asking for
+    /// a hand trick while one is held out pulls it back.
+    fn stunt_tick(&mut self, dt: f32) {
+        if let Some(st) = self.pet.stunt.take() {
+            let user = std::mem::take(&mut self.pet.stunt_user);
+            if let Some(g) = &mut self.giant {
+                // The pet keeps its pose until the arm is all the way back (below).
+                if user && st != pet::Stunt::Throw {
+                    g.leave();
+                }
+            } else if self.net.sync.stunt_end.is_some() {
+                if user && st != pet::Stunt::Throw {
+                    self.end_sent_stunt();
+                }
+            } else if st == pet::Stunt::Throw && self.splats.len() >= MAX_SPLATS {
+                if user {
+                    self.pet_says("Hết phân để ném rồi!".into());
+                }
+            } else if !self.hidden {
+                self.start_stunt(st, user);
+            }
+        }
+        // Dragging the pet (or anything else taking it out of its pose) pulls the limb back.
+        if self.pet.mode != Mode::Act {
+            if let Some(g) = &mut self.giant {
+                g.leave();
+            }
+        }
+        if self.giant.as_mut().is_some_and(|g| !g.tick(dt)) {
+            self.giant = None;
+            self.pet.stunt_over();
+        }
+        if self.net.sync.stunt_end.is_some_and(|end| self.now() > end || self.pet.mode != Mode::Act) {
+            self.end_sent_stunt();
+        }
+        let mut splash = false;
+        self.splats.retain_mut(|sp| {
+            let alive = sp.tick(dt);
+            splash |= sp.landed();
+            alive
+        });
+        if splash {
+            self.sound.play(Sfx::Splash);
+        }
+    }
+
+    /// The mod gesture asked for in the last few seconds, when trick `st` is the wave it rides
+    /// on: its picture (the paw one for an animal, if any), whether that is a paw, and the line.
+    fn mod_gesture_for(&mut self, st: pet::Stunt) -> Option<(image::RgbaImage, bool, Option<String>)> {
+        let (i, at) = self.mod_gesture.take()?;
+        if st != pet::Stunt::Hi || self.now() - at > 10.0 {
+            return None;
+        }
+        let mods = mods::current();
+        let g = mods.gestures.get(i)?;
+        let paw = g.paw.as_ref().filter(|_| !self.pet.human);
+        let img = image::open(paw.unwrap_or(&g.image)).ok()?.to_rgba8();
+        Some((img, paw.is_some(), g.say.clone()))
+    }
+
+    fn start_stunt(&mut self, st: pet::Stunt, user: bool) {
+        let area = self.world.monitor_at(self.pet.x as i32, self.pet.y as i32 - 1).map_or(self.world.virt, |m| m.work);
+        let mid = (area.left + area.right) as f32 / 2.0;
+        // The hand goes to the far half of the screen.
+        let toward = if self.pet.x < mid { 1.0 } else { -1.0 };
+        let shoulder = stunt_shoulder(&self.ch, self.pet.human, st, (self.pet.x, self.pet.y), toward);
+        let hold = if user { pet::STUNT_HOLD_USER } else { pet::STUNT_HOLD };
+        self.pet.act_stunt(st, toward, hold);
+        // With pets of other computers shown here, the trick lands on their screens instead:
+        // here the pet only strikes the pose.
+        if self.synced() {
+            self.send_stunt(st, hold);
+            if let Some(l) = stunt_line(st) {
+                self.pet_says(l.into());
+            }
+            return;
+        }
+        match st {
+            pet::Stunt::Throw => {
+                let ah = (area.bottom - area.top) as f32;
+                let aw = (area.right - area.left) as f32;
+                let to = (mid + toward * aw * self.rng.range(-0.15, 0.35), area.top as f32 + ah * self.rng.range(0.2, 0.6));
+                self.splats.push(giant::Splat::new(area, shoulder, to));
+                self.sound.play(Sfx::Drop);
+            }
+            _ => {
+                let mut g = make_giant(&self.ch, self.pet.human, st, (self.pet.x, self.pet.y), toward, area, hold);
+                let line = match self.mod_gesture_for(st) {
+                    Some((img, paw, say)) => {
+                        g.picture(img, paw.then(|| fur_color(&self.ch)));
+                        say
+                    }
+                    None => stunt_line(st).map(String::from),
+                };
+                if let Some(l) = line {
+                    self.pet_says(l);
+                }
+                self.giant = Some(g);
+            }
+        }
+        // The pet stays in front of its own arm.
+        self.win.keep_on_top();
+    }
+
+
     fn update_tick(&mut self, dt: f32) {
         self.update_t -= dt;
         if self.update_t > 0.0 {
@@ -2292,19 +3712,115 @@ impl App {
         }
     }
 
+    /// A pose sheet made with AI is ready: the pet becomes that figure, drawn from it.
+    fn check_sheet_import(&mut self) {
+        let Some(rx) = &self.importing_sheet else { return };
+        let Ok(result) = rx.try_recv() else { return };
+        self.importing_sheet = None;
+        self.tray.set_tip("MPets");
+        match result {
+            Ok(base) => {
+                self.cfg.mod_char = None;
+                self.cfg.three_d = false;
+                match base {
+                    mods::Base::Animal(sp) => {
+                        self.cfg.character = None;
+                        self.cfg.human = false;
+                        self.cfg.species = sp;
+                    }
+                    mods::Base::Person { female } => {
+                        self.cfg.character = Some(PathBuf::from(BUILTIN_PERSON));
+                        self.cfg.human = true;
+                        if self.cfg.look.female != female {
+                            self.cfg.look = Look::for_gender(female);
+                        }
+                        self.cfg.female = female;
+                    }
+                }
+                self.cfg.mods_off.retain(|id| id != mods::AI_MOD);
+                self.reload_mods();
+                self.summon_to_cursor();
+            }
+            Err(e) => win::message(self.win.hwnd, &e),
+        }
+    }
+
+    /// Opens the mod art editor in the browser, starting its local server if needed.
+    fn open_editor(&mut self) {
+        if self.editor.is_none() {
+            match editor::Server::start(self.win.hwnd as usize) {
+                Ok(srv) => self.editor = Some(srv),
+                Err(e) => return win::message(self.win.hwnd, &format!("Không mở được trình chỉnh ảnh: {e}")),
+            }
+        }
+        if let Some(srv) = &self.editor {
+            win::open_url(&srv.url);
+        }
+    }
+
+    /// Applies art saved from the editor: turns its mod on, reloads, and puts to use what was
+    /// just made (the pet becomes the new character, new furniture goes beside it).
+    fn check_editor(&mut self) {
+        let Some(srv) = &self.editor else { return };
+        let msgs = srv.take();
+        if msgs.is_empty() {
+            return;
+        }
+        self.cfg.mods_off.retain(|id| id != mods::OWN_MOD);
+        self.reload_mods();
+        let mods = mods::current();
+        for editor::Msg::Apply(used) in msgs {
+            let Some(key) = used else { continue };
+            if let Some(m) = mods.char(&key) {
+                self.use_mod_char(m);
+            } else if mods.item(&key).is_some() && !self.cfg.decor.iter().any(|d| d.0 == key) {
+                self.cfg.decor.push((key, i32::MIN, i32::MIN));
+                self.sync_decor();
+                self.save();
+            }
+        }
+    }
+
+    /// Makes the pet the mod character `m`.
+    fn use_mod_char(&mut self, m: &mods::ModChar) {
+        match m.base {
+            mods::Base::Animal(sp) => {
+                self.cfg.character = None;
+                self.cfg.human = false;
+                self.cfg.species = sp;
+            }
+            mods::Base::Person { female } => {
+                self.cfg.character = Some(PathBuf::from(BUILTIN_PERSON));
+                self.cfg.human = true;
+                self.cfg.female = female;
+            }
+        }
+        self.cfg.mod_char = Some(m.key.clone());
+        self.save();
+        self.reload_character();
+    }
+
     fn check_import(&mut self) {
+        self.check_sheet_import();
         let Some(rx) = &self.importing else { return };
         let Ok((result, three_d, human)) = rx.try_recv() else { return };
         self.importing = None;
         self.tray.set_tip("MPets");
+        if let Some(female) = self.import_friend.take() {
+            match result {
+                Ok(path) => self.set_friend(Some(Companion::Person { female, photo: Some(path), three_d })),
+                Err(e) => win::message(self.win.hwnd, &e),
+            }
+            return;
+        }
         match result {
             Ok(path) => {
                 // Remove the previous cut-out(s) made by the app.
                 if let Some(old) = self.cfg.character.take() {
                     if old.starts_with(config::characters_dir()) {
-                        let n = if self.cfg.photo_3d { builder::SHEET_VIEWS } else { 1 };
-                        for i in 0..n {
-                            let _ = std::fs::remove_file(if self.cfg.photo_3d { builder::view_path(&old, i) } else { old.clone() });
+                        let files = if self.cfg.photo_3d { builder::sheet_views(&old) } else { vec![old.clone()] };
+                        for f in files {
+                            let _ = std::fs::remove_file(f);
                         }
                     }
                 }

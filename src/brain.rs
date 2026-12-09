@@ -77,9 +77,13 @@ pub enum Behavior {
     BedSleep,
     /// Make-up and hair at the dressing table (or a quick tidy-up).
     Beauty,
+    /// Lets one rip, then looks around as if nothing happened.
+    Fart,
+    /// Keeps its distance from a user it does not like.
+    Avoid,
 }
 
-const COUNT: usize = Behavior::Beauty as usize + 1;
+const COUNT: usize = Behavior::Avoid as usize + 1;
 
 impl Behavior {
     fn active(self) -> bool {
@@ -205,8 +209,11 @@ impl Brain {
             Effort::Heavy => -0.09,
         };
         self.energy = (self.energy + rate * dt).clamp(0.0, 100.0);
-        if user_idle > 900.0 {
-            self.affection = (self.affection - 0.002 * dt).max(0.0);
+        // Fondness fades without attention: slowly after 5 minutes, up to ~45 points an hour
+        // after half an hour alone.
+        if user_idle > 300.0 {
+            let k = ((user_idle - 300.0) / 1500.0).clamp(0.0, 1.0);
+            self.affection = (self.affection - (0.003 + 0.0095 * k) * dt).max(0.0);
         }
         let e = &mut self.emo;
         e.happiness = needs.mood / 100.0;
@@ -353,9 +360,19 @@ impl Brain {
     }
 
     /// Chance (0..1) that the pet reacts to the user right now; aloof pets sometimes ignore them.
+    /// How fond of the user the pet is: about 0.3 (cold) to 2 (devoted), 1 at medium affection.
+    pub fn fondness(&self) -> f32 {
+        0.3 + self.affection / 60.0
+    }
+
+    /// Changes affection by `d`, kept within 0..100.
+    pub fn like(&mut self, d: f32) {
+        self.affection = (self.affection + d).clamp(0.0, 100.0);
+    }
+
     pub fn responsive(&self) -> f32 {
         let base = if self.personality == Personality::Aloof { 0.55 } else { 0.95 };
-        base * (1.0 - self.emo.anger * 0.5)
+        base * (1.0 - self.emo.anger * 0.5) * (0.5 + self.affection / 100.0).min(1.0)
     }
 
     /// Extra fright from startling events (shy pets jump more).
@@ -366,6 +383,21 @@ impl Brain {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn affection_fades_without_attention() {
+        let needs = Needs::new();
+        let mut b = Brain::new(Personality::from_index(0), 80.0, 100.0);
+        for i in 0..600 {
+            b.update(1.0, &needs, Effort::Rest, 60.0 + i as f32 * 0.0, false);
+        }
+        assert_eq!(b.affection, 100.0, "a few minutes is fine");
+        for i in 0..3600 {
+            b.update(1.0, &needs, Effort::Rest, 300.0 + i as f32, false);
+        }
+        assert!((40.0..75.0).contains(&b.affection), "an hour alone: {}", b.affection);
+    }
+
     use super::*;
 
     #[test]

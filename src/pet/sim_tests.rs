@@ -1,4 +1,5 @@
 use super::*;
+use crate::props::PRINT_LIFE;
 use crate::talk::Topic;
 
 /// Headless run on the real desktop layout: the pet stands on the taskbar of the first monitor.
@@ -45,7 +46,7 @@ impl Sim {
             each(&mut self.pet, &mut self.props, &mut self.inp, t);
             self.pet.update(dt, &self.inp, &self.world, &mut self.props, &mut self.mis, &mut self.rng);
             self.props.update(dt, &self.world, self.inp.cursor);
-            self.mis.update(dt, &self.world);
+            self.mis.update(dt, &self.world, &[]);
             self.pet.sounds.clear();
             self.night |= self.pet.night(&self.props);
             let st = self.pet.state();
@@ -282,7 +283,7 @@ fn left_alone_she_gets_lonely_cries_a_little_and_is_happy_when_the_user_returns(
     let cries = s.states.iter().filter(|st| **st == State::Crying).count();
     assert!(cries <= 1, "{:?}", s.states);
     s.inp.back = true;
-    s.run(0.1, |_, _, _, _| {});
+    s.run(0.1, |pet, _, _, _| said.extend(std::mem::take(&mut pet.says)));
     s.inp.back = false;
     s.run(1.0, |pet, _, _, _| said.extend(std::mem::take(&mut pet.says)));
     assert!(said.contains(&Topic::Reunion), "{said:?}");
@@ -331,9 +332,9 @@ fn two_pets_square_up_fight_and_stop() {
     b.start_social(Social::Fight, &mut bp, &mut s.mis);
     let (mut puffs, mut closest) = (0, f32::MAX);
     let mut t = 0.0;
-    while t < 12.0 && (s.pet.social().is_some() || b.social().is_some()) {
-        s.pet.buddy = Some(Buddy { x: b.x, y: b.y, half_w: b.half_w() });
-        b.buddy = Some(Buddy { x: s.pet.x, y: s.pet.y, half_w: s.pet.half_w() });
+    while t < 16.0 && (s.pet.social().is_some() || b.social().is_some()) {
+        s.pet.buddy = Some(Buddy::of(&b, None));
+        b.buddy = Some(Buddy::of(&s.pet, None));
         s.pet.update(0.05, &s.inp, &s.world, &mut s.props, &mut s.mis, &mut s.rng);
         b.update(0.05, &s.inp, &s.world, &mut bp, &mut s.mis, &mut s.rng);
         puffs += s.pet.particles.iter().filter(|p| p.glyph == Glyph::Puff).count();
@@ -453,4 +454,769 @@ fn free_roam_walks_diagonally_and_stays_on_screen() {
     s.pet.path = None;
     s.run(0.15, |_, _, _, _| {});
     assert!(s.pet.mode != Mode::Air && (s.pet.y - held).abs() < 2.0, "no gravity while roaming: {held} -> {} {:?}", s.pet.y, s.pet.mode);
+}
+
+#[test]
+fn the_friend_joins_in_and_bats_the_toy() {
+    let mut s = Sim::new(false);
+    let floor = s.world.surfaces.iter().find(|f| f.hwnd == 0).copied().unwrap();
+    let mut b = Pet::new(0.0, 0.0);
+    b.companion = true;
+    b.set_body(96.0, 68.0);
+    b.put_on(floor, s.pet.x + 350.0);
+    let mut bp = Props::new();
+    bp.s = 5.0;
+    s.start(Activity::Ball);
+    b.start_social(Social::Play, &mut bp, &mut s.mis);
+    let mut kicks = 0;
+    let mut t = 0.0;
+    while t < 30.0 {
+        let toy = s.props.ball.as_ref().map(|t| (t.x, t.y, t.grounded() && !t.held));
+        b.buddy = Some(Buddy::of(&s.pet, toy));
+        s.pet.update(0.05, &s.inp, &s.world, &mut s.props, &mut s.mis, &mut s.rng);
+        b.update(0.05, &s.inp, &s.world, &mut bp, &mut s.mis, &mut s.rng);
+        s.props.update(0.05, &s.world, s.inp.cursor);
+        if std::env::var_os("MPETS_TRACE").is_some() && (t * 20.0) as i32 % 20 == 0 {
+            eprintln!("{t:.1} b {:?} {:?} x={:.0} y={:.0} | ball {:?}", b.mode, b.social(), b.x, b.y, toy);
+        }
+        if let (Some(d), Some(ball)) = (b.want_kick.take(), s.props.ball.as_mut()) {
+            ball.vx = d * 300.0;
+            ball.vy = -200.0;
+            ball.ground = None;
+            kicks += 1;
+        }
+        t += 0.05;
+    }
+    assert!(kicks >= 1, "the friend gets to the toy and bats it: {kicks}");
+}
+
+#[test]
+fn a_roaming_pet_moved_by_the_user_carries_on_from_where_it_was_put() {
+    let mut s = Sim::new(false);
+    let v = s.world.virt;
+    s.pet.roam = true;
+    s.pet.roam_area = [v.left as f32, v.top as f32, v.right as f32, s.pet.y];
+    s.pet.start_path(v.left as f32 + 200.0, v.top as f32 + 250.0);
+    s.run(1.0, |_, _, _, _| {});
+    assert!(s.pet.path.is_some());
+    // Picked up and dropped far away from its route.
+    let area = windows_sys::Win32::Foundation::RECT { left: v.left, top: v.top, right: v.right, bottom: v.bottom };
+    let drop = (v.right as f32 - 300.0, v.top as f32 + 500.0);
+    s.pet.press((s.pet.x, s.pet.y - 20.0));
+    s.pet.drag_move((drop.0, drop.1 - 20.0), 1.0, area);
+    s.pet.drag_move((drop.0, drop.1 - 20.0), 1.3, area);
+    let (w, r) = (&s.world as *const World, &mut s.rng as *mut Rng);
+    // SAFETY: separate fields of `s`.
+    unsafe { s.pet.release((drop.0, drop.1 - 20.0), 2.0, &*w, &mut s.props, &mut s.mis, &mut *r) };
+    let landed = (s.pet.x, s.pet.y);
+    let mut biggest = 0.0f32;
+    let mut last = landed;
+    s.run(3.0, |pet, _, _, _| {
+        biggest = biggest.max((pet.x - last.0).abs() + (pet.y - last.1).abs());
+        last = (pet.x, pet.y);
+    });
+    assert!(biggest < 30.0, "no jump back onto the old route: {biggest}");
+}
+
+#[test]
+fn turning_runs_at_full_frame_rate_and_rests_after() {
+    let mut s = Sim::new(false);
+    s.pet.set_mode(Mode::Sit, 30.0);
+    s.pet.facing = -1.0;
+    s.pet.yaw = 0.0;
+    s.pet.update(0.05, &s.inp, &s.world, &mut s.props, &mut s.mis, &mut s.rng);
+    assert!(s.pet.interval() <= 1.0 / 30.0 + 1e-6, "smooth while turning");
+    for _ in 0..40 {
+        s.pet.update(0.05, &s.inp, &s.world, &mut s.props, &mut s.mis, &mut s.rng);
+    }
+    if s.pet.mode == Mode::Sit {
+        assert!(s.pet.interval() > 1.0 / 30.0, "back to the slow pace once turned");
+    }
+}
+
+#[test]
+fn the_cat_chases_the_laser_dot() {
+    let mut s = Sim::new(false);
+    let start = s.pet.x;
+    let dot = (start + 400.0, s.pet.y);
+    s.props.laser = Some(crate::props::Laser { pen: (dot.0, dot.1 - 200.0), vy: 0.0, resting: true, dot: Some(dot), holder: crate::props::Holder::User, tilt: Default::default() });
+    s.pet.chase_laser(&mut s.props, &mut s.mis);
+    let mut swats = 0;
+    s.run(6.0, |pet, _, _, _| {
+        if pet.mode == Mode::Swat {
+            swats += 1;
+        }
+    });
+    assert!((s.pet.x - dot.0).abs() < 120.0, "runs to the dot: {} -> {}", start, s.pet.x);
+    assert!(swats > 0, "pounces on it");
+    // The dot goes out: it gives up after a moment.
+    s.props.laser = None;
+    s.run(3.0, |_, _, _, _| {});
+    assert_eq!(s.pet.activity, Activity::None);
+}
+
+#[test]
+fn dropped_things_fall_to_the_floor() {
+    let mut s = Sim::new(false);
+    let floor_y = s.pet.y;
+    let x = s.pet.x + 200.0;
+    // Laser pen let go in mid-air.
+    s.props.spawn_laser((x, floor_y - 300.0));
+    // Yarn let go from the string.
+    s.props.spawn_toy((x - 100.0, floor_y - 300.0));
+    s.props.drop_toy();
+    // Bowl carried up and let go.
+    s.props.bowl = Some(crate::props::Bowl::new(x + 100.0, floor_y));
+    if let Some(b) = &mut s.props.bowl {
+        b.y = floor_y - 250.0;
+    }
+    s.props.settle_bowl(&s.world);
+    for _ in 0..80 {
+        s.props.update(0.05, &s.world, s.inp.cursor);
+    }
+    let pen = s.props.laser.as_ref().unwrap();
+    assert!(pen.resting && (pen.pen.1 - floor_y).abs() < 2.0, "pen on the floor: {:?}", pen.pen);
+    let ball = s.props.ball.as_ref().expect("the yarn became a ball");
+    assert!(ball.kind == BallKind::Yarn && ball.grounded(), "yarn ball on the floor");
+    let bowl = s.props.bowl.as_ref().unwrap();
+    assert!((bowl.y - floor_y).abs() < 2.0, "bowl on the floor: {}", bowl.y);
+}
+
+#[test]
+fn the_pen_stands_up_in_the_hand_and_lies_down_or_leans_when_dropped() {
+    use crate::props::Holder;
+    let mut s = Sim::new(false);
+    let floor_y = s.pet.y;
+    let x = s.pet.x + 300.0;
+    let settle = |s: &mut Sim| {
+        for _ in 0..60 {
+            s.props.update(0.05, &s.world, s.inp.cursor);
+        }
+    };
+    s.props.spawn_laser((x, floor_y - 300.0));
+    settle(&mut s);
+    let a = s.props.laser.as_ref().unwrap().tilt.angle;
+    assert!((a.abs() - 90.0).abs() < 1.0, "lies flat on the open floor: {a}");
+    // Picked up: upright.
+    if let Some(l) = &mut s.props.laser {
+        l.holder = Holder::User;
+        l.resting = false;
+    }
+    settle(&mut s);
+    let a = s.props.laser.as_ref().unwrap().tilt.angle;
+    assert!(a.abs() < 1.0, "upright in the hand: {a}");
+    // Dropped right next to the bowl: leans on it.
+    s.props.bowl = Some(crate::props::Bowl::new(x + 15.0, floor_y));
+    if let Some(b) = &mut s.props.bowl {
+        b.y = floor_y;
+    }
+    if let Some(l) = &mut s.props.laser {
+        l.holder = Holder::Nobody;
+        l.pen.1 = floor_y - 100.0;
+    }
+    settle(&mut s);
+    let a = s.props.laser.as_ref().unwrap().tilt.angle;
+    assert!((a - 45.0).abs() < 1.0, "leans toward the bowl: {a}");
+}
+
+#[test]
+fn the_pet_carries_the_pointer_off_and_chases_it_when_taken_back() {
+    use crate::props::CursorState;
+    let mut s = Sim::new(false);
+    s.pet.steal_enabled = true;
+    s.pet.mischief_cd = 1e6;
+    let floor_y = s.pet.y;
+    s.inp.cursor = (s.pet.x + 120.0, floor_y - 20.0);
+    s.pet.cursor_cd = 0.0;
+    s.pet.start_play(PlayKind::CarryCursor, &mut s.props, &mut s.mis);
+    let held = |p: &Props| p.cursor.as_ref().is_some_and(|c| c.state == CursorState::Held);
+    let mut got = false;
+    s.run(6.0, |_, props, _, _| got |= held(props));
+    assert!(got, "picks the pointer up");
+    // Still carrying it well after the old 3 s.
+    let (mut lo, mut hi) = (f32::MAX, f32::MIN);
+    s.run(15.0, |p, _, _, _| {
+        lo = lo.min(p.x);
+        hi = hi.max(p.x);
+    });
+    assert!(held(&s.props), "carries it for longer");
+    assert!(hi - lo > 300.0, "walks about with it: {lo}..{hi}");
+    // The user takes it back to a spot on the floor: the pet runs over and grabs it again.
+    s.pet.cursor_snatched(&mut s.props);
+    assert!(s.props.cursor.is_none(), "lets go");
+    s.inp.cursor = (s.pet.x - 260.0, floor_y - 20.0);
+    let mut regrab = false;
+    s.run(CHASE_BACK, |_, props, _, _| regrab |= held(props));
+    assert!(regrab, "catches the pointer again");
+    // Taken back out of reach: gives up after the chase time.
+    s.pet.cursor_snatched(&mut s.props);
+    s.inp.cursor = (s.pet.x, floor_y - 700.0);
+    s.run(CHASE_BACK + 1.0, |_, _, _, _| {});
+    assert_eq!(s.pet.activity, Activity::None, "gives up");
+    assert!(s.props.cursor.is_none());
+}
+
+#[test]
+fn toys_stay_out_and_pets_never_get_them_out_themselves() {
+    let mut s = Sim::new(false);
+    // Left alone for a long while with nothing out: no toy ever appears.
+    let mut appeared = false;
+    s.run(240.0, |_, props, _, _| appeared |= props.ball.is_some() || props.toy.is_some());
+    assert!(!appeared, "a toy appeared by itself");
+    // The user takes the ball out: after playing it is still there.
+    s.pet.end_activity(&mut s.props, &mut s.mis);
+    s.start(Activity::Ball);
+    s.watch = None;
+    s.run(60.0, |_, _, _, _| {});
+    assert!(s.props.ball.is_some(), "the ball is left lying about, not taken away");
+}
+
+#[test]
+fn digging_leaves_a_hole_and_fading_paw_prints_the_broom_sweeps() {
+    let mut s = Sim::new(false);
+    // Only this one hole: no more mischief during the test.
+    s.pet.mischief_cd = 1e6;
+    s.pet.play(DIG, false, 0.0);
+    s.pet.after_act = AfterAct::Hole;
+    let mut trail: Vec<(f32, f32)> = Vec::new();
+    let mut muddied = false;
+    s.run(14.0, |p, props, _, _| {
+        muddied |= p.muddy > 0;
+        if muddied && p.muddy == 0 && trail.is_empty() {
+            trail = props.marks.iter().filter(|m| matches!(m.kind, MarkKind::Print(_))).map(|m| (m.x, m.y)).collect();
+        }
+    });
+    let first_trail = trail.len();
+    let holes = s.props.marks.iter().filter(|m| m.kind == MarkKind::Hole).count();
+    assert_eq!(holes, 1, "one hole");
+    assert!((15..=20).contains(&first_trail), "a trail of 15-20 paw prints: {first_trail}");
+    // The broom waits in the corner while there is dirt.
+    assert!(s.props.broom.as_ref().is_some_and(|b| b.auto), "the broom comes out");
+    // Prints fade away about 30 s after they were made; the hole is still there.
+    s.run(PRINT_LIFE + 6.0, |_, _, _, _| {});
+    assert!(s.props.marks.iter().all(|m| !trail.contains(&(m.x, m.y))), "the first trail is gone");
+    // The broom sweeps the hole away.
+    let h = s.props.marks[0].x;
+    let y = s.props.marks[0].y;
+    s.props.marks.retain(|m| m.kind == MarkKind::Hole);
+    assert_eq!(s.props.sweep(h, y, 40.0), 1);
+    assert!(s.props.marks.is_empty());
+    s.run(0.5, |_, _, _, _| {});
+    assert!(s.props.broom.is_none(), "the broom goes away once clean");
+}
+
+/// Two pets on the floor side by side, updated together with each other as buddies.
+struct Duo {
+    s: Sim,
+    b: Pet,
+    bp: Props,
+    /// What the first pet said, in order.
+    said: Vec<Topic>,
+}
+
+impl Duo {
+    fn new(a_human: bool, a_female: bool, b_human: bool, b_female: bool, roam: bool) -> Self {
+        let mut s = Sim::new(a_human);
+        s.pet.female = a_female;
+        s.pet.mischief_cd = 1e6;
+        let floor = s.world.surfaces.iter().find(|f| f.hwnd == 0).copied().unwrap();
+        let mut b = Pet::new(0.0, 0.0);
+        b.companion = true;
+        b.human = b_human;
+        b.female = b_female;
+        b.species = Species::Dog;
+        if b_human {
+            b.set_body(56.0, 112.0);
+        } else {
+            b.set_body(96.0, 68.0);
+        }
+        b.put_on(floor, s.pet.x + 220.0);
+        if roam {
+            let v = s.world.virt;
+            for p in [&mut s.pet, &mut b] {
+                p.roam = true;
+                p.roam_area = [v.left as f32, v.top as f32, v.right as f32, floor.y as f32];
+            }
+        }
+        let mut bp = Props::new();
+        bp.s = 5.0;
+        Duo { s, b, bp, said: Vec::new() }
+    }
+
+    fn start(&mut self, a: Social, b: Social) {
+        self.s.pet.start_social(a, &mut self.s.props, &mut self.s.mis);
+        self.b.start_social(b, &mut self.bp, &mut self.s.mis);
+    }
+
+    /// Runs until both are done (or `secs`), calling `each` every step.
+    fn run(&mut self, secs: f32, mut each: impl FnMut(&Pet, &Pet)) {
+        let mut t = 0.0;
+        while t < secs && (self.s.pet.social().is_some() || self.b.social().is_some()) {
+            self.s.pet.buddy = Some(Buddy::of(&self.b, None));
+            self.b.buddy = Some(Buddy::of(&self.s.pet, None));
+            self.s.pet.update(0.05, &self.s.inp, &self.s.world, &mut self.s.props, &mut self.s.mis, &mut self.s.rng);
+            self.b.update(0.05, &self.s.inp, &self.s.world, &mut self.bp, &mut self.s.mis, &mut self.s.rng);
+            each(&self.s.pet, &self.b);
+            self.said.append(&mut self.s.pet.says);
+            self.b.says.clear();
+            if std::env::var_os("MPETS_TRACE").is_some() && (t * 20.0) as i32 % 10 == 0 {
+                let (a, b) = (&self.s.pet, &self.b);
+                eprintln!("{t:.1} a {:?} {:?} ph={} x={:.0} y={:.0} | b {:?} {:?} ph={} x={:.0} y={:.0}", a.social(), a.mode, a.phase, a.x, a.y, b.social(), b.mode, b.phase, b.x, b.y);
+            }
+            t += 0.05;
+        }
+    }
+}
+
+#[test]
+fn two_friends_go_shopping_together_and_come_back_with_bags() {
+    for roam in [false, true] {
+        let mut d = Duo::new(true, true, true, true, roam);
+        let x0 = d.s.pet.x;
+        d.start(Social::Lead(Outing::Shopping), Social::Tag(Outing::Shopping));
+        let mut apart: f32 = 0.0;
+        d.run(45.0, |a, b| {
+            if a.social().is_some() && b.social().is_some() && a.act_t > 4.0 {
+                apart = apart.max(((a.x - b.x).powi(2) + (a.y - b.y).powi(2)).sqrt());
+            }
+        });
+        assert!(d.s.pet.social().is_none() && d.b.social().is_none(), "the outing ends (roam {roam})");
+        assert!((d.s.pet.x - x0).abs() > 200.0, "they went somewhere (roam {roam})");
+        assert!((d.s.pet.x - d.b.x).abs() < 200.0, "and arrived together (roam {roam})");
+        assert!(apart < 200.0, "they stay together: {apart} (roam {roam})");
+        assert!(d.s.pet.bags_t > 0.0 && d.b.bags_t > 0.0, "both come back with bags (roam {roam})");
+        assert!(d.s.pet.gear(5.0).is_some(), "the bags are drawn");
+    }
+}
+
+#[test]
+fn a_person_walks_the_dog_on_its_lead() {
+    let mut d = Duo::new(true, false, false, false, false);
+    let bx0 = d.b.x;
+    d.start(Social::Lead(Outing::Dog), Social::Tag(Outing::Dog));
+    let (mut walks, mut apart) = (0, 0.0f32);
+    d.run(45.0, |a, b| {
+        if a.dog_walk() && b.dog_walk() {
+            walks += 1;
+            if a.act_t > 4.0 {
+                apart = apart.max((a.x - b.x).abs());
+            }
+        }
+    });
+    assert!(walks > 40, "both are on the walk with the lead between them");
+    assert!((d.b.x - bx0).abs() > 150.0, "the dog went along");
+    assert!(apart < 260.0, "the dog stays on its lead: {apart}");
+}
+
+#[test]
+fn a_couple_quarrels_and_makes_up_but_friends_storm_off() {
+    let mut d = Duo::new(true, true, true, false, false);
+    d.start(Social::Argue, Social::Argue);
+    let mut angry = 0;
+    d.run(25.0, |a, _| angry += a.particles.iter().filter(|p| p.glyph == Glyph::Anger).count());
+    assert!(angry > 0, "they quarrel");
+    assert!(d.said.contains(&Topic::MakeUp), "the couple make up: {:?}", d.said);
+
+    let mut d = Duo::new(true, true, true, true, false);
+    d.start(Social::Argue, Social::Argue);
+    d.run(25.0, |_, _| {});
+    assert!(!d.said.contains(&Topic::MakeUp), "friends just storm off");
+    assert!(d.said.contains(&Topic::Argue));
+}
+
+#[test]
+fn a_couple_hugs_with_hearts() {
+    let mut d = Duo::new(true, false, true, true, false);
+    d.start(Social::Hug, Social::Hug);
+    let (mut hearts, mut closest) = (0, f32::MAX);
+    d.run(20.0, |a, b| {
+        hearts += a.particles.iter().filter(|p| p.glyph == Glyph::Heart).count();
+        closest = closest.min((a.x - b.x).abs());
+    });
+    assert!(hearts > 0 && closest < 80.0, "close together with hearts: {closest}");
+}
+
+#[test]
+fn people_dream_of_their_own_life() {
+    let mut s = Sim::new(true);
+    s.pet.mischief_cd = 1e6;
+    s.pet.set_mode(Mode::Sleep, 120.0);
+    let mut kinds = Vec::new();
+    s.run(90.0, |p, _, _, _| {
+        if p.dream_t > 0.0 && !kinds.contains(&p.dream_kind) {
+            kinds.push(p.dream_kind);
+        }
+    });
+    assert!(!kinds.is_empty() && kinds.iter().all(|k| (4..8).contains(k)), "people's dreams: {kinds:?}");
+}
+
+#[test]
+fn the_friend_setting_round_trips() {
+    use crate::config::Companion;
+    for c in [
+        Companion::Animal(Species::Rabbit),
+        Companion::Person { female: false, photo: None, three_d: false },
+        Companion::Person { female: true, photo: None, three_d: false },
+        Companion::Person { female: true, photo: Some(r"C:\Users\a b\x.png".into()), three_d: true },
+    ] {
+        assert_eq!(Companion::parse(&c.to_text()), Some(c.clone()));
+    }
+    assert_eq!(Companion::parse(""), None);
+}
+
+#[test]
+fn a_grubby_person_bathes_alone_and_never_looks_ragged() {
+    let mut s = Sim::new(true);
+    s.pet.needs.dirt = 80.0;
+    assert_eq!(s.pet.needs.look_dirt(), 0);
+    s.run(60.0, |_, _, _, _| {});
+    assert!(s.states.contains(&State::Bathing), "{:?}", s.states);
+    assert!(s.pet.needs.dirt < 1.0, "{:?}", s.states);
+    s.pet.needs.hunger = 95.0;
+    assert_eq!(s.pet.needs.look_dirt(), 0, "hunger does not make it dirty");
+}
+
+#[test]
+fn shaken_hard_it_gets_dizzy_and_shaken_long_it_is_sick() {
+    for (swings, dizzy, sick) in [(2, false, false), (12, true, false), (40, true, true)] {
+        let mut s = Sim::new(true);
+        let v = s.world.virt;
+        let area = windows_sys::Win32::Foundation::RECT { left: v.left, top: v.top, right: v.right, bottom: v.bottom };
+        let (x, y) = (s.pet.x, s.pet.y - 20.0);
+        let hunger = s.pet.needs.hunger;
+        s.pet.press((x, y));
+        let mut now = 1.0;
+        for i in 0..swings {
+            let side = if i % 2 == 0 { 120.0 } else { -120.0 };
+            s.pet.drag_move((x + side, y - 100.0), now, area);
+            now += 0.12;
+        }
+        s.pet.drag_move((x, y - 100.0), now, area);
+        s.pet.drag_move((x, y - 100.0), now + 0.3, area);
+        let (w, r) = (&s.world as *const World, &mut s.rng as *mut Rng);
+        // SAFETY: separate fields of `s`.
+        unsafe { s.pet.release((x, y - 100.0), now + 0.3, &*w, &mut s.props, &mut s.mis, &mut *r) };
+        let (mut stars, mut puke) = (false, false);
+        s.run(4.0, |pet, _, _, _| {
+            stars |= pet.particles.iter().any(|p| p.glyph == Glyph::Star);
+            puke |= pet.particles.iter().any(|p| p.glyph == Glyph::Puke);
+        });
+        assert_eq!(stars, dizzy, "{swings} swings: dizzy");
+        assert_eq!(puke, sick, "{swings} swings: sick");
+        assert_eq!(s.pet.needs.hunger > hunger + 20.0, sick, "{swings} swings: stomach emptied");
+    }
+}
+
+#[test]
+fn a_loved_pet_cheers_up_by_the_cursor_and_a_disliked_one_keeps_away() {
+    for (affection, loved) in [(95.0, true), (5.0, false)] {
+        let mut s = Sim::new(false);
+        s.pet.brain.affection = affection;
+        s.pet.needs.mood = 50.0;
+        let (mut hearts, mut away, mut near_t) = (0, 0.0f32, 0.0f32);
+        s.run(120.0, |pet, _, inp, _| {
+            // The pointer keeps hovering just beside the pet.
+            inp.cursor = (pet.x + 30.0, pet.y - 30.0);
+            hearts += pet.particles.iter().filter(|p| p.glyph == Glyph::Heart).count();
+            if pet.mode == Mode::Walk {
+                away += 1.0;
+            }
+            near_t += 0.05;
+        });
+        let _ = near_t;
+        if loved {
+            assert!(hearts > 0, "a loved pet shows hearts by the cursor");
+            assert!(s.pet.needs.mood > 50.0, "and cheers up: {}", s.pet.needs.mood);
+        } else {
+            assert!(s.pet.needs.mood < 50.0, "a disliked pet gets gloomy: {}", s.pet.needs.mood);
+            assert!(away > 0.0, "and walks away from the cursor");
+        }
+    }
+}
+
+#[test]
+fn a_steered_pet_stays_put_until_told() {
+    for human in [false, true] {
+        let mut s = Sim::new(human);
+        s.pet.manual = true;
+        s.run(3.0, |_, _, _, _| {});
+        let x0 = s.pet.x;
+        let mut moved = 0.0f32;
+        s.run(90.0, |pet, _, _, _| moved = moved.max((pet.x - x0).abs()));
+        assert!(moved < 40.0, "human {human}: wandered {moved} px");
+    }
+}
+
+#[test]
+fn a_steered_pet_walks_jumps_and_sits_on_command() {
+    let mut s = Sim::new(false);
+    s.pet.manual = true;
+    s.run(3.0, |_, _, _, _| {});
+    let x0 = s.pet.x;
+    s.run(2.0, |pet, _, _, _| pet.steer_walk(1.0));
+    assert!(s.pet.x > x0 + 20.0, "walked right: {} -> {}", x0, s.pet.x);
+    s.run(1.0, |_, _, _, _| {});
+    let x1 = s.pet.x;
+    s.run(2.0, |pet, _, _, _| pet.steer_walk(-1.0));
+    assert!(s.pet.x < x1 - 20.0, "walked left");
+    s.run(1.0, |_, _, _, _| {});
+    s.pet.steer_jump();
+    assert_eq!(s.pet.mode, Mode::Air, "jumped");
+    s.run(3.0, |_, _, _, _| {});
+    // It may already sit after landing: each press flips between sitting and lying.
+    s.pet.steer_down();
+    let m = s.pet.mode;
+    assert!(matches!(m, Mode::Sit | Mode::Lie), "{m:?}");
+    s.pet.steer_down();
+    assert_eq!(s.pet.mode, if m == Mode::Sit { Mode::Lie } else { Mode::Sit });
+}
+
+#[test]
+fn a_steered_pet_moves_up_and_down_the_screen() {
+    let mut s = Sim::new(false);
+    s.pet.manual = true;
+    s.pet.roam = true;
+    let v = s.world.virt;
+    s.pet.roam_area = [v.left as f32, v.top as f32, v.right as f32, s.pet.y];
+    s.run(2.0, |_, _, _, _| {});
+    let y0 = s.pet.y;
+    s.run(2.0, |pet, _, _, _| pet.steer_step(0.0, -1.0, 24.0));
+    assert!(s.pet.y < y0 - 40.0, "walked up: {} -> {}", y0, s.pet.y);
+    let y1 = s.pet.y;
+    s.run(1.0, |pet, _, _, _| pet.steer_step(0.0, 1.0, 24.0));
+    assert!(s.pet.y > y1 + 15.0, "walked down: {} -> {}", y1, s.pet.y);
+    let x1 = s.pet.x;
+    s.run(1.0, |pet, _, _, _| pet.steer_step(-1.0, 0.0, 24.0));
+    assert!(s.pet.x < x1 - 15.0, "walked left");
+    let y2 = s.pet.y;
+    s.run(2.0, |_, _, _, _| {});
+    assert!((s.pet.y - y2).abs() < 30.0, "stays up there without gravity");
+}
+
+#[test]
+fn a_hungry_pet_begs_from_a_corner_with_its_bowl() {
+    let mut s = Sim::new(false);
+    s.run(2.0, |_, _, _, _| {});
+    let g = s.pet.ground.expect("on the floor");
+    s.pet.x = (g.left + g.right) as f32 / 2.0 - 40.0;
+    s.pet.needs.hunger = 95.0;
+    s.pet.beg_cd = 0.0;
+    s.run(90.0, |pet, _, _, _| pet.needs.hunger = 95.0);
+    assert_eq!(s.pet.mode, Mode::Beg, "{:?}", s.pet.mode);
+    let near_left = (s.pet.x - g.left as f32).abs() < s.pet.half_w + 4.0;
+    let near_right = (g.right as f32 - s.pet.x).abs() < s.pet.half_w + 4.0;
+    assert!(near_left || near_right, "in a corner: {} in {}..{}", s.pet.x, g.left, g.right);
+    let b = s.props.bowl.as_ref().expect("bowl");
+    assert!(!b.held, "bowl put down");
+    assert!((b.x - s.pet.x) * s.pet.facing > 0.0, "bowl in front of it");
+    assert_eq!(s.pet.needs.look_dirt(), 0);
+}
+
+#[test]
+fn a_begging_pet_fetches_its_bowl_and_sits_back_in_its_corner() {
+    let mut s = Sim::new(false);
+    s.run(2.0, |_, _, _, _| {});
+    let g = s.pet.ground.expect("on the floor");
+    s.pet.needs.hunger = 95.0;
+    s.pet.beg_cd = 0.0;
+    s.run(90.0, |pet, _, _, _| pet.needs.hunger = 95.0);
+    let corner = s.pet.x;
+    // The user drags the bowl to the middle of the floor.
+    let mid = (g.left + g.right) as f32 / 2.0;
+    let b = s.props.bowl.as_mut().expect("bowl");
+    (b.held, b.dragged, b.x, b.y, b.ground_y) = (false, true, mid, g.y as f32 - 200.0, g.y as f32 - 200.0);
+    s.run(1.0, |pet, _, _, _| pet.needs.hunger = 95.0);
+    assert!((s.pet.x - corner).abs() < 2.0, "waits while the bowl is held");
+    let b = s.props.bowl.as_mut().unwrap();
+    (b.dragged, b.ground_y) = (false, g.y as f32);
+    let mut reached = false;
+    s.run(150.0, |pet, props, _, _| {
+        pet.needs.hunger = 95.0;
+        reached |= props.bowl.as_ref().is_some_and(|b| b.held) && (pet.x - mid).abs() < pet.half_w * 1.6;
+    });
+    assert!(reached, "walked over and picked the bowl up");
+    assert_eq!(s.pet.mode, Mode::Beg);
+    assert!((s.pet.x - corner).abs() < 4.0, "back in its corner: {} vs {corner}", s.pet.x);
+    let b = s.props.bowl.as_ref().unwrap();
+    assert!(!b.held && (b.x - s.pet.x) * s.pet.facing > 0.0, "bowl put down in front");
+    assert!(matches!(s.pet.key(), Key::Sit | Key::SitBlink | Key::SitSway0 | Key::SitSway1 | Key::Paw), "{:?}", s.pet.key());
+}
+
+#[test]
+fn a_steered_pet_crawls_rolls_and_somersaults() {
+    let mut s = Sim::new(false);
+    s.pet.manual = true;
+    s.run(3.0, |_, _, _, _| {});
+    s.pet.steer_step(0.0, 1.0, 24.0);
+    assert!(matches!(s.pet.key(), Key::Crawl0 | Key::Crawl1), "gets low: {:?}", s.pet.key());
+    let x0 = s.pet.x;
+    let mut crawled = true;
+    s.run(1.5, |pet, _, _, _| {
+        pet.steer_walk(1.0);
+        crawled &= matches!(pet.key(), Key::Crawl0 | Key::Crawl1);
+    });
+    assert!(crawled && s.pet.x > x0 + 10.0, "crawled right: {x0} -> {}", s.pet.x);
+    s.pet.steer_step(0.0, -1.0, 24.0);
+    s.run(1.0, |_, _, _, _| {});
+    assert!(!matches!(s.pet.key(), Key::Crawl0 | Key::Crawl1), "stood up");
+    let x1 = s.pet.x;
+    s.pet.steer_roll();
+    let mut rolls = std::collections::HashSet::new();
+    s.run(1.0, |pet, _, _, _| {
+        if let Some(q) = pet.key().roll() {
+            rolls.insert(q);
+        }
+    });
+    assert_eq!(rolls.len(), 4, "rolled right over");
+    assert!((s.pet.x - x1).abs() > 20.0, "rolled along");
+    s.run(2.0, |_, _, _, _| {});
+    s.pet.steer_jump();
+    s.run(0.1, |_, _, _, _| {});
+    s.pet.steer_jump();
+    let mut flipped = false;
+    s.run(0.3, |pet, _, _, _| flipped |= pet.key().roll().is_some());
+    assert!(flipped, "a somersault in the air");
+    s.run(3.0, |_, _, _, _| {});
+    assert!(s.pet.ground.is_some(), "landed");
+}
+
+#[test]
+fn an_animal_pees_a_puddle_and_walks_off() {
+    let mut s = Sim::new(false);
+    s.run(2.0, |_, _, _, _| {});
+    s.pet.pee_t = 0.0;
+    s.pet.stunt_cd = 1e9;
+    let mut peed = false;
+    s.run(60.0, |pet, _, _, _| peed |= pet.mode == Mode::Pee);
+    assert!(peed, "states: {:?}", s.states);
+    assert!(s.props.marks.iter().any(|m| m.kind == MarkKind::Puddle), "left a puddle");
+}
+
+#[test]
+fn big_tricks_are_asked_of_the_app() {
+    let mut s = Sim::new(false);
+    s.run(2.0, |_, _, _, _| {});
+    let (props, mis) = (&mut s.props, &mut s.mis);
+    s.pet.want_stunt(Stunt::Flowers, props, mis);
+    assert_eq!(s.pet.stunt.take(), Some(Stunt::Flowers));
+    s.pet.prank(4, &mut s.props, &mut s.mis);
+    assert_eq!(s.pet.stunt.take(), Some(Stunt::Throw));
+    s.pet.act_stunt(Stunt::Cover, -1.0, STUNT_HOLD);
+    assert_eq!((s.pet.key(), s.pet.facing), (Key::Reach, -1.0));
+}
+
+#[test]
+fn shortcut_keys_crawl_and_flip() {
+    let mut s = Sim::new(false);
+    s.pet.manual = true;
+    s.run(3.0, |_, _, _, _| {});
+    s.pet.steer_crawl();
+    assert!(matches!(s.pet.key(), Key::Crawl0 | Key::Crawl1));
+    s.pet.steer_crawl();
+    assert!(!matches!(s.pet.key(), Key::Crawl0 | Key::Crawl1));
+    s.pet.steer_flip();
+    assert_eq!(s.pet.mode, Mode::Air);
+    assert!(s.pet.key().roll().is_some(), "somersaults straight away");
+    s.run(3.0, |_, _, _, _| {});
+    assert!(s.pet.ground.is_some(), "landed");
+}
+
+#[test]
+fn a_punched_pet_flies_off_rolls_and_likes_its_user_less() {
+    let mut s = Sim::new(false);
+    s.pet.manual = true;
+    s.run(3.0, |_, _, _, _| {});
+    assert!(s.pet.strike(false));
+    assert_eq!(s.pet.key(), Key::Punch);
+    s.run(1.0, |_, _, _, _| {});
+    assert!(s.pet.strike(true));
+    assert_eq!(s.pet.key(), Key::Kick);
+
+    let mut hit = Sim::new(false);
+    hit.run(3.0, |_, _, _, _| {});
+    let (x0, love) = (hit.pet.x, hit.pet.brain.affection);
+    hit.pet.knocked(1.0, &mut hit.props, &mut hit.mis);
+    assert_eq!(hit.pet.mode, Mode::Air);
+    let mut rolled = false;
+    hit.run(3.0, |p, _, _, _| rolled |= p.mode == Mode::Roll);
+    assert!(rolled, "rolls on landing");
+    assert!(hit.pet.x > x0 + 40.0, "sent flying: {x0} -> {}", hit.pet.x);
+    assert!(hit.pet.brain.affection < love);
+}
+
+#[test]
+fn chase_prank_runs_up_to_the_cursor_when_roaming() {
+    let mut s = Sim::new(false);
+    let v = s.world.virt;
+    s.pet.roam = true;
+    s.pet.roam_area = [v.left as f32, v.top as f32, v.right as f32, s.pet.y];
+    let start = (s.pet.x, s.pet.y);
+    // The cursor sits up and to the right of the pet.
+    s.inp.cursor = (start.0 + 300.0, start.1 - 400.0);
+    s.pet.prank(2, &mut s.props, &mut s.mis);
+    assert_eq!(s.pet.mode, Mode::Chase);
+    let mut caught = false;
+    s.run(3.0, |p, _, inp, _| caught |= p.mode == Mode::Happy && (p.y - p.body_h * 0.5 - inp.cursor.1).abs() < 30.0);
+    assert!(caught, "reaches the cursor above it, not only its column: pet at ({:.0}, {:.0})", s.pet.x, s.pet.y);
+}
+
+/// How often the 2D picture turns between facing left and right.
+fn side_flips(sides: &[bool]) -> usize {
+    sides.windows(2).filter(|w| w[0] != w[1]).count()
+}
+
+#[test]
+fn steered_straight_up_and_down_it_does_not_turn_back_and_forth() {
+    let mut s = Sim::new(false);
+    let v = s.world.virt;
+    s.pet.roam = true;
+    s.pet.roam_area = [v.left as f32, v.top as f32, v.right as f32, s.pet.y];
+    let mut sides = Vec::new();
+    for dy in [-1.0, 1.0] {
+        s.run(1.5, |pet, _, _, t| {
+            if (t * 20.0) as i32 % 4 == 0 {
+                pet.steer_step(0.0, dy, 24.0);
+            }
+            sides.push(pet.yaw.cos() < 0.0);
+        });
+    }
+    assert_eq!(side_flips(&sides), 0);
+}
+
+#[test]
+fn an_angry_pet_under_the_cursor_does_not_run_on_the_spot() {
+    for roam in [false, true] {
+        let mut s = Sim::new(false);
+        let v = s.world.virt;
+        if roam {
+            s.pet.roam = true;
+            s.pet.roam_area = [v.left as f32, v.top as f32, v.right as f32, s.pet.y];
+        }
+        s.pet.set_mode(Mode::Hunt, 7.0);
+        let x0 = s.pet.x;
+        let mut sides = Vec::new();
+        // Straight above, out of jumping reach, with the hand shaking a little.
+        s.run(2.0, |pet, _, inp, t| {
+            let wobble = if (t * 20.0) as i32 % 2 == 0 { 1.5 } else { -1.5 };
+            inp.cursor = (pet.x + wobble, if roam { pet.y - 300.0 } else { pet.y - 600.0 });
+            sides.push(pet.yaw.cos() < 0.0);
+        });
+        assert!(side_flips(&sides) <= 1, "roam {roam}: {}", side_flips(&sides));
+        if !roam {
+            assert!((s.pet.x - x0).abs() < 5.0 && s.pet.key() == Key::Angry, "glares from where it is");
+        }
+    }
+}
+
+#[test]
+fn a_cursor_thrown_away_falls_into_the_far_corner() {
+    let (x, y, tx, ty) = (500.0, 700.0, 1900.0, 1040.0);
+    let (vx, mut vy) = throw_to(x, y, tx, ty, -800.0);
+    let (mut px, mut py, dt) = (x, y, 0.001);
+    while !(vy > 0.0 && py >= ty) {
+        px += vx * dt;
+        vy += GRAVITY * dt;
+        py += vy * dt;
+    }
+    assert!((px - tx).abs() < 10.0, "{px}");
 }

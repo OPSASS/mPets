@@ -10,7 +10,6 @@ impl Rng {
         Rng(seed | 1)
     }
 
-    #[cfg(test)]
     pub fn seeded(seed: u64) -> Self {
         Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1)
     }

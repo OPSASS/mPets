@@ -2,8 +2,10 @@ use std::f32::consts::PI;
 
 use windows_sys::Win32::Foundation::RECT;
 
+use windows_sys::Win32::Graphics::Gdi::HFONT;
+
 use crate::character::{blit_rows, rows_size};
-use crate::win::{PetWindow, WinKind};
+use crate::win::{self, EvKind, PetWindow, WinKind};
 
 pub const ICON_BATH: &[&str] = &[".B..B..B...", "..B..B..B..", "KKKKKKKKKKK", "KWWWWWWWWWK", ".KWWWWWWWK.", "..KK...KK.."];
 pub const ICON_GEAR: &[&str] = &[
@@ -40,6 +42,244 @@ pub struct Stat {
     /// 0..1
     pub value: f32,
     pub color: u32,
+    /// Small picture riding on the tip of the filled part, telling which stat this is.
+    pub icon: &'static [&'static str],
+}
+
+/// Stat icons: food, cleanliness, mood, affection.
+pub const STAT_FOOD: &[&str] = &["..KKK.K", ".KOOOKK", "KOHOOOK", ".KOOOKK", "..KKK.K"];
+pub const STAT_CLEAN: &[&str] = &["...K...", "..KBK..", ".KBBBK.", "KBHBBBK", "KBHBBBK", ".KBBBK.", "..KKK.."];
+pub const STAT_MOOD: &[&str] = &[".KKKKK.", "KYYYYYK", "KYKYKYK", "KYYYYYK", "KYKKKYK", "KYYYYYK", ".KKKKK."];
+pub const STAT_LOVE: &[&str] = &[".KK.KK.", "KRRKRRK", "KRHRRRK", "KRRRRRK", ".KRRRK.", "..KRK..", "...K..."];
+
+/// Two friends: the LAN interaction group.
+pub const ICON_FRIENDS: &[&str] = &[".KKK...KKK.", "KHHHK.KHHHK", "KHKHK.KHKHK", "KHHHK.KHHHK", ".KKK...KKK.", "..K.....K..", ".KHK...KHK.", "KHHHK.KHHHK", "KHHHK.KHHHK"];
+/// Prank icons: a cursor, scratch marks, a running paw.
+pub const ICON_CURSOR: &[&str] = &["K.......", "KK......", "KHK.....", "KHHK....", "KHHHK...", "KHHHHK..", "KHHHHHK.", "KHHKKKKK", "KHK.KHK.", "KK..KHK.", "K....KHK", ".....KK."];
+pub const ICON_SCRATCH: &[&str] = &["K...K...K", ".K...K...K", "..K...K...", "...K...K..", "....K...K.", ".....K...K"];
+pub const ICON_HAND: &[&str] = &[
+    "...K.K.K.K.",
+    "..KHKHKHKHK",
+    "..KHKHKHKHK",
+    "K.KHHHHHHHK",
+    "KHKHHHHHHHK",
+    ".KHHHHHHHHK",
+    "..KHHHHHHK.",
+    "...KHHHHK..",
+    "...KKKKKK..",
+];
+pub const ICON_HI: &[&str] = &[
+    "...KKK...",
+    "..KHKHKK.",
+    "..KHKHKHK",
+    "..KHKHKHK",
+    "K.KHHHHHK",
+    "KHKHHHHHK",
+    ".KHHHHHHK",
+    "..KHHHHK.",
+    "..KKKKKK.",
+];
+pub const ICON_FIST: &[&str] = &[
+    ".KKKKKKK.",
+    "KHKHKHKHK",
+    "KHKHKHKHK",
+    "KKKKKKHHK",
+    "KHHHHHKHK",
+    ".KKKKKHHK",
+    "..KHHHHK.",
+    "..KHHHHK.",
+    "..KKKKKK.",
+];
+pub const ICON_POINT: &[&str] = &[
+    "...KK....",
+    "...KHK...",
+    "...KHK...",
+    "...KHKKK.",
+    ".KKKHKHKK",
+    "KHHKHKHKK",
+    "KHHHHHHHK",
+    ".KHHHHHK.",
+    "..KKKKK..",
+];
+pub const ICON_SHUSH: &[&str] = &[
+    "..KK.....",
+    ".KHK..K..",
+    ".KHK.KHK.",
+    ".KHKKKHK.",
+    "KKHKHKHKK",
+    "KHHHHHHHK",
+    "KHHHHHHHK",
+    ".KHHHHHK.",
+    "..KKKKK..",
+];
+pub const ICON_FOOT: &[&str] = &[
+    ".KK.K.K..",
+    "KHHKHKHK.",
+    "KHHKHKHKK",
+    ".KKHHHHHK",
+    ".KHHHHHHK",
+    ".KHHHHHK.",
+    "..KHHHHK.",
+    "..KHHHHK.",
+    "...KKKK..",
+];
+pub const ICON_FLEX: &[&str] = &[
+    "......KK.",
+    ".....KHHK",
+    ".....KHHK",
+    "..KK.KHK.",
+    ".KHHKKHK.",
+    "KHHHHHHK.",
+    "KHHHHHHK.",
+    ".KHHHHK..",
+    "..KKKK...",
+];
+pub const ICON_YOU: &[&str] = &[
+    "..KKK....",
+    ".KHHHK...",
+    ".KHWHKKK.",
+    ".KHHHKHKK",
+    "KKKKKHKHK",
+    "KHHHHHHHK",
+    "KHHHHHHHK",
+    ".KHHHHHK.",
+    "..KKKKK..",
+];
+pub const ICON_SNAP: &[&str] = &[
+    ".K.K..R.R",
+    "KHKHK.RRR",
+    ".KHK...R.",
+    ".KHKKK...",
+    "KHHKHKK..",
+    "KHHHHHHK.",
+    "KHHHHHHK.",
+    ".KHHHHK..",
+    "..KKKK...",
+];
+pub const ICON_OK: &[&str] = &[
+    "....K.K..",
+    ".KK.KHKHK",
+    "KHHKKHKHK",
+    "KH.HKHKHK",
+    "KHHHHHHHK",
+    ".KHHHHHHK",
+    ".KHHHHHK.",
+    "..KHHHHK.",
+    "..KKKKK..",
+];
+pub const ICON_LIKE: &[&str] = &[
+    "...KK....",
+    "..KHK....",
+    "..KHK....",
+    ".KHHKKKK.",
+    "KHHHHHHHK",
+    "KHHHHKKKK",
+    "KHHHHHHHK",
+    "KHHHHKKKK",
+    ".KKKKKKK.",
+];
+pub const ICON_DISLIKE: &[&str] = &[
+    ".KKKKKKK.",
+    "KHHHHKKKK",
+    "KHHHHHHHK",
+    "KHHHHKKKK",
+    "KHHHHHHHK",
+    ".KHHKKKK.",
+    "..KHK....",
+    "..KHK....",
+    "...KK....",
+];
+pub const ICON_BACKHAND: &[&str] = &[
+    "...KKK...",
+    ".KKHKHK..",
+    "KHKHKHK..",
+    "KHKHKHK..",
+    "KHHHHHK.K",
+    "KHHHHHKHK",
+    "KHHHHHHK.",
+    ".KHHHHK..",
+    ".KKKKKK..",
+];
+pub const ICON_BUMP: &[&str] = &[
+    "K.......K",
+    ".KKKKKKK.",
+    "KHKHKHKHK",
+    "KHKHKHKHK",
+    "KHHHHHHHK",
+    "KKKKKKHHK",
+    "KHHHHHHHK",
+    ".KHHHHHK.",
+    "..KKKKK..",
+];
+pub const ICON_HEARTS: &[&str] = &[
+    ".KKK.KKK.",
+    "KHHHKHHHK",
+    "KHK.K.KHK",
+    "KHK...KHK",
+    "KHHK.KHHK",
+    "KHHHKHHHK",
+    "KHHHHHHHK",
+    "KHHHKHHHK",
+    ".KKK.KKK.",
+];
+pub const ICON_PEACE: &[&str] = &[
+    "..K...K..",
+    ".KHK.KHK.",
+    ".KHK.KHK.",
+    "..KHKHK..",
+    ".KKHHHKK.",
+    "KHKKKKHHK",
+    "KHHHHHHHK",
+    ".KHHHHHK.",
+    "..KKKKK..",
+];
+pub const ICON_FLOWER: &[&str] = &[
+    "...RRR...",
+    "..RRRRR..",
+    ".RRRYRRR.",
+    "..RRRRR..",
+    "...RRR...",
+    "....L....",
+    ".LL.L....",
+    "..LLL.LL.",
+    "....LLL..",
+    "....L....",
+];
+pub const ICON_PAW: &[&str] = &[".K..K.", "KKKKKK", ".KKKK.", "KKKKKK", "KKKKKK", ".KKKK."];
+
+/// Room bar icons: create, join, leave.
+pub const ICON_CREATE: &[&str] = &["...KKK...", "...KHK...", "...KHK...", "KKKKHKKKK", "KHHHHHHHK", "KKKKHKKKK", "...KHK...", "...KHK...", "...KKK..."];
+pub const ICON_JOIN: &[&str] = &["....K....", "....KK...", "KKKKKHK..", "KHHHHHHK.", "KHHHHHHHK", "KHHHHHHK.", "KKKKKHK..", "....KK...", "....K...."];
+pub const ICON_LEAVE: &[&str] = &["KK.....KK", "KHK...KHK", ".KHK.KHK.", "..KHKHK..", "...KHK...", "..KHKHK..", ".KHK.KHK.", "KHK...KHK", "KK.....KK"];
+
+/// Filled triangle, antialiased by 2x2 supersampling.
+pub(crate) fn triangle(buf: &mut [u32], w: usize, h: usize, t: [(f32, f32); 3], color: u32) {
+    let side = |p: (f32, f32), a: (f32, f32), b: (f32, f32)| (b.0 - a.0) * (p.1 - a.1) - (b.1 - a.1) * (p.0 - a.0);
+    let inside = |p: (f32, f32)| {
+        let (d0, d1, d2) = (side(p, t[0], t[1]), side(p, t[1], t[2]), side(p, t[2], t[0]));
+        (d0 >= 0.0 && d1 >= 0.0 && d2 >= 0.0) || (d0 <= 0.0 && d1 <= 0.0 && d2 <= 0.0)
+    };
+    let (x0, x1) = (t.iter().map(|p| p.0).fold(f32::MAX, f32::min) as i32, t.iter().map(|p| p.0).fold(f32::MIN, f32::max).ceil() as i32);
+    let (y0, y1) = (t.iter().map(|p| p.1).fold(f32::MAX, f32::min) as i32, t.iter().map(|p| p.1).fold(f32::MIN, f32::max).ceil() as i32);
+    for y in y0.max(0)..=y1.min(h as i32 - 1) {
+        for x in x0.max(0)..=x1.min(w as i32 - 1) {
+            let n = [(0.25, 0.25), (0.75, 0.25), (0.25, 0.75), (0.75, 0.75)].iter().filter(|(ox, oy)| inside((x as f32 + ox, y as f32 + oy))).count();
+            if n > 0 {
+                blend(&mut buf[y as usize * w + x as usize], color, n as f32 / 4.0);
+            }
+        }
+    }
+}
+
+/// A strip under the bubbles: an optional text field (or a line of info) and icon buttons.
+pub struct Bar {
+    /// Typing field with this hint, or None for a read-only info line.
+    pub hint: Option<&'static str>,
+    pub info: String,
+    /// Clicking the read-only info line gives this id.
+    pub tap: Option<u32>,
+    /// (id, icon, color)
+    pub buttons: Vec<(u32, &'static [&'static str], u32)>,
 }
 
 pub struct BubbleItem {
@@ -63,6 +303,7 @@ pub struct BubbleMenu {
     win: PetWindow,
     items: Vec<Laid>,
     stats: Vec<Stat>,
+    stat_icons: Vec<(usize, usize, Vec<u32>)>,
     /// Radius of the innermost stat arc, arc thickness, gap between arcs.
     bars: (f32, f32, f32),
     /// Menu center in window coordinates.
@@ -74,6 +315,16 @@ pub struct BubbleMenu {
     closing: Option<f32>,
     hovered: Option<usize>,
     dirty: bool,
+    bar: Option<Bar>,
+    /// Bar rectangle (window coordinates), text field rectangle and button centers.
+    bar_rect: (f32, f32, f32, f32),
+    field: (f32, f32, f32, f32),
+    bar_buttons: Vec<(f32, f32)>,
+    bar_icons: Vec<(usize, usize, Vec<u32>)>,
+    hovered_bar: Option<usize>,
+    /// Text typed in the bar's field.
+    pub text: String,
+    font: HFONT,
 }
 
 const OPEN_TIME: f32 = 0.28;
@@ -83,15 +334,22 @@ const ARC_TO: f32 = 360.0;
 const STAGGER: f32 = 0.03;
 const CLOSE_TIME: f32 = 0.14;
 
+impl Drop for BubbleMenu {
+    fn drop(&mut self) {
+        win::delete_font(self.font);
+    }
+}
+
 impl BubbleMenu {
     /// `center`: pet center on screen; `pet`: pet size; `area`: work area to stay inside.
-    pub fn open(items: Vec<BubbleItem>, stats: Vec<Stat>, center: (f32, f32), pet: (f32, f32), area: RECT, k: f32) -> Self {
+    pub fn open(items: Vec<BubbleItem>, stats: Vec<Stat>, bar: Option<Bar>, center: (f32, f32), pet: (f32, f32), area: RECT, k: f32) -> Self {
         let n = items.len().max(1);
         let rb = 26.0 * k;
         // Center-to-center distance between neighbouring bubbles.
         let spacing = 2.0 * rb + 14.0 * k;
         let margin = rb + 12.0 * k;
-        let (thick, gap) = (5.0 * k, 3.0 * k);
+        // Wide enough gaps for the icon badges riding on the arcs.
+        let (thick, gap) = (6.0 * k, 10.0 * k);
         let r0 = 0.5 * (pet.0 * 0.9).max(pet.1) + 7.0 * k;
         let r_last = r0 + (stats.len().max(1) - 1) as f32 * (thick + gap);
         let inner = r_last + thick / 2.0 + rb + 10.0 * k;
@@ -112,13 +370,17 @@ impl BubbleMenu {
         } else {
             // Arcs fanned out toward open space: over the head unless an edge is closer there.
             let fan = 120.0 * k + 3.0 * spacing;
+            // Over the head when there is room, else below it, else to the roomier side; leaning
+            // away from a near side edge.
+            let lean = if room[2] < fan { 1.0 } else if room[3] < fan { -1.0 } else { 0.0 };
             let dir = if room[1] > fan {
-                let tilt = if room[2] < fan { PI / 4.0 } else if room[3] < fan { -PI / 4.0 } else { 0.0 };
-                -PI / 2.0 + tilt
-            } else if room[2].max(room[3]) > fan {
-                if room[3] >= room[2] { 0.0 } else { PI }
+                -PI / 2.0 + lean * PI / 4.0
+            } else if room[0] > fan {
+                PI / 2.0 - lean * PI / 4.0
+            } else if room[3] >= room[2] {
+                0.0
             } else {
-                PI / 2.0
+                PI
             };
             let rows = if n > 6 { 2 } else { 1 };
             let first = n.div_ceil(rows);
@@ -158,6 +420,31 @@ impl BubbleMenu {
             p.1 += sy;
         }
 
+        // The room bar sits right under the pet's feet; bubbles in its way move clear of it.
+        let (bh, bpad) = (30.0 * k, 4.0 * k);
+        let nb = bar.as_ref().map_or(0, |b| b.buttons.len()) as f32;
+        // A read-only info line is only as wide as its text (about 6.6 px a character at 13 px).
+        let field_w = match &bar {
+            Some(b) if b.hint.is_none() => (b.info.chars().count() as f32 * 6.6 * k + 24.0 * k).max(80.0 * k),
+            _ => 150.0 * k,
+        };
+        let bw = field_w + nb * (bh + bpad) + bpad;
+        let feet = pet.1 / 2.0 + 3.0 * k;
+        let under_feet = bar.is_some() && center.1 + feet + bh + 4.0 < area.bottom as f32;
+        if under_feet {
+            let gap = rb + 6.0 * k;
+            for p in &mut pos {
+                let (nx, ny) = (p.0.clamp(-bw / 2.0, bw / 2.0), p.1.clamp(feet, feet + bh));
+                if (p.0 - nx).powi(2) + (p.1 - ny).powi(2) < gap * gap {
+                    if center.1 + feet + bh + 2.0 * gap < area.bottom as f32 {
+                        p.1 = feet + bh + gap;
+                    } else {
+                        p.0 = p.0.signum() * (bw / 2.0 + gap);
+                    }
+                }
+            }
+        }
+
         let laid: Vec<Laid> = items
             .into_iter()
             .zip(pos)
@@ -176,11 +463,21 @@ impl BubbleMenu {
             y0 = y0.min(l.dy - pad);
             y1 = y1.max(l.dy + pad);
         }
-        let arc_out = r_last + thick;
+        let arc_out = r_last + 9.0 * k;
         x0 = x0.min(-arc_out - 2.0);
         x1 = x1.max(arc_out + 2.0);
         y0 = y0.min(-arc_out - 2.0);
         y1 = y1.max(thick * 2.0);
+        // Under the feet, or over everything when the pet stands on the bottom edge of the screen.
+        let mut bar_rect = (0.0, 0.0, 0.0, 0.0);
+        if bar.is_some() {
+            let by = if under_feet { feet } else { y0 - bh - 6.0 * k };
+            bar_rect = (-bw / 2.0, by, bw, bh);
+            x0 = x0.min(-bw / 2.0 - 4.0);
+            x1 = x1.max(bw / 2.0 + 4.0);
+            y0 = y0.min(by - 4.0);
+            y1 = y1.max(by + bh + 6.0);
+        }
         let (w, h) = ((x1 - x0).ceil() as i32, (y1 - y0).ceil() as i32);
         let mut left = (center.0 + x0).round() as i32;
         let mut top = (center.1 + y0).round() as i32;
@@ -191,9 +488,26 @@ impl BubbleMenu {
 
         let mut win = PetWindow::create(WinKind::Menu);
         win.resize(w, h);
+        let bar_rect = (bar_rect.0 + cx, bar_rect.1 + cy, bar_rect.2, bar_rect.3);
+        let mut bar_buttons = Vec::new();
+        let mut field = (0.0, 0.0, 0.0, 0.0);
+        if let Some(b) = &bar {
+            // A plain field on the left, the round buttons standing apart on its right.
+            let r = bh / 2.0;
+            let mut bx = bar_rect.0 + bar_rect.2 - r;
+            for _ in &b.buttons {
+                bar_buttons.push((bx, bar_rect.1 + bh / 2.0));
+                bx -= 2.0 * r + bpad;
+            }
+            bar_buttons.reverse();
+            let left = bar_rect.0;
+            field = (left, bar_rect.1 + 2.0 * k, bx + r - 2.0 * bpad - left, bh - 4.0 * k);
+        }
+        let bar_icons = bar.as_ref().map_or(Vec::new(), |b| b.buttons.iter().map(|(_, ic, _)| icon_pixels(&Icon::Rows(ic), (16.0 * k) as usize)).collect());
         let mut m = BubbleMenu {
             win,
             items: laid,
+            stat_icons: stats.iter().map(|st| icon_pixels(&Icon::Rows(st.icon), 7 * (1.6 * k).round().max(2.0) as usize)).collect(),
             stats,
             bars: (r0, thick, gap),
             cx,
@@ -204,6 +518,14 @@ impl BubbleMenu {
             closing: None,
             hovered: None,
             dirty: true,
+            bar,
+            bar_rect,
+            field,
+            bar_buttons,
+            bar_icons,
+            hovered_bar: None,
+            text: String::new(),
+            font: win::font((13.0 * k) as i32, false),
         };
         m.render();
         m.win.present(left, top);
@@ -262,6 +584,7 @@ impl BubbleMenu {
             *c += dt;
         }
         self.hovered = if self.closing.is_none() { self.hit(cursor) } else { None };
+        self.hovered_bar = if self.closing.is_none() { self.bar_hit(cursor) } else { None };
         for (i, l) in self.items.iter_mut().enumerate() {
             let target = if Some(i) == self.hovered && l.item.enabled { 1.0 } else { 0.0 };
             let step = dt * 8.0;
@@ -270,8 +593,62 @@ impl BubbleMenu {
         self.dirty = true;
     }
 
+    fn bar_hit(&self, cursor: (f32, f32)) -> Option<usize> {
+        let (ox, oy) = self.origin();
+        let (x, y) = (cursor.0 - ox, cursor.1 - oy);
+        let r = self.bar_rect.3 / 2.0;
+        self.bar_buttons.iter().position(|(bx, by)| (x - bx).powi(2) + (y - by).powi(2) < r * r)
+    }
+
+    fn on_bar(&self, cursor: (f32, f32)) -> bool {
+        let (ox, oy) = self.origin();
+        let (x, y) = (cursor.0 - ox, cursor.1 - oy);
+        let (bx, by, bw, bh) = self.bar_rect;
+        self.bar.is_some() && x >= bx && x < bx + bw && y >= by && y < by + bh
+    }
+
+    /// A key typed while the menu has focus: edits the bar's field; Enter gives its first button.
+    pub fn key(&mut self, kind: EvKind) -> Option<u32> {
+        if !self.bar.as_ref().is_some_and(|b| b.hint.is_some()) {
+            return None;
+        }
+        self.dirty = true;
+        match kind {
+            EvKind::Char(0x0D) => return self.bar.as_ref().and_then(|b| b.buttons.first()).map(|b| b.0),
+            EvKind::Char(0x08) => {
+                self.text.pop();
+            }
+            EvKind::Char(0x16) => {
+                if let Some(t) = win::clipboard_text() {
+                    self.text.extend(t.chars().filter(|c| c.is_ascii_digit() || ".: ".contains(*c)).take(40usize.saturating_sub(self.text.len())));
+                }
+            }
+            EvKind::Char(c) => {
+                if let Some(ch) = char::from_u32(c as u32).filter(|ch| ch.is_ascii_digit() || ".: ".contains(*ch)) {
+                    if self.text.len() < 40 {
+                        self.text.push(ch);
+                    }
+                }
+            }
+            _ => {}
+        }
+        None
+    }
+
     /// Click inside the menu: returns the chosen item id, or None (closes on empty area).
     pub fn click(&mut self, cursor: (f32, f32)) -> Option<u32> {
+        if let Some(i) = self.bar_hit(cursor) {
+            let id = self.bar.as_ref().map(|b| b.buttons[i].0);
+            self.close();
+            return id;
+        }
+        if self.on_bar(cursor) {
+            let tap = self.bar.as_ref().filter(|b| b.hint.is_none()).and_then(|b| b.tap);
+            if tap.is_some() {
+                self.close();
+            }
+            return tap;
+        }
         let hit = self.hit(cursor);
         self.close();
         let i = hit?;
@@ -322,6 +699,18 @@ impl BubbleMenu {
                     arc(buf, w, h, cx, cy, r, thick, a0, a0 + (a1 - a0) * v, st.color, status_alpha);
                 }
             }
+            // Icon badges on the tips, drawn after all arcs so none is cut by a neighbour.
+            for (i, st) in self.stats.iter().enumerate() {
+                let r = r0 + i as f32 * (thick + gap);
+                let a = a0 + (a1 - a0) * (st.value * fill).clamp(0.0, 1.0);
+                let (x, y) = (cx + a.cos() * r, cy + a.sin() * r);
+                let br = 8.5 * k;
+                disc(buf, w, h, x + k, y + 1.5 * k, br, 0xFF00_0000, 0.25 * status_alpha);
+                disc(buf, w, h, x, y, br, st.color, status_alpha);
+                disc(buf, w, h, x, y, br - 1.5 * k, 0xFFFF_FFFF, status_alpha);
+                let (iw, ih, ipx) = &self.stat_icons[i];
+                blit_scaled(buf, w, h, ipx, *iw, *ih, x, y, 1.0, status_alpha);
+            }
         }
         for (x, y, scale, p, i) in items {
             if scale <= 0.01 {
@@ -336,6 +725,52 @@ impl BubbleMenu {
             disc(buf, w, h, x, y, r - 3.0 * k, fill, alpha);
             let (iw, ih, ipx) = (&l.icon.0, &l.icon.1, &l.icon.2);
             blit_scaled(buf, w, h, ipx, *iw, *ih, x, y, scale, if l.item.enabled { 1.0 } else { 0.45 });
+        }
+        self.render_bar(status_alpha);
+    }
+
+    fn render_bar(&mut self, alpha: f32) {
+        let Some(bar) = &self.bar else { return };
+        if alpha <= 0.0 {
+            return;
+        }
+        let (w, h) = (self.win.w as usize, self.win.h as usize);
+        let k = self.k;
+        let (bx, by, bw, bh) = self.bar_rect;
+        let _ = (bx, by, bw);
+        let r = bh / 2.0;
+        let buf = self.win.buffer();
+        let (fx, fy, fw, fh) = self.field;
+        pill(buf, w, h, fx + 1.5 * k, fy + 2.5 * k, fw, fh, 0xFF00_0000, 0.25 * alpha);
+        pill(buf, w, h, fx, fy, fw, fh, 0xFF2B_2233, alpha);
+        pill(buf, w, h, fx + 2.0 * k, fy + 2.0 * k, fw - 4.0 * k, fh - 4.0 * k, 0xFFFF_FFFF, alpha);
+        let rb = r - 1.0 * k;
+        for (i, (cx, cy)) in self.bar_buttons.iter().enumerate() {
+            let hot = self.hovered_bar == Some(i);
+            let color = bar.buttons[i].2;
+            let grow = if hot { 1.5 * k } else { 0.0 };
+            disc(buf, w, h, *cx + 1.5 * k, *cy + 2.5 * k, rb, 0xFF00_0000, 0.25 * alpha);
+            disc(buf, w, h, *cx, *cy, rb + grow, 0xFFFF_FFFF, alpha);
+            disc(buf, w, h, *cx, *cy, rb + grow - 2.5 * k, color, alpha);
+            let (iw, ih, ipx) = &self.bar_icons[i];
+            blit_scaled(buf, w, h, ipx, *iw, *ih, *cx, *cy, 1.0, alpha);
+        }
+        let (text, color) = match bar.hint {
+            Some(hint) if self.text.is_empty() => (hint.to_string(), 0x9A90A6),
+            Some(_) => (format!("{}{}", self.text, if (self.t * 2.0) as i32 % 2 == 0 { "|" } else { "" }), 0x2B2233),
+            None => (bar.info.clone(), 0x2B2233),
+        };
+        let (_, th) = win::measure_text(self.win.dc(), self.font, &text, 2000);
+        let tx = (fx + 10.0 * k) as i32;
+        let ty = (fy + (fh - th as f32) / 2.0) as i32;
+        let clip = RECT { left: tx, top: ty, right: (fx + fw - 4.0 * k) as i32, bottom: ty + th + 1 };
+        win::draw_text(self.win.dc(), self.font, &text, clip, color);
+        // GDI clears the alpha of the pixels it draws: the field area is opaque.
+        let buf = self.win.buffer();
+        for y in clip.top.max(0)..clip.bottom.min(h as i32) {
+            for x in clip.left.max(0)..clip.right.min(w as i32) {
+                buf[y as usize * w + x as usize] |= 0xFF00_0000;
+            }
         }
     }
 }
@@ -391,7 +826,7 @@ fn icon_pixels(icon: &Icon, boxpx: usize) -> (usize, usize, Vec<u32>) {
 
 /// Premultiplied "source over" blend of a straight color with coverage `a`.
 #[inline]
-fn blend(dst: &mut u32, color: u32, a: f32) {
+pub(crate) fn blend(dst: &mut u32, color: u32, a: f32) {
     if a <= 0.0 {
         return;
     }
@@ -406,9 +841,28 @@ fn blend(dst: &mut u32, color: u32, a: f32) {
     *dst = ((da.min(255.0)) as u32) << 24 | ch(16) << 16 | ch(8) << 8 | ch(0);
 }
 
+/// Antialiased rounded strip (fully rounded ends).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn pill(buf: &mut [u32], w: usize, h: usize, x: f32, y: f32, pw: f32, ph: f32, color: u32, alpha: f32) {
+    let r = ph / 2.0;
+    let (x0, x1) = ((x.floor() as i32).max(0), ((x + pw).ceil() as i32).min(w as i32 - 1));
+    let (y0, y1) = ((y.floor() as i32).max(0), ((y + ph).ceil() as i32).min(h as i32 - 1));
+    for py in y0..=y1 {
+        for px in x0..=x1 {
+            let (fx, fy) = (px as f32 + 0.5, py as f32 + 0.5);
+            let cx = fx.clamp(x + r, x + pw - r);
+            let d = ((fx - cx).powi(2) + (fy - (y + r)).powi(2)).sqrt();
+            let cov = (r - d + 0.5).clamp(0.0, 1.0);
+            if cov > 0.0 {
+                blend(&mut buf[py as usize * w + px as usize], color, cov * alpha);
+            }
+        }
+    }
+}
+
 /// Antialiased filled circle.
 #[allow(clippy::too_many_arguments)]
-fn disc(buf: &mut [u32], w: usize, h: usize, cx: f32, cy: f32, r: f32, color: u32, alpha: f32) {
+pub(crate) fn disc(buf: &mut [u32], w: usize, h: usize, cx: f32, cy: f32, r: f32, color: u32, alpha: f32) {
     let (x0, x1) = (((cx - r - 1.0).floor() as i32).max(0), ((cx + r + 1.0).ceil() as i32).min(w as i32 - 1));
     let (y0, y1) = (((cy - r - 1.0).floor() as i32).max(0), ((cy + r + 1.0).ceil() as i32).min(h as i32 - 1));
     for y in y0..=y1 {
@@ -484,6 +938,7 @@ mod preview {
             ("bubble_left", (40.0, 1000.0), 0..7),
             ("bubble_right", (1890.0, 600.0), 0..7),
             ("bubble_topleft", (50.0, 40.0), 0..7),
+            ("bubble_top_edge", (900.0, 60.0), 0..7),
             ("bubble_middle", (900.0, 500.0), 0..7),
         ] {
             let mut its = Vec::new();
@@ -495,11 +950,13 @@ mod preview {
                 its.push(BubbleItem { id: i.id, icon, enabled: i.enabled, color: i.color });
             }
             let stats = vec![
-                Stat { value: 0.55, color: 0xFFF4_A259 },
-                Stat { value: 0.9, color: 0xFF5A_A9E6 },
-                Stat { value: 0.3, color: 0xFFFF_7EB6 },
+                Stat { value: 0.55, color: 0xFFF4_A259, icon: STAT_FOOD },
+                Stat { value: 0.9, color: 0xFF5A_A9E6, icon: STAT_CLEAN },
+                Stat { value: 0.3, color: 0xFFFF_7EB6, icon: STAT_MOOD },
+                Stat { value: 0.7, color: 0xFFFF_4D6D, icon: STAT_LOVE },
             ];
-            let mut m = BubbleMenu::open(its, stats, center, (96.0, 68.0), area, 1.25);
+            let bar = Bar { hint: Some("Nhập mã PIN"), info: String::new(), tap: None, buttons: vec![(1, ICON_JOIN, 0xFF5A_A9E6), (2, ICON_CREATE, 0xFF3F_9E52)] };
+            let mut m = BubbleMenu::open(its, stats, Some(bar), center, (96.0, 68.0), area, 1.25);
             m.t = 5.0;
             m.items[1].hover = 1.0;
             m.render();

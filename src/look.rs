@@ -15,34 +15,46 @@ pub struct Look {
 
 pub const HAIRS: [&str; 3] = ["Tóc ngắn", "Tóc dài", "Tóc buộc"];
 pub const HAIR_COLORS: [(&str, u8); 5] = [("Nâu", b'h'), ("Đen", b'j'), ("Vàng", b'y'), ("Hồng", b'M'), ("Đỏ", b'e')];
-pub const OUTFITS: [&str; 9] = ["Thường ngày", "Thể thao", "Áo khoác", "Công sở", "Váy hồng", "Đầm tím", "Áo len", "Áo dài", "Hoodie"];
-pub const HATS: [&str; 8] = ["Không đội", "Mũ lưỡi trai", "Mũ len", "Nơ", "Kẹp tóc", "Vương miện", "Mũ tiệc", "Vòng hoa"];
-pub const ACCESSORIES: [&str; 6] = ["Không", "Vòng cổ", "Túi xách", "Hoa tai", "Khăn quàng", "Kính râm"];
+pub const OUTFITS: [&str; 13] = [
+    "Thường ngày", "Thể thao", "Áo khoác", "Công sở", "Váy hồng", "Đầm tím", "Áo len", "Áo dài", "Hoodie", "Đồ ngủ", "Sơ mi caro", "Áo phao",
+    "Váy công chúa",
+];
+pub const HATS: [&str; 11] = ["Không đội", "Mũ lưỡi trai", "Mũ len", "Nơ", "Kẹp tóc", "Vương miện", "Mũ tiệc", "Vòng hoa", "Mũ phù thủy", "Tai mèo", "Mũ cao bồi"];
+pub const ACCESSORIES: [&str; 8] = ["Không", "Vòng cổ", "Túi xách", "Hoa tai", "Khăn quàng", "Kính râm", "Ba lô", "Đồng hồ"];
+
+/// Names of the animal and photo accessories by slot value (0 = none).
+pub const NECKS: [&str; 6] = ["Không", "Vòng chuông", "Nơ cổ", "Khăn yếm", "Khăn len", "Vòng ngọc trai"];
+pub const HEADS: [&str; 8] = ["Không", "Nơ hồng", "Mũ tiệc", "Vương miện", "Mũ len", "Mũ phù thủy", "Vòng hoa", "Mũ cao bồi"];
+pub const FACES: [&str; 4] = ["Không", "Kính râm", "Kính tròn", "Kính tim"];
 
 /// What a built-in animal wears (bought in the shop). 0 = nothing in that slot.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub struct Wear {
-    /// 1 collar with bell, 2 bow tie, 3 bandana.
+    /// Index into `NECKS`.
     pub neck: u8,
-    /// 1 bow, 2 party hat, 3 crown, 4 beanie.
+    /// Index into `HEADS`.
     pub head: u8,
-    /// 1 sunglasses.
+    /// Index into `FACES`.
     pub face: u8,
+    /// Fur colour, see `voxel::Species::coats` (0 = the species' usual colour).
+    pub coat: u8,
 }
 
 impl Wear {
     pub fn parse(s: &str) -> Self {
         let v: Vec<u8> = s.split(',').map(|x| x.trim().parse().unwrap_or(0)).collect();
         let g = |i: usize| v.get(i).copied().unwrap_or(0);
-        Wear { neck: g(0).min(3), head: g(1).min(4), face: g(2).min(1) }
+        let top = |n: usize| n as u8 - 1;
+        Wear { neck: g(0).min(top(NECKS.len())), head: g(1).min(top(HEADS.len())), face: g(2).min(top(FACES.len())), coat: g(3).min(15) }
     }
 
     pub fn to_text(&self) -> String {
-        format!("{},{},{}", self.neck, self.head, self.face)
+        format!("{},{},{},{}", self.neck, self.head, self.face, self.coat)
     }
 
-    pub fn is_empty(&self) -> bool {
-        *self == Wear::default()
+    /// Wears any clothes (the fur colour is not clothing).
+    pub fn dressed(&self) -> bool {
+        self.neck != 0 || self.head != 0 || self.face != 0
     }
 }
 
@@ -158,17 +170,7 @@ impl Look {
                 }
             }
         };
-        let (top, bottom) = match self.outfit {
-            1 => (b'L', b'L'),
-            2 => (b'G', b'S'),
-            3 => (b'H', b'S'),
-            4 => (b'M', b'M'),
-            5 => (b'v', b'v'),
-            6 => (b'y', b'b'),
-            7 => (b'u', b'H'),
-            8 => (b't', b'S'),
-            _ => (b'R', b'U'),
-        };
+        let (top, bottom) = outfit_colors(self.outfit);
         for row in g.iter_mut().take(17).skip(10) {
             for c in row.iter_mut() {
                 if *c == b'R' {
@@ -233,6 +235,36 @@ impl Look {
                 put(&mut g, 10, 10, "tt");
                 put(&mut g, 14, 5, "KKKK");
             }
+            9 => {
+                // Pajamas with blue dots.
+                for (r, c) in [(11, 5), (11, 9), (13, 7), (15, 5), (15, 8), (18, 5), (20, 8), (22, 4), (24, 9)] {
+                    g[r][c] = b'B';
+                }
+            }
+            10 => {
+                // Checked shirt.
+                for (r, row) in g.iter_mut().enumerate().take(17).skip(10) {
+                    for (c, px) in row.iter_mut().enumerate() {
+                        if *px == b'r' && (r % 3 == 0 || c % 3 == 0) {
+                            *px = b'R';
+                        }
+                    }
+                }
+            }
+            11 => {
+                // Puffer jacket: quilted lines and a high collar.
+                put(&mut g, 10, 3, "KOOOOOOK");
+                put(&mut g, 12, 1, "oo oooooo oo");
+                put(&mut g, 14, 1, "oo oooooo oo");
+            }
+            12 => {
+                // Ball gown down to the shoes, with sparkles.
+                put(&mut g, 10, 5, "HuuH");
+                put(&mut g, 17, 0, ".KKuuuuuuuuKK.");
+                for r in 18..26 {
+                    put(&mut g, r, 0, if r % 3 == 0 { ".KuuHuuuuHuuK." } else { ".KuuuuuuuuuuK." });
+                }
+            }
             _ => {}
         }
         match self.hat {
@@ -261,12 +293,27 @@ impl Look {
                 put(&mut g, 1, 0, "....YYRYYY....");
             }
             6 => {
-                // Party hat, tilted on one side.
-                put(&mut g, 0, 0, ".......KH.....");
-                put(&mut g, 1, 0, "......KMYK....");
-                put(&mut g, 2, 0, ".....KYMMYK...");
+                // Brim of the party hat on the hair: its cone is stood on it in every pose frame
+                // (see `PARTY_CONE`), above the head, so the body rows stay the same.
+                put(&mut g, 0, 0, "    KMMYMMK   ");
             }
             7 => put(&mut g, 2, 3, "PLYMPLYM"),
+            8 => {
+                // Witch hat: a tall bent cone with a gold band.
+                put(&mut g, 0, 0, "........Kv....");
+                put(&mut g, 1, 0, "....KvvvvK....");
+                put(&mut g, 2, 0, "..KKKYYYKKKK..");
+            }
+            9 => {
+                // Cat ears headband.
+                put(&mut g, 0, 0, "   KK    KK   ");
+                put(&mut g, 1, 0, "   KPK  KPK   ");
+            }
+            10 => {
+                // Cowboy hat: crown with a dark band on a wide brim.
+                put(&mut g, 0, 0, "...KbbbbbbK...");
+                put(&mut g, 1, 0, "KbbbbhhhhbbbbK");
+            }
             _ => {}
         }
         if self.glasses {
@@ -288,6 +335,17 @@ impl Look {
                 put(&mut g, 12, 8, "UB");
             }
             5 => put(&mut g, 5, 3, "KSSKKSSK"),
+            6 => {
+                // Backpack straps over the shoulders.
+                for r in 10..16 {
+                    g[r][4] = b'b';
+                    g[r][9] = b'b';
+                }
+            }
+            7 => {
+                g[15][1] = b'Y';
+                g[15][2] = b'K';
+            }
             _ => {}
         }
         if blush {
@@ -306,6 +364,28 @@ impl Look {
         g
     }
 }
+
+/// Top and bottom colors of an outfit (palette letters).
+pub fn outfit_colors(outfit: u8) -> (u8, u8) {
+    match outfit {
+        1 => (b'L', b'L'),
+        2 => (b'G', b'S'),
+        3 => (b'H', b'S'),
+        4 => (b'M', b'M'),
+        5 => (b'v', b'v'),
+        6 => (b'y', b'b'),
+        7 => (b'u', b'H'),
+        8 => (b't', b'S'),
+        9 => (b'p', b'p'),
+        10 => (b'r', b'S'),
+        11 => (b'O', b'S'),
+        12 => (b'u', b'u'),
+        _ => (b'R', b'U'),
+    }
+}
+
+/// The party hat's cone, bottom row last, centered on its brim.
+pub const PARTY_CONE: [&str; 3] = ["..H..", ".KMK.", "KYMYK"];
 
 const BASE: [&str; 28] = [
     "....KKKKKK....",

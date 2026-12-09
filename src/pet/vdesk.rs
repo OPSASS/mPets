@@ -5,7 +5,7 @@ use image::RgbaImage;
 use windows_sys::Win32::Foundation::RECT;
 
 use super::*;
-use crate::character::{blit_rows, Character, Style, KEY_COUNT};
+use crate::character::{Character, Style, KEY_COUNT};
 use crate::look::Look;
 use crate::scene::Layer;
 use crate::world::fake;
@@ -167,7 +167,8 @@ impl<'a> V<'a> {
             pet,
             props,
             mis: Mischief::new(),
-            rng: Rng::new(),
+            // MPETS_SEED replays one run.
+            rng: std::env::var("MPETS_SEED").ok().and_then(|s| s.parse().ok()).map_or_else(Rng::new, Rng::seeded),
             inp,
             t: 0.0,
             tr: Track { last_facing: 1.0, ..Default::default() },
@@ -199,6 +200,14 @@ impl<'a> V<'a> {
     }
 
     fn check_into(&mut self, bad: &mut Vec<(&'static str, String)>) {
+        let roaming = self.pet.roam;
+        if roaming {
+            let [l, t, r, b] = self.pet.roam_area;
+            let p = &self.pet;
+            if p.y - p.body_h < t - 2.0 || p.y > b + 2.0 || p.x < l - 2.0 || p.x > r + 2.0 {
+                bad.push(("roam_offscreen", format!("pos=({:.0},{:.0}) mode={:?} act={:?}", p.x, p.y, p.mode, p.activity)));
+            }
+        }
         let p = &self.pet;
         let t = self.t;
         if !p.x.is_finite() || !p.y.is_finite() {
@@ -265,7 +274,7 @@ impl<'a> V<'a> {
         }
         self.tr.flips.retain(|f| t - f < 2.0);
         if self.tr.flips.len() > 6 {
-            bad.push(("facing_jitter", format!("mode={mode:?} act={:?} x={:.0}", self.pet.activity, self.pet.x)));
+            bad.push(("facing_jitter", format!("mode={mode:?} act={:?} play={:?} x={:.0} cursor={:?}", self.pet.activity, self.pet.play_kind, self.pet.x, self.inp.cursor)));
             self.tr.flips.clear();
         }
         let p = &self.pet;
@@ -322,17 +331,17 @@ impl<'a> V<'a> {
             _ => {}
         }
         for q in &self.props.poops {
-            if !q.held && q.age > 1.5 && !self.surface_ok(q.x, q.y) {
+            if !roaming && !q.held && q.age > 1.5 && !self.surface_ok(q.x, q.y) {
                 bad.push(("poop_floating", format!("({:.0},{:.0})", q.x, q.y)));
             }
         }
         if let Some(g) = &self.props.gift {
-            if !g.held && !self.surface_ok(g.x, g.y) {
+            if !roaming && !g.held && !self.surface_ok(g.x, g.y) {
                 bad.push(("gift_floating", format!("({:.0},{:.0})", g.x, g.y)));
             }
         }
         if let Some(b) = &self.props.bowl {
-            if !b.held && !b.falling() && !self.surface_ok(b.x, b.ground_y) {
+            if !roaming && !b.held && !b.falling() && !self.surface_ok(b.x, b.ground_y) {
                 bad.push(("bowl_floating", format!("({:.0},{:.0})", b.x, b.ground_y)));
             }
         }
@@ -341,7 +350,7 @@ impl<'a> V<'a> {
     fn step(&mut self, dt: f32) {
         self.pet.update(dt, &self.inp, &self.world, &mut self.props, &mut self.mis, &mut self.rng);
         self.props.update(dt, &self.world, self.inp.cursor);
-        self.mis.update(dt, &self.world);
+        self.mis.update(dt, &self.world, &[]);
         self.pet.says.clear();
         self.pet.sounds.clear();
         self.tr.refresh_t -= dt;
@@ -396,7 +405,7 @@ impl<'a> V<'a> {
                 let (w, h) = (v.w * ps, v.h * ps);
                 let mut buf = vec![0u32; w * h];
                 for p in &v.parts {
-                    blit_rows(&mut buf, w, h, p.rows, p.x * ps as i32, p.y * ps as i32, ps as i32);
+                    crate::mods::items::blit(&mut buf, w, h, p.rows, p.x * ps as i32, p.y * ps as i32, ps as i32);
                 }
                 blend(c, &buf, w, h, (v.x - w as f32 / 2.0).round() as i32, (v.y - h as f32).round() as i32, h);
             }
@@ -407,7 +416,7 @@ impl<'a> V<'a> {
             let (w, h) = self.rig.ch.window_size();
             let mut buf = vec![0u32; w * h];
             let parts: Vec<(Glyph, i32, i32)> = p.particles.iter().map(|q| (q.glyph, q.x.round() as i32, q.y.round() as i32)).collect();
-            self.rig.ch.compose(&mut buf, w, h, p.key(), self.rig.ch.view_of(p.yaw), &parts, p.needs.dirt_level());
+            self.rig.ch.compose(&mut buf, w, h, p.key(), self.rig.ch.view_of(p.yaw), &parts, p.needs.look_dirt());
             let sink = p.sink_px(s).round() as i32;
             let rows = if sink > 0 { h - (sink as usize).min(h) } else { h };
             blend(&mut c, &buf, w, h, p.x.round() as i32 - w as i32 / 2, p.y.round() as i32 - h as i32 + sink, rows);
@@ -638,12 +647,33 @@ fn scenarios() -> Vec<Scenario> {
             // Free-roam: curved walks anywhere, the figure facing where it goes.
             v.pet.roam = true;
             v.pet.roam_area = [0.0, 0.0, SW as f32, (SH - 40) as f32];
-            for (x, y) in [(300.0, 200.0), (1300.0, 700.0), (800.0, 150.0), (200.0, 820.0)] {
+            for (x, y) in [(300.0, 200.0), (1300.0, 700.0), (800.0, 150.0), (200.0, 820.0), (20.0, 60.0), (1590.0, 40.0), (900.0, 70.0)] {
                 v.pet.end_activity(&mut v.props, &mut v.mis);
                 v.pet.start_path(x, y);
                 v.run(6.0, 0.4, |v| v.props.floor = Some((v.pet.y, 0.0, SW as f32)));
             }
             v.run(20.0, 0.8, |v| v.props.floor = Some((v.pet.y, 0.0, SW as f32)));
+            // Dropped right against the screen edges at the top corners: no climbing off-screen.
+            for (x, y) in [(25.0, 70.0), (1585.0, 60.0), (5.0, 400.0)] {
+                v.carry_to(x, y);
+                v.run(8.0, 0.8, |v| v.props.floor = Some((v.pet.y, 0.0, SW as f32)));
+                if v.pet.mode == Mode::Climb {
+                    let msg = format!("pos=({:.0},{:.0})", v.pet.x, v.pet.y);
+                    v.issue("roam_climbs", msg);
+                }
+            }
+            // A long free life near the top of the screen.
+            v.pet.start_path(800.0, 90.0);
+            v.run(120.0, 1.5, |v| v.props.floor = Some((v.pet.y, 0.0, SW as f32)));
+            // Activities with things to walk to: bowl, basin or tub, bed, toys.
+            for (i, a) in [Activity::Feed, Activity::Bath, Activity::Sleep, Activity::Ball].into_iter().enumerate() {
+                let spots = [(700.0, 300.0), (1450.0, 500.0), (150.0, 400.0), (900.0, 780.0)];
+                v.pet.end_activity(&mut v.props, &mut v.mis);
+                v.pet.start_path(spots[i].0, spots[i].1);
+                v.run(5.0, 0.8, |v| v.props.floor = Some((v.pet.y, 0.0, SW as f32)));
+                v.start(a);
+                v.run(30.0, 0.5, |v| v.props.floor = Some((v.pet.y, 0.0, SW as f32)));
+            }
         }),
         ("drag_off_screen", true, |v| {
             // Drag past every edge of the screen: the pet must stay inside the work area.
@@ -759,6 +789,13 @@ fn animal_scenarios() -> Vec<Scenario> {
     vec![
         ("feed", true, |v| {
             v.pet.needs.hunger = 80.0;
+            // Let it land first (it may still be dropping in).
+            for _ in 0..50 {
+                if v.pet.ground.is_some() {
+                    break;
+                }
+                v.run(0.1, 0.0, |_| {});
+            }
             let g = v.pet.ground.unwrap();
             v.inp.cursor = (v.pet.x - 250.0, g.y as f32 - 200.0);
             let (c, w) = (v.inp.cursor, &v.world as *const World);

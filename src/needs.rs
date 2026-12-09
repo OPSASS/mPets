@@ -26,15 +26,20 @@ impl Needs {
         let secs = secs.max(0.0);
         self.hunger = (self.hunger + secs * HUNGER_RATE).min(self.hunger.max(85.0));
         self.dirt = (self.dirt + secs * DIRT_RATE).min(self.dirt.max(70.0));
+        // Missed the user while the app was closed (never below 30 from this alone).
+        self.mood = (self.mood - secs * 0.01).max(self.mood.min(30.0));
     }
 
-    pub fn update(&mut self, dt: f32, poops: usize, petting: bool, playing: bool) -> bool {
+    /// `idle`: seconds since the user last played with or touched the pet.
+    pub fn update(&mut self, dt: f32, poops: usize, petting: bool, playing: bool, idle: f32) -> bool {
         let dt = dt * self.speed;
         self.hunger = (self.hunger + dt * HUNGER_RATE).min(100.0);
         self.dirt = (self.dirt + dt * (DIRT_RATE + poops as f32 * 0.01)).min(100.0);
-        // Mood drifts toward the level the current situation warrants.
-        let target = 75.0 - (self.hunger - 55.0).max(0.0) * 1.2 - self.dirt * 0.3 - poops as f32 * 10.0;
-        let rate = if self.mood > target { 0.03 } else { 0.015 };
+        // Mood drifts toward the level the current situation warrants; left alone for half an
+        // hour it sinks to about 25 even when fed and clean.
+        let neglect = ((idle - 120.0) / 1800.0).clamp(0.0, 1.0);
+        let target = 75.0 - neglect * 50.0 - (self.hunger - 55.0).max(0.0) * 1.2 - self.dirt * 0.3 - poops as f32 * 10.0;
+        let rate = if self.mood > target { 0.03 + 0.05 * neglect } else { 0.015 };
         let step = rate * dt;
         self.mood += (target - self.mood).clamp(-step, step);
         if petting {
@@ -75,9 +80,14 @@ impl Needs {
     pub fn begging(&self) -> bool {
         self.hunger > 75.0
     }
-    /// Starving / dirty for long: becomes a ragged "beggar" with torn clothes.
+    /// Starving: weak and slow, begging with its bowl in a corner.
     pub fn beggar(&self) -> bool {
-        self.hunger > 92.0 || self.dirt > 95.0
+        self.hunger > 92.0
+    }
+
+    /// How grubby the pet is drawn: always clean (hunger never makes it look dirty).
+    pub fn look_dirt(&self) -> u8 {
+        0
     }
     pub fn angry(&self) -> bool {
         self.mood < 25.0
@@ -85,9 +95,7 @@ impl Needs {
 
     /// Dirt level for drawing: 0 clean .. 3 ragged.
     pub fn dirt_level(&self) -> u8 {
-        if self.beggar() {
-            3
-        } else if self.dirt >= 70.0 {
+        if self.dirt >= 70.0 {
             2
         } else if self.dirt >= 40.0 {
             1
@@ -101,3 +109,43 @@ impl Needs {
 const HUNGER_RATE: f32 = 100.0 / (90.0 * 60.0);
 /// Clean -> filthy in ~4 hours.
 const DIRT_RATE: f32 = 100.0 / (4.0 * 3600.0);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Minutes of updates with the user away for `idle0` seconds at the start.
+    fn run(n: &mut Needs, minutes: u32, idle0: f32, petting: bool) {
+        for i in 0..minutes * 60 {
+            n.hunger = 20.0;
+            n.dirt = 0.0;
+            n.update(1.0, 0, petting, false, if idle0 > 0.0 { idle0 + i as f32 } else { 0.0 });
+        }
+    }
+
+    #[test]
+    fn mood_sinks_when_left_alone_and_comes_back_with_attention() {
+        let mut n = Needs::new();
+        n.mood = 100.0;
+        run(&mut n, 10, 1.0, false);
+        let after_10 = n.mood;
+        run(&mut n, 30, 600.0, false);
+        assert!(after_10 < 92.0, "drops within 10 minutes: {after_10}");
+        assert!(n.mood < 35.0, "low after 40 minutes alone: {}", n.mood);
+        let low = n.mood;
+        run(&mut n, 1, 0.0, true);
+        assert!(n.mood > low + 30.0, "petting cheers it up: {low} -> {}", n.mood);
+        let mut cared = Needs::new();
+        cared.mood = 100.0;
+        run(&mut cared, 40, 0.0, false);
+        assert!((70.0..80.0).contains(&cared.mood), "looked after it stays happy: {}", cared.mood);
+    }
+
+    #[test]
+    fn a_long_absence_leaves_it_a_bit_down() {
+        let mut n = Needs::new();
+        n.mood = 90.0;
+        n.offline(3.0 * 3600.0);
+        assert!((30.0..40.0).contains(&n.mood), "{}", n.mood);
+    }
+}
