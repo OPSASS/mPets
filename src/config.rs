@@ -109,6 +109,12 @@ pub struct Config {
     /// Hour the pet goes to bed by itself (None = whenever it is tired).
     pub sleep_hour: Option<u32>,
     pub wake_hour: u32,
+    /// Folder names of the mods turned off (see `mods`).
+    pub mods_off: Vec<String>,
+    /// A character from a mod (`folder/id`), in place of the built-in pet it is based on.
+    pub mod_char: Option<String>,
+    /// Furniture from mods standing on the desktop: (`folder/id`, left, top in screen px).
+    pub decor: Vec<(String, i32, i32)>,
     /// Start with Windows.
     pub autostart: bool,
     /// Look for a new version on GitHub once a day.
@@ -176,6 +182,9 @@ impl Default for Config {
             sadness: 2,
             sleep_hour: None,
             wake_hour: 7,
+            mods_off: Vec::new(),
+            mod_char: None,
+            decor: Vec::new(),
             autostart: true,
             update_check: true,
         }
@@ -240,6 +249,18 @@ impl Config {
                 "sadness" => cfg.sadness = v.parse::<u32>().unwrap_or(2).min(2),
                 "sleep_hour" => cfg.sleep_hour = v.parse::<u32>().ok().filter(|h| *h < 24),
                 "wake_hour" => cfg.wake_hour = v.parse::<u32>().unwrap_or(7).min(23),
+                "mods_off" => cfg.mods_off = v.split(',').filter(|x| !x.is_empty()).map(String::from).collect(),
+                "mod_char" => cfg.mod_char = Some(v.to_string()).filter(|x| !x.is_empty()),
+                "decor" => {
+                    cfg.decor = v
+                        .split('|')
+                        .filter_map(|d| {
+                            let (key, at) = d.split_once('@')?;
+                            let (x, y) = at.split_once(',')?;
+                            Some((key.to_string(), x.parse().ok()?, y.parse().ok()?))
+                        })
+                        .collect()
+                }
                 "autostart" => cfg.autostart = v != "0",
                 "update_check" => cfg.update_check = v != "0",
                 _ => {}
@@ -293,6 +314,9 @@ impl Config {
             format!("sadness={}", self.sadness),
             format!("sleep_hour={}", self.sleep_hour.map(|h| h.to_string()).unwrap_or_default()),
             format!("wake_hour={}", self.wake_hour),
+            format!("mods_off={}", self.mods_off.join(",")),
+            format!("mod_char={}", self.mod_char.clone().unwrap_or_default()),
+            format!("decor={}", self.decor.iter().map(|(k, x, y)| format!("{k}@{x},{y}")).collect::<Vec<_>>().join("|")),
             format!("autostart={}", self.autostart as u8),
             format!("update_check={}", self.update_check as u8),
         ];

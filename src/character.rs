@@ -247,6 +247,8 @@ pub struct Character {
     /// Color of the sleeve and trouser leg where those limbs leave the body.
     pub reach_cloth: Option<u32>,
     pub leg_cloth: Option<u32>,
+    /// Frames of the `Reach` and `Leg` poses before their raised limb was taken off.
+    raw: [u8; 2],
 }
 
 impl Character {
@@ -287,6 +289,7 @@ impl Character {
 
     fn finish(set: FrameSet, scale: usize, head: (f32, f32)) -> Self {
         let FrameSet { list: mut frames, mut map } = set;
+        let raw = [map[Key::Reach as usize], map[Key::Leg as usize]];
         let (reach, leg) = strip_limbs(&mut frames, &mut map);
         let s = scale as f32;
         let screen = |p: Option<((f32, f32), u32)>| p.map(|((x, y), _)| (x * s, y * s));
@@ -299,7 +302,7 @@ impl Character {
         let s = scale as f32;
         let st = &frames[map[Key::Stand as usize] as usize];
         let roll = if st.h as f32 > st.w as f32 * 1.3 { Key::Squat } else { Key::Curl };
-        let mut c = Character { frames, map, scale, head, max_w, max_h, ps, eyes: (e.0 * s, e.1 * s, e.2 * s), turn: Vec::new(), turn_map: [0; voxel::VIEWS], lie_mirrors: false, roll, reach_from: screen(reach), leg_from: screen(leg), reach_cloth: cloth(reach), leg_cloth: cloth(leg) };
+        let mut c = Character { frames, map, scale, head, max_w, max_h, ps, eyes: (e.0 * s, e.1 * s, e.2 * s), turn: Vec::new(), turn_map: [0; voxel::VIEWS], lie_mirrors: false, roll, reach_from: screen(reach), leg_from: screen(leg), reach_cloth: cloth(reach), leg_cloth: cloth(leg), raw };
         c.room_to_roll();
         c
     }
@@ -471,6 +474,67 @@ impl Character {
                 };
             }
         }
+    }
+
+    /// The frame of pose `k` as it was drawn, a raised limb still on.
+    fn drawn(&self, k: Key) -> &Frame {
+        let i = match k {
+            Key::Reach => self.raw[0],
+            Key::Leg => self.raw[1],
+            _ => self.map[k as usize],
+        };
+        &self.frames[i as usize]
+    }
+
+    /// Every pose of a flat figure in one picture (see `SHEET_COLS`), at one pixel per pixel
+    /// of its art, each standing on the bottom of its cell, centered. None for 3D figures.
+    #[cfg(test)]
+    pub fn sheet(&self) -> Option<RgbaImage> {
+        if self.turns() {
+            return None;
+        }
+        let keys = all_keys();
+        let cw = keys.iter().map(|&k| self.drawn(k).w).max().unwrap_or(1) + 4;
+        let ch = keys.iter().map(|&k| self.drawn(k).h).max().unwrap_or(1) + 4;
+        let rows = KEY_COUNT.div_ceil(SHEET_COLS);
+        let mut img = RgbaImage::new((cw * SHEET_COLS) as u32, (ch * rows) as u32);
+        for (i, &k) in keys.iter().enumerate() {
+            let f = self.drawn(k);
+            let (x0, y0) = ((i % SHEET_COLS) * cw + (cw - f.w) / 2, (i / SHEET_COLS) * ch + ch - f.h);
+            for y in 0..f.h {
+                for x in 0..f.w {
+                    img.put_pixel((x0 + x) as u32, (y0 + y) as u32, image::Rgba(crate::mods::art::unpremultiply(f.px[y * f.w + x])));
+                }
+            }
+        }
+        Some(img)
+    }
+
+    /// The same figure with its poses taken from a picture laid out like `sheet`: an empty cell
+    /// keeps the pose as it was. 3D figures are left as they are.
+    pub fn with_sheet(self, img: &RgbaImage) -> Self {
+        if self.turns() {
+            return self;
+        }
+        let rows = KEY_COUNT.div_ceil(SHEET_COLS);
+        let (cw, ch) = (img.width() as usize / SHEET_COLS, img.height() as usize / rows);
+        if cw == 0 || ch == 0 {
+            return self;
+        }
+        let mut fs = FrameSet::new();
+        let mut seen: Vec<(Key, Frame)> = Vec::new();
+        for (i, k) in all_keys().into_iter().enumerate() {
+            let (cx, cy) = ((i % SHEET_COLS) * cw, (i / SHEET_COLS) * ch);
+            let cell = Frame { w: cw, h: ch, px: (0..cw * ch).map(|j| crate::mods::art::premultiply(img.get_pixel((cx + j % cw) as u32, (cy + j / cw) as u32).0)).collect() };
+            let f = trim_sides(cell).unwrap_or_else(|| self.drawn(k).clone());
+            if let Some((src, _)) = seen.iter().find(|(_, g)| g.w == f.w && g.h == f.h && g.px == f.px) {
+                fs.alias(k, *src);
+                continue;
+            }
+            seen.push((k, f.clone()));
+            fs.set(k, f);
+        }
+        Character::finish(fs, self.scale, self.head)
     }
 
     /// The figure turns in 3D (otherwise it can only be mirrored).
@@ -1599,6 +1663,26 @@ fn pixelate(img: &RgbaImage, target: usize) -> Frame {
     }
     // Drop the bottom padding row if empty so the feet touch the ground.
     trim_bottom(f)
+}
+
+/// Poses per row in a sheet of poses (see `Character::sheet`), in the order of `Key`.
+pub const SHEET_COLS: usize = 12;
+
+fn all_keys() -> Vec<Key> {
+    (0..KEY_COUNT as u8).map(|i| unsafe { std::mem::transmute::<u8, Key>(i) }).collect()
+}
+
+/// A cell of a sheet cut down to its pose: the empty rows above it and as many empty columns
+/// on each side as on the narrower one, so it stays centered. None when the cell is empty.
+fn trim_sides(f: Frame) -> Option<Frame> {
+    let filled = |x: usize| (0..f.h).any(|y| f.px[y * f.w + x] != 0);
+    let left = (0..f.w).position(filled)?;
+    let right = f.w - 1 - (0..f.w).rposition(filled)?;
+    let top = (0..f.h).position(|y| f.px[y * f.w..(y + 1) * f.w].iter().any(|&c| c != 0))?;
+    let m = left.min(right);
+    let w = f.w - 2 * m;
+    let px = (top..f.h).flat_map(|y| f.px[y * f.w + m..y * f.w + m + w].iter().copied()).collect();
+    Some(Frame { w, h: f.h - top, px })
 }
 
 fn trim_bottom(mut f: Frame) -> Frame {

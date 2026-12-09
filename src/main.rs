@@ -13,6 +13,7 @@ mod control;
 mod games;
 mod look;
 mod mischief;
+mod mods;
 mod nametag;
 mod net;
 mod sync;
@@ -88,6 +89,15 @@ struct Content {
     dirt: u8,
     parts: Vec<(Glyph, i32, i32)>,
     sink: i32,
+}
+
+/// A piece of mod furniture on the desktop, dragged around by the user.
+struct Decor {
+    key: String,
+    win: PetWindow,
+    pos: (i32, i32),
+    /// While dragged: where it was grabbed, from its top left corner.
+    grab: Option<(i32, i32)>,
 }
 
 /// A click-through window showing one prop or UI patch; redrawn only when `key` changes.
@@ -306,6 +316,15 @@ mod cmd {
     pub const KIND_HUMAN: u32 = 45;
     pub const DEFAULT_PERSON: u32 = 46;
     pub const EXIT: u32 = 99;
+    /// Mods: turning each on or off, their characters, their gestures (as bubbles).
+    pub const MOD_TOGGLE0: u32 = 1000;
+    pub const MOD_TOGGLE_LAST: u32 = 1099;
+    pub const MODCHAR0: u32 = 1100;
+    pub const MODCHAR_LAST: u32 = 1199;
+    pub const MODGEST0: u32 = 1200;
+    pub const MODGEST_LAST: u32 = 1299;
+    pub const MOD_OPEN: u32 = 1300;
+    pub const MOD_RELOAD: u32 = 1301;
     pub const ABOUT: u32 = 107;
     pub const UPDATE_CHECK: u32 = 130;
     pub const UPDATE_AUTO: u32 = 131;
@@ -340,6 +359,10 @@ struct App {
     bubble: Option<BubbleMenu>,
     /// Giant hand or bouquet held out over the screen, and a poop thrown at it.
     giant: Option<giant::Giant>,
+    /// A mod gesture asked for (index into `mods::current().gestures`) and when.
+    mod_gesture: Option<(usize, f64)>,
+    /// Mod furniture standing on the desktop.
+    decor: Vec<Decor>,
     splats: Vec<giant::Splat>,
     cracks: Vec<giant::Crack>,
     glitch: Option<giant::Glitch>,
@@ -634,7 +657,48 @@ fn photo_source(cfg: &Config, p: &PathBuf) -> Option<image::RgbaImage> {
     image::open(path).ok().map(|i| i.to_rgba8())
 }
 
+/// The user's pet, its poses replaced by a drawn sheet of them when there is one (see
+/// `sheet_name`).
 fn load_character(cfg: &Config) -> Character {
+    if let Some(ch) = mod_character(cfg) {
+        return ch;
+    }
+    let ch = build_character(cfg);
+    match sheet_name(cfg).and_then(|n| mods::art::image(&n)) {
+        Some(img) => ch.with_sheet(&img),
+        None => ch,
+    }
+}
+
+/// The mod character chosen, drawn over the built-in pet it is based on, while its mod is on
+/// and no photo character is chosen.
+fn mod_character(cfg: &Config) -> Option<Character> {
+    if cfg.character.is_some() && !is_builtin_person(cfg) {
+        return None;
+    }
+    let mods = mods::current();
+    let m = mods.char(cfg.mod_char.as_deref()?)?;
+    let sheet = image::open(&m.sheet).ok()?.to_rgba8();
+    let base = match m.base {
+        mods::Base::Animal(sp) => Character::animal_2d(sp, cfg.size, look::Wear::default()),
+        mods::Base::Person { female } => Character::person(cfg.size, &Look::for_gender(female)),
+    };
+    Some(base.with_sheet(&sheet))
+}
+
+/// The art file with every pose of a flat built-in pet: `pets/man.png` or `pets/woman.png`
+/// for a person, else the animal's (`pets/cat.png`...) while it wears nothing.
+fn sheet_name(cfg: &Config) -> Option<String> {
+    if cfg.three_d {
+        return None;
+    }
+    if is_builtin_person(cfg) {
+        return Some(format!("pets/{}.png", if cfg.female { "woman" } else { "man" }));
+    }
+    (cfg.character.is_none() && !cfg.wear.dressed()).then(|| format!("pets/{}.png", mods::art::snake(&format!("{:?}", cfg.species))))
+}
+
+fn build_character(cfg: &Config) -> Character {
     if is_builtin_person(cfg) {
         return if cfg.three_d { Character::person_3d(cfg.size, &cfg.look) } else { Character::person(cfg.size, &cfg.look) };
     }
@@ -661,6 +725,7 @@ fn load_character(cfg: &Config) -> Character {
 impl App {
     fn new() -> Self {
         let mut cfg = Config::load();
+        mods::reload(&cfg.mods_off);
         // First run (or first run of this version): create the pet before it appears.
         let first = !cfg.created;
         if first {
@@ -749,6 +814,8 @@ impl App {
             grab_views: HashMap::new(),
             bubble: None,
             giant: None,
+            mod_gesture: None,
+            decor: Vec::new(),
             splats: Vec::new(),
             cracks: Vec::new(),
             glitch: None,
@@ -799,6 +866,7 @@ impl App {
         app.apply_character();
         app.pet.summon(cx, top as f32);
         app.net.vip = app.cfg.vip;
+        app.sync_decor();
         app
     }
 
@@ -1062,6 +1130,87 @@ impl App {
         self.sync_look_all();
     }
 
+    /// Reads the mods again (after one was turned on or off, or its files changed) and shows
+    /// what they change.
+    fn reload_mods(&mut self) {
+        let mods = mods::reload(&self.cfg.mods_off);
+        if mods.errors.is_empty() {
+            let on = mods.list.iter().filter(|m| m.on).count();
+            self.tray.notify("MPets", &format!("Đã nạp {on} mod."));
+        } else {
+            self.tray.notify("MPets", &format!("Có {} lỗi khi nạp mod, xem trong menu Mod.", mods.errors.len()));
+        }
+        self.save();
+        self.reload_character();
+        self.sync_decor();
+    }
+
+    /// Puts the furniture of `cfg.decor` on the desktop, as windows: new pieces stand on the
+    /// ground beside the pet, pieces whose mod is off or gone are taken away.
+    fn sync_decor(&mut self) {
+        let mods = mods::current();
+        self.decor.retain(|d| mods.item(&d.key).is_some() && self.cfg.decor.iter().any(|c| c.0 == d.key));
+        let mut moved = false;
+        for i in 0..self.cfg.decor.len() {
+            let (key, x, y) = self.cfg.decor[i].clone();
+            if self.decor.iter().any(|d| d.key == key) {
+                continue;
+            }
+            let Some(item) = mods.item(&key) else { continue };
+            // Small pixel art is drawn at the pet's own pixel size.
+            let (pw, ph, px) = &item.pic;
+            let k = if (*pw).max(*ph) <= 64 { self.ch.scale } else { 1 };
+            let (w, h) = (pw * k, ph * k);
+            let mut win = PetWindow::create(WinKind::Pet);
+            win.resize(w as i32, h as i32);
+            let buf = win.buffer();
+            for yy in 0..h {
+                for xx in 0..w {
+                    buf[yy * w + xx] = px[(yy / k) * pw + xx / k];
+                }
+            }
+            let pos = if x == i32::MIN {
+                moved = true;
+                let area = self.world.monitor_at(self.pet.x as i32, self.pet.y as i32 - 1).map_or(self.world.virt, |m| m.work);
+                let side = if self.pet.x < (area.left + area.right) as f32 / 2.0 { 1.0 } else { -1.0 };
+                let cx = self.pet.x + side * (self.ch.body_px().0 + w as f32 * 0.6 + 20.0 * i as f32);
+                ((cx - w as f32 / 2.0) as i32, area.bottom - h as i32)
+            } else {
+                (x, y)
+            };
+            self.cfg.decor[i] = (key.clone(), pos.0, pos.1);
+            win.present(pos.0, pos.1);
+            self.decor.push(Decor { key, win, pos, grab: None });
+        }
+        if moved {
+            self.save();
+        }
+        self.restack();
+    }
+
+    /// Dragging a piece of furniture around.
+    fn decor_event(&mut self, i: usize, kind: EvKind, c: (f32, f32)) {
+        let d = &mut self.decor[i];
+        match kind {
+            EvKind::LDown => d.grab = Some((c.0 as i32 - d.pos.0, c.1 as i32 - d.pos.1)),
+            EvKind::Move => {
+                if let Some((gx, gy)) = d.grab {
+                    d.pos = (c.0 as i32 - gx, c.1 as i32 - gy);
+                    d.win.move_to(d.pos.0, d.pos.1);
+                }
+            }
+            EvKind::LUp | EvKind::CaptureLost if d.grab.is_some() => {
+                d.grab = None;
+                let (key, pos) = (d.key.clone(), d.pos);
+                if let Some(e) = self.cfg.decor.iter_mut().find(|e| e.0 == key) {
+                    (e.1, e.2) = pos;
+                }
+                self.save();
+            }
+            _ => {}
+        }
+    }
+
     /// Opens one of the tabbed windows (profile, shop, sound, support), then each tab clicked in
     /// it, in turn.
     fn open_tab(&mut self, tab: tabs::Tab) {
@@ -1101,6 +1250,8 @@ impl App {
             species: self.cfg.species,
             three_d: self.cfg.three_d,
             photo,
+            decor: mods::current().items.iter().map(|i| shop::Decor { key: i.key.clone(), name: i.name, price: i.price, pic: i.pic.clone() }).collect(),
+            placed: self.cfg.decor.iter().map(|d| d.0.clone()).collect(),
         };
         let (end, switch) = shop::run(start.clone(), at);
         let changed = end.look != start.look || end.wear != start.wear;
@@ -1108,6 +1259,14 @@ impl App {
         self.cfg.owned = end.owned;
         self.cfg.look = end.look;
         self.cfg.wear = end.wear;
+        // Furniture put away leaves the desktop; new furniture stands next to the pet.
+        self.cfg.decor.retain(|d| end.placed.contains(&d.0));
+        for key in &end.placed {
+            if !self.cfg.decor.iter().any(|d| d.0 == *key) {
+                self.cfg.decor.push((key.clone(), i32::MIN, i32::MIN));
+            }
+        }
+        self.sync_decor();
         self.save();
         if changed {
             self.reload_character();
@@ -1127,6 +1286,9 @@ impl App {
         let (edit, switch) = setup::run(&profile_of(&self.cfg), photo, false, at);
         if let Some(p) = edit {
             let before = profile_of(&self.cfg);
+            if before.kind != p.kind || before.species != p.species {
+                self.cfg.mod_char = None;
+            }
             apply_profile(&mut self.cfg, &p);
             self.pet.brain.personality = Personality::from_index(p.personality);
             self.save();
@@ -1455,6 +1617,10 @@ impl App {
         }
         if let Some(g) = self.giant.as_mut().filter(|g| g.hwnd() == ev.hwnd) {
             g.event(ev.kind);
+            return;
+        }
+        if let Some(i) = self.decor.iter().position(|d| d.win.hwnd as usize == ev.hwnd) {
+            self.decor_event(i, ev.kind, c);
             return;
         }
         if self.mirror_event(&ev, c, now) {
@@ -2458,6 +2624,10 @@ impl App {
     /// props in front of it (desk, tub, blanket...), stinky-cursor flies, the bubble menu.
     fn restack(&mut self) {
         self.night.lower();
+        // Furniture stands behind everything else.
+        for d in &self.decor {
+            d.win.keep_on_top();
+        }
         for o in self.prop_views.values().filter(|o| o.layer == Layer::Back) {
             o.win.keep_on_top();
         }
@@ -2679,8 +2849,14 @@ impl App {
                 item(cmd::BUMP, Icon::Rows(bubble::ICON_BUMP), true, 0xFFE0_5A47),
                 item(cmd::HEART_HANDS, Icon::Rows(bubble::ICON_HEARTS), true, 0xFFFF_4D6D),
                 item(cmd::PEACE, Icon::Rows(bubble::ICON_PEACE), true, 0xFFB7_7BE8),
-                back(),
-            ],
+            ]
+            .into_iter()
+            .chain(mods::current().gestures.iter().enumerate().map(|(i, g)| {
+                let (w, h, px) = g.icon.clone();
+                item(cmd::MODGEST0 + i as u32, Icon::Pixels(w, h, px), true, 0xFFFF_D25A)
+            }))
+            .chain([back()])
+            .collect(),
             Some(cmd::GROUP_EXERCISE) => {
                 let mut v: Vec<BubbleItem> = Exercise::ALL
                     .iter()
@@ -2799,6 +2975,10 @@ impl App {
             cmd::FLOWERS => self.pet.want_stunt(pet::Stunt::Flowers, props, mis),
             cmd::THROW_POOP => self.pet.want_stunt(pet::Stunt::Throw, props, mis),
             cmd::HI => self.pet.want_stunt(pet::Stunt::Hi, props, mis),
+            c @ cmd::MODGEST0..=cmd::MODGEST_LAST => {
+                self.mod_gesture = Some(((c - cmd::MODGEST0) as usize, self.now()));
+                self.pet.want_stunt(pet::Stunt::Hi, &mut self.props, &mut self.mis);
+            }
             cmd::FIST => self.pet.want_stunt(pet::Stunt::Fist, props, mis),
             cmd::POINT => self.pet.want_stunt(pet::Stunt::Point, props, mis),
             cmd::SHUSH => self.pet.want_stunt(pet::Stunt::Shush, props, mis),
@@ -2945,11 +3125,18 @@ impl App {
             sleep.push(Item::Cmd(cmd::WAKE0 + i as u32, t, c.wake_hour == *h));
         }
         let sizes = vec![Item::Cmd(cmd::SIZE0, "Nhỏ", s == 0), Item::Cmd(cmd::SIZE0 + 1, "Vừa", s == 1), Item::Cmd(cmd::SIZE0 + 2, "Lớn", s == 2)];
+        let mods = mods::current();
+        let modded = (!custom || person) && self.cfg.mod_char.as_deref().is_some_and(|k| mods.char(k).is_some());
+        let mut pets: Vec<Item<'static>> = Species::ALL.iter().enumerate().map(|(i, sp)| Item::Cmd(cmd::SPECIES0 + i as u32, sp.name(), !custom && !modded && self.cfg.species == *sp)).collect();
+        if !mods.chars.is_empty() {
+            pets.push(Item::Sep);
+            pets.extend(mods.chars.iter().enumerate().map(|(i, m)| Item::Cmd(cmd::MODCHAR0 + i as u32, m.name, modded && self.cfg.mod_char.as_deref() == Some(m.key.as_str()))));
+        }
         let mut look = vec![
             Item::Cmd(cmd::PROFILE, "Hồ sơ pet", false),
             Item::Sep,
-            Item::Sub("Thú cưng", Species::ALL.iter().enumerate().map(|(i, sp)| Item::Cmd(cmd::SPECIES0 + i as u32, sp.name(), !custom && self.cfg.species == *sp)).collect()),
-            Item::Cmd(cmd::DEFAULT_PERSON, "Người", person),
+            Item::Sub("Thú cưng", pets),
+            Item::Cmd(cmd::DEFAULT_PERSON, "Người", person && !modded),
             Item::Cmd(cmd::IMPORT, if busy { "Đang dựng nhân vật" } else { "Tạo nhân vật từ ảnh" }, photo),
         ];
         if photo {
@@ -2996,6 +3183,12 @@ impl App {
         ];
         let mut sound = sound;
         sound.extend([Item::Sep, Item::Cmd(cmd::VOICE, "Giọng của pet", false)]);
+        let mut mod_items: Vec<Item<'static>> = mods.list.iter().enumerate().map(|(i, m)| Item::Cmd(cmd::MOD_TOGGLE0 + i as u32, m.name, m.on)).collect();
+        if mod_items.is_empty() {
+            mod_items.push(Item::Info("Chưa có mod nào".into()));
+        }
+        mod_items.extend(mods.errors.iter().map(|e| Item::Info(e.clone())));
+        mod_items.extend([Item::Sep, Item::Cmd(cmd::MOD_RELOAD, "Nạp lại mod", false), Item::Cmd(cmd::MOD_OPEN, "Mở thư mục mod", false)]);
         let app = vec![
             Item::Sub("Cập nhật", self.update_items()),
             Item::Cmd(cmd::AUTOSTART, "Khởi động cùng Windows", self.cfg.autostart),
@@ -3012,6 +3205,7 @@ impl App {
             Item::Sub("Di chuyển và nghịch ngợm", roam),
             Item::Sub("Âm thanh", sound),
             Item::Sep,
+            Item::Sub("Mod", mod_items),
             Item::Sub("Ứng dụng", app),
             Item::Cmd(cmd::EXIT, "Thoát", false),
         ];
@@ -3058,6 +3252,12 @@ impl App {
         items.extend([
             Item::Cmd(cmd::THROW_BALL, "Ném bóng", false),
             Item::Sub("Biểu cảm", emote_items()),
+        ]);
+        let gestures = mods::current().gestures.iter().enumerate().map(|(i, g)| Item::Cmd(cmd::MODGEST0 + i as u32, g.name, false)).collect::<Vec<_>>();
+        if !gestures.is_empty() {
+            items.push(Item::Sub("Cử chỉ mod", gestures));
+        }
+        items.extend([
             Item::Sub("Chơi qua mạng LAN", self.lan_items()),
             Item::Sep,
             Item::Sub("Cài đặt", self.settings_items()),
@@ -3191,7 +3391,39 @@ impl App {
             c @ (cmd::FRIEND_PHOTO_MAN | cmd::FRIEND_PHOTO_WOMAN) if self.importing.is_none() => {
                 self.start_import_for(Some(c == cmd::FRIEND_PHOTO_WOMAN));
             }
+            c @ cmd::MODCHAR0..=cmd::MODCHAR_LAST => {
+                let mods = mods::current();
+                let Some(m) = mods.chars.get((c - cmd::MODCHAR0) as usize) else { return };
+                match m.base {
+                    mods::Base::Animal(sp) => {
+                        self.cfg.character = None;
+                        self.cfg.human = false;
+                        self.cfg.species = sp;
+                    }
+                    mods::Base::Person { female } => {
+                        self.cfg.character = Some(PathBuf::from(BUILTIN_PERSON));
+                        self.cfg.human = true;
+                        self.cfg.female = female;
+                    }
+                }
+                self.cfg.mod_char = Some(m.key.clone());
+                self.save();
+                self.reload_character();
+            }
+            c @ cmd::MOD_TOGGLE0..=cmd::MOD_TOGGLE_LAST => {
+                let mods = mods::current();
+                let Some(m) = mods.list.get((c - cmd::MOD_TOGGLE0) as usize) else { return };
+                if m.on {
+                    self.cfg.mods_off.push(m.id.clone());
+                } else {
+                    self.cfg.mods_off.retain(|id| *id != m.id);
+                }
+                self.reload_mods();
+            }
+            cmd::MOD_RELOAD => self.reload_mods(),
+            cmd::MOD_OPEN => mods::open_folder(),
             c @ cmd::SPECIES0..=cmd::SPECIES_LAST => {
+                self.cfg.mod_char = None;
                 self.cfg.character = None;
                 self.cfg.human = false;
                 self.cfg.species = Species::ALL[(c - cmd::SPECIES0) as usize];
@@ -3199,6 +3431,7 @@ impl App {
                 self.reload_character();
             }
             cmd::DEFAULT_PERSON => {
+                self.cfg.mod_char = None;
                 self.cfg.character = Some(PathBuf::from(BUILTIN_PERSON));
                 self.cfg.human = true;
                 self.save();
@@ -3326,6 +3559,20 @@ impl App {
         }
     }
 
+    /// The mod gesture asked for in the last few seconds, when trick `st` is the wave it rides
+    /// on: its picture (the paw one for an animal, if any), whether that is a paw, and the line.
+    fn mod_gesture_for(&mut self, st: pet::Stunt) -> Option<(image::RgbaImage, bool, Option<String>)> {
+        let (i, at) = self.mod_gesture.take()?;
+        if st != pet::Stunt::Hi || self.now() - at > 10.0 {
+            return None;
+        }
+        let mods = mods::current();
+        let g = mods.gestures.get(i)?;
+        let paw = g.paw.as_ref().filter(|_| !self.pet.human);
+        let img = image::open(paw.unwrap_or(&g.image)).ok()?.to_rgba8();
+        Some((img, paw.is_some(), g.say.clone()))
+    }
+
     fn start_stunt(&mut self, st: pet::Stunt, user: bool) {
         let area = self.world.monitor_at(self.pet.x as i32, self.pet.y as i32 - 1).map_or(self.world.virt, |m| m.work);
         let mid = (area.left + area.right) as f32 / 2.0;
@@ -3352,10 +3599,18 @@ impl App {
                 self.sound.play(Sfx::Drop);
             }
             _ => {
-                if let Some(l) = stunt_line(st) {
-                    self.pet_says(l.into());
+                let mut g = make_giant(&self.ch, self.pet.human, st, (self.pet.x, self.pet.y), toward, area, hold);
+                let line = match self.mod_gesture_for(st) {
+                    Some((img, paw, say)) => {
+                        g.picture(img, paw.then(|| fur_color(&self.ch)));
+                        say
+                    }
+                    None => stunt_line(st).map(String::from),
+                };
+                if let Some(l) = line {
+                    self.pet_says(l);
                 }
-                self.giant = Some(make_giant(&self.ch, self.pet.human, st, (self.pet.x, self.pet.y), toward, area, hold));
+                self.giant = Some(g);
             }
         }
         // The pet stays in front of its own arm.

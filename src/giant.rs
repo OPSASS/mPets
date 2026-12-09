@@ -155,6 +155,13 @@ impl Giant {
         g
     }
 
+    /// Holds out `img` (laid out like the hand templates) in place of the drawn hand; with
+    /// `fur`, its cream fur turns that color.
+    pub fn picture(&mut self, img: image::RgbaImage, fur: Option<u32>) {
+        self.sprite.px = drawn_over(img, self.sprite.w, fur);
+        self.drawn = -1.0;
+    }
+
     /// Pulls back into the pet now.
     pub fn leave(&mut self) {
         if !self.leaving {
@@ -890,9 +897,9 @@ const SPRITE_MAX: f32 = 300.0;
 
 /// A hand, paw or bouquet drawn once, upright with the thumb on the left: `s` px tall, turned
 /// about `pivot` (the wrist), the arm joining it at `joins`, leaning `lean` away from the arm.
-struct Sprite {
-    px: Vec<u32>,
-    w: usize,
+pub(crate) struct Sprite {
+    pub px: Vec<u32>,
+    pub w: usize,
     h: usize,
     s: f32,
     pivot: P,
@@ -913,14 +920,33 @@ fn paw_toes(g: Gesture) -> [f32; 4] {
     }
 }
 
+/// The sprite for `show`, from its art file when there is one (see `art_name`).
 fn sprite(show: Show, skin: u32, s: f32) -> Sprite {
+    let mut sp = drawn_sprite(show, skin, s);
+    if let Some(img) = art_name(show).and_then(|name| crate::mods::art::image(&name)) {
+        sp.px = drawn_over(img, sp.w, matches!(show, Show::Paw(_)).then_some(skin));
+    }
+    sp
+}
+
+/// A hand, paw or bouquet as drawn here, `s` px tall, on a square canvas 1.5 times that.
+pub(crate) fn drawn_sprite(show: Show, skin: u32, s: f32) -> Sprite {
     let n = (s * 1.5).ceil() as usize;
     let u = s / if matches!(show, Show::Hand(_)) { 48.0 } else { 90.0 };
     let mut c = Canvas::new(n, n, u);
     let ctr = (n as f32 / 2.0, n as f32 / 2.0);
     let at = |fx: f32, fy: f32| (ctr.0 + fx * s, ctr.1 + (fy - 0.5) * s);
     let (joins, lean) = match show {
-        Show::Flowers => (vec![flowers(&mut c, ctr, s, true)], 0.0),
+        Show::Flowers => {
+            flowers(&mut c, ctr, s);
+            // The person's own fist, gripping the cone near its tip.
+            let hs = 0.7 * s;
+            let u = c.u;
+            c.u = hs / 48.0;
+            let joins = person_hand(&mut c, (ctr.0, ctr.1 + 0.3 * s + 0.14 * hs), hs, Gesture::Fist);
+            c.u = u;
+            (joins, 0.0)
+        }
         Show::Head => (Vec::new(), 0.0),
         Show::Paw(g) => {
             hand(&mut c, ctr, s, skin, true, 0.0, paw_toes(g));
@@ -941,7 +967,49 @@ fn sprite(show: Show, skin: u32, s: f32) -> Sprite {
             (person_hand(&mut c, ctr, s, g), lean)
         }
     };
-    Sprite { px: c.px, w: n, h: n, s, pivot: at(0.0, 0.95), joins, lean, seam: matches!(show, Show::Hand(_)) }
+    Sprite { px: c.px, w: n, h: n, s, pivot: at(0.0, 0.95), joins, lean, seam: matches!(show, Show::Hand(_) | Show::Flowers) }
+}
+
+/// Fur of the paws in the art files, turned into each pet's own fur.
+pub const PAW_FUR: u32 = 0xFFF7_E6D2;
+
+/// The art file that replaces a drawn hand, paw or bouquet, when there is one: square, the
+/// same layout as the templates (`art/templates/hands`), any size.
+pub fn art_name(show: Show) -> Option<String> {
+    let snake = |g: Gesture| crate::mods::art::snake(&format!("{g:?}"));
+    match show {
+        Show::Hand(g) => Some(format!("hands/hand_{}.png", snake(g))),
+        Show::Paw(g) => Some(format!("hands/paw_{}.png", snake(g))),
+        Show::Flowers => Some("hands/flowers.png".into()),
+        Show::Head => None,
+    }
+}
+
+/// An art file scaled smoothly to `n` x `n` premultiplied pixels; with `fur`, colors close to
+/// `PAW_FUR` are shifted to it.
+fn drawn_over(mut img: image::RgbaImage, n: usize, fur: Option<u32>) -> Vec<u32> {
+    if let Some(fur) = fur {
+        let ch = |c: u32, sh: u32| ((c >> sh) & 255) as i32;
+        let d = [ch(fur, 16) - ch(PAW_FUR, 16), ch(fur, 8) - ch(PAW_FUR, 8), ch(fur, 0) - ch(PAW_FUR, 0)];
+        for p in img.pixels_mut() {
+            let near = (0..3).map(|i| (p.0[i] as i32 - ch(PAW_FUR, 16 - 8 * i as u32)).abs()).sum::<i32>();
+            if near < 90 {
+                for i in 0..3 {
+                    p.0[i] = (p.0[i] as i32 + d[i]).clamp(0, 255) as u8;
+                }
+            }
+        }
+    }
+    let (iw, ih) = (img.width() as usize, img.height() as usize);
+    let px: Vec<u32> = img.pixels().map(|p| crate::mods::art::premultiply(p.0)).collect();
+    let mut out = vec![0; n * n];
+    for y in 0..n {
+        for x in 0..n {
+            let (qx, qy) = ((x as f32 + 0.5) * iw as f32 / n as f32, (y as f32 + 0.5) * ih as f32 / n as f32);
+            out[y * n + x] = sample(&px, iw, ih, qx, qy);
+        }
+    }
+    out
 }
 
 /// Draws the arm (both, for the heart) from `from` and the sprite over it: the hand centered at
@@ -1494,9 +1562,8 @@ fn hand(c: &mut Canvas, ctr: P, s: f32, skin: u32, thumb_left: bool, spread: f32
     }
 }
 
-/// A bouquet centered at `c`, `s` px tall, with a fist holding the cone. Returns where the fist
-/// is, for the arm.
-fn flowers(c: &mut Canvas, ctr: P, s: f32, fist: bool) -> P {
+/// A bouquet centered at `c`, `s` px tall. Returns the tip of its cone.
+fn flowers(c: &mut Canvas, ctr: P, s: f32) -> P {
     let (cx, cy) = ctr;
     let y = |f: f32| cy + (f - 0.5) * s;
     let green = 0xFF5C_B85C;
@@ -1549,21 +1616,11 @@ fn flowers(c: &mut Canvas, ctr: P, s: f32, fist: bool) -> P {
         c.paint(|p| ellipse(p, (cx + side * 0.085 * s, by - 0.01 * s), (0.08 * s, 0.045 * s), a), red, INK, 1.4);
     }
     c.paint(|p| circle(p, (cx, by), 0.035 * s), mix(red, INK, 0.2), INK, 1.3);
-    // The fist around the cone: a round block with four knuckle lines.
-    if fist {
-        let fist = (cx, y(0.86));
-        let dark = mix(FLOWER_SKIN, INK, 0.35);
-        c.paint(|p| round_box(p, fist, (0.11 * s, 0.075 * s), 0.05 * s), FLOWER_SKIN, INK, 1.6);
-        for i in 1..4 {
-            let x = fist.0 - 0.11 * s + i as f32 * 0.055 * s;
-            c.paint(|p| capsule(p, (x, fist.1 - 0.06 * s), (x, fist.1 - 0.01 * s), 0.006 * s), dark, dark, 0.0);
-        }
-    }
     // A few hearts floating around.
     for &(dx, fy, r) in &[(-0.4, 0.12, 0.04), (0.38, 0.08, 0.05), (0.42, 0.4, 0.035), (-0.42, 0.5, 0.03)] {
         heart(c, (cx + dx * s, y(fy)), r * s);
     }
-    if fist { (cx, y(0.86)) } else { (cx, y(0.98)) }
+    (cx, y(0.98))
 }
 
 /// The pet's head (`face`: its pixel art, see `Character::face`) blown up face on, `s` px
@@ -1594,7 +1651,7 @@ fn head_sprite(face: &(Vec<u32>, usize, usize), s: f32) -> Sprite {
     let mouth = (ctr.0, y0 + h * 0.82);
     let bs = s * 0.5;
     let mut b = Canvas::new(n, n, c.u);
-    let tip = flowers(&mut b, ctr, bs, false);
+    let tip = flowers(&mut b, ctr, bs);
     let (sn, cs) = 2.4f32.sin_cos();
     for (i, o) in c.px.iter_mut().enumerate() {
         let (dx, dy) = ((i % n) as f32 + 0.5 - mouth.0, (i / n) as f32 + 0.5 - mouth.1);

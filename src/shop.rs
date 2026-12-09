@@ -83,6 +83,52 @@ pub fn unlocked(slot: Slot, value: u8, owned: &[String]) -> bool {
     item_for(slot, value).is_none_or(|i| owned.iter().any(|o| o == i.id))
 }
 
+/// Furniture from a mod, as the shop sells it.
+#[derive(Clone)]
+pub struct Decor {
+    /// `folder/id` (see `mods::ModItem`).
+    pub key: String,
+    pub name: &'static str,
+    pub price: u32,
+    pub pic: crate::mods::Pic,
+}
+
+/// One card of the shop: something to wear, or furniture to stand on the desktop.
+#[derive(Clone, Copy)]
+enum Card<'a> {
+    Wear(&'static Item),
+    Decor(&'a Decor),
+}
+
+impl Card<'_> {
+    fn name(&self) -> &str {
+        match self {
+            Card::Wear(it) => it.name,
+            Card::Decor(d) => d.name,
+        }
+    }
+
+    fn price(&self) -> u32 {
+        match self {
+            Card::Wear(it) => it.price,
+            Card::Decor(d) => d.price,
+        }
+    }
+
+    /// What `owned` keeps for it.
+    fn id(&self) -> String {
+        match self {
+            Card::Wear(it) => it.id.to_string(),
+            Card::Decor(d) => decor_id(&d.key),
+        }
+    }
+}
+
+/// The id kept in `owned` once furniture `key` is bought.
+pub fn decor_id(key: &str) -> String {
+    format!("mod:{key}")
+}
+
 /// Everything the shop reads and changes.
 #[derive(Clone)]
 pub struct State {
@@ -96,10 +142,17 @@ pub struct State {
     pub three_d: bool,
     /// Photo character: wears the animal accessories (hat, glasses, neckwear) drawn on its photo.
     pub photo: Option<image::RgbaImage>,
+    /// Furniture the mods sell, and the keys of what stands on the desktop.
+    pub decor: Vec<Decor>,
+    pub placed: Vec<String>,
 }
 
 impl State {
-    fn worn(&self, it: &Item) -> bool {
+    fn worn(&self, c: Card) -> bool {
+        let it = match c {
+            Card::Wear(it) => it,
+            Card::Decor(d) => return self.placed.contains(&d.key),
+        };
         match it.slot {
             Slot::Hat => self.look.hat == it.value,
             Slot::Acc => self.look.accessory == it.value,
@@ -122,29 +175,44 @@ impl State {
         }
     }
 
-    fn owns(&self, it: &Item) -> bool {
-        self.owned.iter().any(|o| o == it.id)
+    fn owns(&self, c: Card) -> bool {
+        let id = c.id();
+        self.owned.iter().any(|o| *o == id)
     }
 
-    /// Click on an item: buy it (and wear it), put it on, or take it off.
-    fn click(&mut self, it: &Item) -> bool {
-        if self.owns(it) {
-            let on = !self.worn(it);
-            self.put_on(it, on);
+    /// Puts on or takes off a thing to wear; stands furniture on the desktop or puts it away.
+    fn use_card(&mut self, c: Card, on: bool) {
+        match c {
+            Card::Wear(it) => self.put_on(it, on),
+            Card::Decor(d) if on => self.placed.push(d.key.clone()),
+            Card::Decor(d) => self.placed.retain(|k| *k != d.key),
+        }
+    }
+
+    /// Click on a card: buy it (and use it), or use it or stop using it.
+    fn click(&mut self, c: Card) -> bool {
+        if self.owns(c) {
+            let on = !self.worn(c);
+            self.use_card(c, on);
             return true;
         }
-        if self.coins < it.price {
+        if self.coins < c.price() {
             return false;
         }
-        self.coins -= it.price;
-        self.owned.push(it.id.to_string());
-        self.put_on(it, true);
+        self.coins -= c.price();
+        self.owned.push(c.id());
+        self.use_card(c, true);
         true
     }
 
     fn items(&self) -> Vec<&'static Item> {
         let people = self.human && self.photo.is_none();
         ITEMS.iter().filter(|i| i.slot.for_people() == people).collect()
+    }
+
+    /// The cards shown: things to wear, then the mods' furniture.
+    fn cards(&self) -> Vec<Card<'_>> {
+        self.items().into_iter().map(Card::Wear).chain(self.decor.iter().map(Card::Decor)).collect()
     }
 }
 
@@ -279,7 +347,7 @@ impl Ui {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn draw(&mut self, st: &State, items: &[&Item], scroll: i32, hover: Option<Hit>, tab_hover: Option<Tab>, pic: &(usize, usize, Vec<u32>), note: &str) {
+    fn draw(&mut self, st: &State, items: &[Card], scroll: i32, hover: Option<Hit>, tab_hover: Option<Tab>, pic: &(usize, usize, Vec<u32>), note: &str) {
         let h = self.h;
         self.rect(0, 0, W, h, BG);
         self.rect(0, 0, W, 38, PINK);
@@ -298,7 +366,7 @@ impl Ui {
             let y = BAR.1 + (BAR.3 - len) * scroll / most;
             self.panel((BAR.0, y, BAR.2, len), PINK, INK, None);
         }
-        for (i, it) in items.iter().enumerate().filter(|(i, _)| shown(*i, scroll)) {
+        for (i, &it) in items.iter().enumerate().filter(|(i, _)| shown(*i, scroll)) {
             let c = card(i, scroll);
             let hot = hover == Some(Hit::Card(i));
             self.panel(c, if hot { 0xFFFBEF } else { WHITE }, INK, Some(0xE8D8B8));
@@ -307,7 +375,7 @@ impl Ui {
                 (SKY_D, SKY)
             } else if owned {
                 (GREEN, GREEN_D)
-            } else if st.coins >= it.price {
+            } else if st.coins >= it.price() {
                 (YELLOW, YELLOW_D)
             } else {
                 (0xE0D8D0, 0xC8BEB4)
@@ -316,20 +384,29 @@ impl Ui {
             self.panel(b, fill, INK, None);
             self.rect(b.0 + 2, b.1 + b.3 - 3, b.2 - 4, 2, dark);
             // Item picture, scaled up.
-            let (iw, ih) = rows_size(it.icon);
-            let k = (5usize).min(60 / iw.max(1)).min(26 / ih.max(1)).max(1);
-            let (pw, ph) = (iw * k, ih * k);
+            let (pw, ph, img) = match it {
+                Card::Wear(it) => {
+                    let (iw, ih) = rows_size(it.icon);
+                    let k = (5usize).min(60 / iw.max(1)).min(26 / ih.max(1)).max(1);
+                    let (pw, ph) = (iw * k, ih * k);
+                    let mut img = vec![0u32; pw * ph];
+                    blit_rows(&mut img, pw, ph, it.icon, 0, 0, k as i32);
+                    (pw, ph, img)
+                }
+                Card::Decor(d) => crate::mods::fit(&d.pic, 60, 26),
+            };
             let (x0, y0) = (c.0 + (c.2 - pw as i32) / 2, c.1 + 6 + (26 - ph as i32) / 2);
             let hh = self.h as usize;
+            let back = if hot { 0xFFFBEF } else { WHITE };
             let buf = self.dib.buffer();
-            let mut img = vec![0u32; pw * ph];
-            blit_rows(&mut img, pw, ph, it.icon, 0, 0, k as i32);
             for y in 0..ph {
                 for x in 0..pw {
                     let px = img[y * pw + x];
                     let (bx, by) = (x0 as usize + x, y0 as usize + y);
                     if px >> 24 != 0 && by < hh {
-                        buf[by * W as usize + bx] = px | 0xFF00_0000;
+                        let a = px >> 24;
+                        let ch = |sh: u32| (((px >> sh) & 255) + ((back >> sh) & 255) * (255 - a) / 255).min(255) << sh;
+                        buf[by * W as usize + bx] = 0xFF00_0000 | ch(16) | ch(8) | ch(0);
                     }
                 }
             }
@@ -343,15 +420,16 @@ impl Ui {
         self.text("×", (W - 18, 6, 12, 14), self.bold, INK);
         self.center(&format!("Xu: {}", st.coins), (10, 42, 96, 15), self.bold, INK);
         self.text(note, (114, 43, W - 124, 14), self.font, SOFT);
-        for (i, it) in items.iter().enumerate().filter(|(i, _)| shown(*i, scroll)) {
+        for (i, &it) in items.iter().enumerate().filter(|(i, _)| shown(*i, scroll)) {
             let c = card(i, scroll);
-            self.center(it.name, (c.0 + 2, c.1 + 33, c.2 - 4, 14), self.font, INK);
+            self.center(it.name(), (c.0 + 2, c.1 + 33, c.2 - 4, 14), self.font, INK);
+            let decor = matches!(it, Card::Decor(_));
             let label = if st.worn(it) {
-                "ĐANG MẶC".to_string()
+                if decor { "ĐANG ĐẶT" } else { "ĐANG MẶC" }.to_string()
             } else if st.owns(it) {
-                "MẶC".to_string()
+                if decor { "ĐẶT" } else { "MẶC" }.to_string()
             } else {
-                format!("{} xu", it.price)
+                format!("{} xu", it.price())
             };
             let b = button(i, scroll);
             self.center(&label, (b.0, b.1, b.2, b.3 - 2), self.bold, INK);
@@ -388,7 +466,8 @@ impl Ui {
 /// `at`: center of the tab window this one replaces. Also gives the tab to open next.
 pub fn run(start: State, at: Option<(i32, i32)>) -> (State, Switch) {
     let mut st = start;
-    let items = st.items();
+    let all = st.clone();
+    let items = all.cards();
     let h = height();
     let mut scroll = 0;
     let p = tabs::scale();
@@ -450,11 +529,18 @@ pub fn run(start: State, at: Option<(i32, i32)>) -> (State, Switch) {
                     Some(Hit::Card(i)) => {
                         let it = items[i];
                         let was_owned = st.owns(it);
+                        let decor = matches!(it, Card::Decor(_));
                         if st.click(it) {
-                            note = if !was_owned { format!("Đã mua {}!", it.name) } else if st.worn(it) { format!("Đã mặc {}.", it.name) } else { format!("Đã cởi {}.", it.name) };
+                            note = if !was_owned {
+                                format!("Đã mua {}!", it.name())
+                            } else if st.worn(it) {
+                                format!("Đã {} {}.", if decor { "đặt" } else { "mặc" }, it.name())
+                            } else {
+                                format!("Đã {} {}.", if decor { "cất" } else { "cởi" }, it.name())
+                            };
                             pic = preview(&st, box_w, box_h);
                         } else {
-                            note = format!("Chưa đủ xu: cần {} xu.", it.price);
+                            note = format!("Chưa đủ xu: cần {} xu.", it.price());
                         }
                     }
                     None => {}
@@ -505,16 +591,16 @@ mod tests {
     use super::*;
 
     fn state(human: bool, coins: u32) -> State {
-        State { coins, owned: Vec::new(), look: Look::for_gender(false), wear: Wear::default(), human, species: Species::Cat, three_d: false, photo: None }
+        State { coins, owned: Vec::new(), look: Look::for_gender(false), wear: Wear::default(), human, species: Species::Cat, three_d: false, photo: None, decor: Vec::new(), placed: Vec::new() }
     }
 
     #[test]
     fn buying_spends_coins_and_puts_the_item_on() {
         let mut st = state(false, 20);
-        let crown = ITEMS.iter().find(|i| i.id == "head3").unwrap();
+        let crown = Card::Wear(ITEMS.iter().find(|i| i.id == "head3").unwrap());
         assert!(!st.click(crown), "too expensive");
         assert_eq!(st.coins, 20);
-        let bow = ITEMS.iter().find(|i| i.id == "head1").unwrap();
+        let bow = Card::Wear(ITEMS.iter().find(|i| i.id == "head1").unwrap());
         assert!(st.click(bow));
         assert_eq!((st.coins, st.wear.head), (10, 1));
         // Clicking again takes it off; a third click puts it back on for free.
@@ -522,6 +608,20 @@ mod tests {
         assert_eq!((st.coins, st.wear.head), (10, 0));
         assert!(st.click(bow));
         assert_eq!((st.coins, st.wear.head), (10, 1));
+    }
+
+    #[test]
+    fn furniture_is_bought_once_then_put_out_and_away() {
+        let mut st = state(true, 25);
+        st.decor.push(Decor { key: "m/plant".into(), name: "Cây", price: 20, pic: (1, 1, vec![0xFF00_0000]) });
+        let all = st.clone();
+        let plant = *all.cards().last().unwrap();
+        assert!(st.click(plant));
+        assert_eq!((st.coins, st.placed.clone(), st.owned.clone()), (5, vec!["m/plant".to_string()], vec![decor_id("m/plant")]));
+        assert!(st.click(plant));
+        assert!(st.placed.is_empty() && st.coins == 5);
+        assert!(st.click(plant));
+        assert_eq!(st.placed.len(), 1);
     }
 
     #[test]
@@ -571,7 +671,7 @@ mod live {
             if name == "shop_photo" && photo.is_none() {
                 continue;
             }
-            let mut st = State { coins: 37, owned: vec!["hat6".into(), "neck1".into(), "head7".into()], look: Look::for_gender(true), wear: Wear { neck: 1, head: 7, face: 0, coat: 0 }, human, species: Species::Dog, three_d: true, photo };
+            let mut st = State { coins: 37, owned: vec!["hat6".into(), "neck1".into(), "head7".into()], look: Look::for_gender(true), wear: Wear { neck: 1, head: 7, face: 0, coat: 0 }, human, species: Species::Dog, three_d: true, photo, decor: Vec::new(), placed: Vec::new() };
             st.look.hat = 6;
             let h = height();
             let dir = dir.clone();
