@@ -5,7 +5,7 @@ use image::RgbaImage;
 use crate::look::{Look, Wear};
 use crate::voxel;
 
-pub use dress::{dress_photo, photo_picture};
+pub use dress::{dress_photo, dress_sheet, photo_picture};
 
 /// Premultiplied ARGB pixel (the format UpdateLayeredWindow expects). 0 = transparent.
 #[derive(Clone)]
@@ -416,6 +416,11 @@ impl Character {
             c.recolor_cat(wear.coat);
             return c;
         }
+        Character::animal_voxel(sp, size, wear)
+    }
+
+    /// A flat animal rendered from its voxel model, the plain pixel-art cat included.
+    fn animal_voxel(sp: voxel::Species, size: usize, wear: Wear) -> Self {
         let model = sp.model(wear);
         let pose = sp.pose();
         let mut fs = FrameSet::new();
@@ -488,7 +493,6 @@ impl Character {
 
     /// Every pose of a flat figure in one picture (see `SHEET_COLS`), at one pixel per pixel
     /// of its art, each standing on the bottom of its cell, centered. None for 3D figures.
-    #[cfg(test)]
     pub fn sheet(&self) -> Option<RgbaImage> {
         if self.turns() {
             return None;
@@ -535,6 +539,29 @@ impl Character {
             fs.set(k, f);
         }
         Character::finish(fs, self.scale, self.head)
+    }
+
+    /// A flat animal drawn from a pose sheet laid out like its `sheet()`, wearing the hat,
+    /// glasses and neckwear of `wear` over it.
+    pub fn animal_with_sheet(sp: voxel::Species, size: usize, wear: Wear, sheet: &RgbaImage) -> Self {
+        let plain = Wear { coat: wear.coat, ..Wear::default() };
+        let base = Character::animal_2d(sp, size, plain);
+        if !wear.dressed() {
+            return base.with_sheet(sheet);
+        }
+        base.with_sheet(&dress_sheet(sheet, &Character::animal_voxel(sp, 1, plain), &Character::animal_voxel(sp, 1, wear)))
+    }
+
+    /// The pixel person drawn from a pose sheet laid out like `man.png` or `woman.png`, wearing
+    /// the hat, glasses and accessory of `look` over it. Hair and clothes are the sheet's own.
+    pub fn person_with_sheet(size: usize, look: &Look, sheet: &RgbaImage) -> Self {
+        let plain = Look::for_gender(look.female);
+        let worn = Look { hat: look.hat, glasses: look.glasses, accessory: look.accessory, ..plain };
+        let base = Character::person(size, &plain);
+        if worn == plain {
+            return base.with_sheet(sheet);
+        }
+        base.with_sheet(&dress_sheet(sheet, &Character::person(1, &plain), &Character::person(1, &worn)))
     }
 
     /// The figure turns in 3D (otherwise it can only be mirrored).

@@ -37,7 +37,6 @@ pub enum Gesture {
     Peace,
 }
 
-#[cfg(test)]
 impl Gesture {
     pub const ALL: [Gesture; 16] = [
         Gesture::Spread,

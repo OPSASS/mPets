@@ -323,12 +323,58 @@ fn spun(rows: &'static [&'static str], step: usize) -> &'static [&'static str] {
         while out.last().is_some_and(|r| r.bytes().all(|b| b == b'.')) {
             out.pop();
         }
+        let mut trim = 0;
         while out.first().is_some_and(|r| r.bytes().all(|b| b == b'.')) {
             out.remove(0);
+            trim += 1;
         }
         let leaked: Vec<&'static str> = out.into_iter().map(|r| &*Box::leak(r.into_boxed_str())).collect();
-        Box::leak(leaked.into_boxed_slice())
+        let turned: &'static [&'static str] = Box::leak(leaked.into_boxed_slice());
+        crate::mods::items::turned(turned, crate::mods::items::Turn { from: rows, step, size: n, trim });
+        turned
     })
+}
+
+/// The things drawn here a mod may repaint, by file name (without `.png`), with the scenes' furniture.
+pub fn named_art() -> Vec<(String, &'static [&'static str])> {
+    let mut out: Vec<(String, &'static [&'static str])> = [
+        ("bowl_full", BOWL_FULL),
+        ("bowl_half", BOWL_HALF),
+        ("bowl_empty", BOWL_EMPTY),
+        ("ball", BALL),
+        ("yarn", YARN),
+        ("yarn_string", TOY),
+        ("toy_mouse", TOY_MOUSE),
+        ("bone", BONE),
+        ("carrot", CARROT),
+        ("cricket", CRICKET),
+        ("crumb", CRUMB),
+        ("laptop", LAPTOP),
+        ("poop", POOP),
+        ("poop_stink_0", POOP_STINK[0]),
+        ("poop_stink_1", POOP_STINK[1]),
+        ("cursor", CURSOR),
+        ("gift_0", GIFTS[0]),
+        ("gift_1", GIFTS[1]),
+        ("gift_2", GIFTS[2]),
+        ("wc_free", WC_FREE),
+        ("wc_busy", WC_BUSY),
+        ("bin_closed", BIN_CLOSED),
+        ("bin_open", BIN_OPEN),
+        ("broom", BROOM),
+        ("laser_pen", LASER_PEN_UP),
+        ("laser_dot", LASER_DOT),
+        ("puddle_new", PUDDLE_NEW),
+        ("puddle", PUDDLE),
+        ("puddle_dry", PUDDLE_DRY),
+        ("hole", HOLE),
+        ("hole_fade", HOLE_FADE),
+    ]
+    .into_iter()
+    .map(|(n, r)| (n.to_string(), r))
+    .collect();
+    out.extend(crate::scene::named_art());
+    out
 }
 
 pub struct Ball {

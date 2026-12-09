@@ -207,6 +207,116 @@ pub fn cut_out(img: &RgbaImage) -> Result<RgbaImage, String> {
     Ok(out)
 }
 
+/// Biggest side a picture of a whole pose sheet is worked on at.
+const POSE_SHEET_MAX: u32 = 2400;
+
+/// Turns a picture of a whole pose sheet (redrawn by an AI over `template`, at any size, on a
+/// plain background) into a sheet laid out exactly like `template`: each pose is cut from
+/// where the template has its cell, shrunk by the same factor as all the others and stood on
+/// the bottom of its cell. Cells left empty keep the built-in pose.
+pub fn import_pose_sheet(src: &Path, template: &RgbaImage) -> Result<RgbaImage, String> {
+    let img = image::open(src).map_err(|e| format!("Không đọc được ảnh: {e}"))?.to_rgba8();
+    let (w0, h0) = img.dimensions();
+    let k = (POSE_SHEET_MAX as f32 / w0.max(h0) as f32).min(1.0);
+    let img = if k < 1.0 { imageops::resize(&img, ((w0 as f32 * k) as u32).max(1), ((h0 as f32 * k) as u32).max(1), imageops::FilterType::Triangle) } else { img };
+    pose_sheet_from(&img, template)
+}
+
+fn pose_sheet_from(img: &RgbaImage, template: &RgbaImage) -> Result<RgbaImage, String> {
+    use crate::character::{KEY_COUNT, SHEET_COLS};
+    let (w, h) = (img.width() as usize, img.height() as usize);
+    let see_through = img.pixels().filter(|p| p[3] < 200).count() > w * h / 50;
+    let mask: Vec<u8> = if see_through { img.pixels().map(|p| p[3]).collect() } else { remove_background(img) };
+    let on = |x: usize, y: usize| mask[y * w + x] >= 128 && img.get_pixel(x as u32, y as u32)[3] >= 128;
+    let bounds = |w: usize, h: usize, on: &dyn Fn(usize, usize) -> bool| {
+        let (mut x0, mut y0, mut x1, mut y1) = (usize::MAX, usize::MAX, 0, 0);
+        for y in 0..h {
+            for x in 0..w {
+                if on(x, y) {
+                    (x0, y0, x1, y1) = (x0.min(x), y0.min(y), x1.max(x + 1), y1.max(y + 1));
+                }
+            }
+        }
+        (x1 > x0).then_some((x0 as f32, y0 as f32, x1 as f32, y1 as f32))
+    };
+    let lost = "Không thấy các dáng trên ảnh. Ảnh cần nền trơn một màu (trắng là tốt nhất) và đủ 12 cột x 6 hàng như ảnh mẫu.";
+    let a = bounds(w, h, &on).ok_or(lost)?;
+    let (tw, th) = (template.width() as usize, template.height() as usize);
+    let t = bounds(tw, th, &|x, y| template.get_pixel(x as u32, y as u32)[3] > 0).ok_or(lost)?;
+    // AI px per template px, across and down.
+    let (sx, sy) = ((a.2 - a.0) / (t.2 - t.0), (a.3 - a.1) / (t.3 - t.1));
+    if sx.max(sy) / sx.min(sy) > 1.6 {
+        return Err("Bố cục ảnh khác xa ảnh mẫu. Cần đúng 12 cột x 6 hàng, mỗi ô một dáng, giữ khoảng trắng quanh mỗi dáng.".into());
+    }
+    let k = (sx + sy) / 2.0;
+    let rows = KEY_COUNT.div_ceil(SHEET_COLS);
+    let (cw, ch) = (tw / SHEET_COLS, th / rows);
+    let mut out = RgbaImage::new(tw as u32, th as u32);
+    let mut filled = 0;
+    for i in 0..KEY_COUNT {
+        let (cx, cy) = ((i % SHEET_COLS) * cw, (i / SHEET_COLS) * ch);
+        let to_ai = |x: f32, y: f32| (a.0 + (x - t.0) * sx, a.1 + (y - t.1) * sy);
+        let (ax0, ay0) = to_ai(cx as f32, cy as f32);
+        let (ax1, ay1) = to_ai((cx + cw) as f32, (cy + ch) as f32);
+        let (ax0, ay0) = (ax0.max(0.0) as usize, ay0.max(0.0) as usize);
+        let (ax1, ay1) = ((ax1.max(0.0) as usize).min(w), (ay1.max(0.0) as usize).min(h));
+        let Some(b) = bounds(ax1.saturating_sub(ax0), ay1.saturating_sub(ay0), &|x, y| on(ax0 + x, ay0 + y)) else { continue };
+        let b = (b.0 + ax0 as f32, b.1 + ay0 as f32, b.2 + ax0 as f32, b.3 + ay0 as f32);
+        let (bw, bh) = (b.2 - b.0, b.3 - b.1);
+        // Specks and stray marks are not a pose.
+        if bw * bh < (cw * ch) as f32 * k * k / 40.0 {
+            continue;
+        }
+        // One factor for every pose keeps their sizes true to each other; a pose drawn too big
+        // for its cell is shrunk to fit.
+        let kk = k.max(bw / (cw as f32 - 2.0)).max(bh / (ch as f32 - 1.0));
+        let (ow, oh) = (((bw / kk).ceil() as usize).max(1), ((bh / kk).ceil() as usize).max(1));
+        // Where across its cell the AI drew it (a pose may stand off the middle, as the
+        // template has it), feet on the bottom of the cell.
+        let left = ((b.0 + b.2) / 2.0 - a.0) / sx + t.0 - ow as f32 / 2.0;
+        let dx = (left.round().max(cx as f32) as usize).min(cx + cw - ow.min(cw));
+        let dy = cy + ch - oh.min(ch);
+        for oy in 0..oh.min(ch) {
+            for ox in 0..ow.min(cw) {
+                let (fx0, fy0) = (b.0 + ox as f32 * kk, b.1 + oy as f32 * kk);
+                let (x0, y0) = (fx0 as usize, fy0 as usize);
+                let (x1, y1) = (((fx0 + kk) as usize).max(x0 + 1).min(w), ((fy0 + kk) as usize).max(y0 + 1).min(h));
+                let (mut sum, mut cover, mut n) = ([0f32; 3], 0f32, 0f32);
+                for y in y0..y1 {
+                    for x in x0..x1 {
+                        n += 1.0;
+                        if on(x, y) {
+                            let p = img.get_pixel(x as u32, y as u32);
+                            for c in 0..3 {
+                                sum[c] += p[c] as f32;
+                            }
+                            cover += 1.0;
+                        }
+                    }
+                }
+                // Hard edges, as pixel art has: a dot is either the figure or background.
+                if n > 0.0 && cover / n >= 0.45 {
+                    let c = |i: usize| (sum[i] / cover).round() as u8;
+                    out.put_pixel((dx + ox) as u32, (dy + oy) as u32, Rgba([c(0), c(1), c(2), 255]));
+                }
+            }
+        }
+        filled += 1;
+    }
+    if filled < KEY_COUNT / 4 {
+        return Err(format!("Chỉ tìm thấy {filled} dáng trên ảnh. Cần ảnh đủ 12 cột x 6 hàng như ảnh mẫu."));
+    }
+    Ok(out)
+}
+
+/// The template of a pose sheet as AI image tools read it best: `zoom` times bigger, on white.
+pub fn pose_sheet_for_ai(template: &RgbaImage, zoom: u32) -> RgbaImage {
+    let big = imageops::resize(template, template.width() * zoom, template.height() * zoom, imageops::FilterType::Nearest);
+    let mut out = RgbaImage::from_pixel(big.width(), big.height(), Rgba([255, 255, 255, 255]));
+    imageops::overlay(&mut out, &big, 0, 0);
+    out
+}
+
 fn rgb(p: &Rgba<u8>) -> [f32; 3] {
     [p[0] as f32, p[1] as f32, p[2] as f32]
 }
@@ -398,6 +508,44 @@ fn keep_main_parts(mask: &mut [u8], w: usize, h: usize) {
                 mask[i] = 0;
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod pose_sheets {
+    use super::*;
+
+    #[test]
+    fn a_redrawn_sheet_comes_back_in_the_template_layout() {
+        for base in crate::mods::Base::ALL {
+            let template = base.template();
+            // As an AI might hand it back: bigger, on white, with a margin round it.
+            let big = pose_sheet_for_ai(&template, 4);
+            let mut ai = RgbaImage::from_pixel(big.width() + 60, big.height() + 40, Rgba([250, 250, 250, 255]));
+            imageops::overlay(&mut ai, &big, 30, 20);
+            let back = pose_sheet_from(&ai, &template).unwrap();
+            if let Ok(dir) = std::env::var("MPETS_PREVIEW") {
+                back.save(format!("{dir}/back_{}.png", base.file())).unwrap();
+            }
+            assert_eq!(back.dimensions(), template.dimensions());
+            let same = back.pixels().zip(template.pixels()).filter(|(a, b)| (a[3] > 0) == (b[3] > 0)).count();
+            let all = (template.width() * template.height()) as usize;
+            assert!(same * 100 >= all * 97, "{base:?}: {same} of {all}");
+        }
+    }
+
+    #[test]
+    fn a_picture_that_is_not_a_sheet_is_refused() {
+        let template = crate::mods::Base::ALL[2].template();
+        let blank = RgbaImage::from_pixel(800, 400, Rgba([255, 255, 255, 255]));
+        assert!(pose_sheet_from(&blank, &template).is_err());
+        let mut one = blank.clone();
+        for y in 100..300 {
+            for x in 300..500 {
+                one.put_pixel(x, y, Rgba([200, 80, 40, 255]));
+            }
+        }
+        assert!(pose_sheet_from(&one, &template).is_err());
     }
 }
 

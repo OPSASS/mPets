@@ -5,6 +5,7 @@ use windows_sys::Win32::Foundation::RECT;
 use windows_sys::Win32::Graphics::Gdi::{HDC, HFONT};
 
 use crate::character::{Character, Key};
+use crate::mods::Base;
 use crate::setup::{blend, BG, GREEN, GREEN_D, INK, PINK, PINK_D, PINK_L, RED, SKY, SKY_D, SOFT, WHITE, YELLOW, YELLOW_D};
 use crate::win::{self, Dib, EvKind, PetWindow, WinKind};
 
@@ -14,6 +15,8 @@ pub struct Request {
     /// The image is a turnaround sheet with 4 or 8 views.
     pub three_d: bool,
     pub human: bool,
+    /// A whole pose sheet of this built-in figure, redrawn by an AI over its template.
+    pub sheet: Option<Base>,
 }
 
 /// Window width in pixel-art units; the height follows the content.
@@ -63,7 +66,28 @@ fn prompt(three_d: bool, human: bool, real: bool) -> String {
     }
 }
 
+/// Asks an AI image tool to redraw a figure's pose sheet (attached) as the user's own character.
+fn sheet_prompt(base: Base) -> String {
+    let who = base.english();
+    format!(
+        "I attached a pixel-art sprite sheet of a {who} in 72 poses, laid out in a grid of 12 columns and 6 rows. Redraw this whole sheet as my own {who} character. If I attached another photo, make the character look like it. Keep exactly the same grid of 12 columns and 6 rows in the same order, and keep the same pose, size, facing direction and place in every cell, each figure standing on the bottom of its cell. Pixel-art game sprite style with a dark outline and the same proportions as the sheet. Every pose separate, with white space around it. Plain pure white background, no grid lines, no text, no numbers, no shadows."
+    )
+}
+
+/// Saves `base`'s pose sheet, made big on white for AI tools, in the user's Downloads folder
+/// and shows it in Explorer.
+fn save_sample(base: Base) -> Result<std::path::PathBuf, String> {
+    let downloads = std::env::var_os("USERPROFILE").map(|h| PathBuf::from(h).join("Downloads")).filter(|d| d.is_dir()).unwrap_or_else(crate::config::data_dir);
+    let path = downloads.join(format!("mpets-mau-{}.png", base.file()));
+    crate::builder::pose_sheet_for_ai(&base.template(), 4).save(&path).map_err(|e| format!("Không lưu được ảnh mẫu: {e}"))?;
+    let _ = std::process::Command::new("explorer").arg(format!("/select,{}", path.display())).spawn();
+    Ok(path)
+}
+
 const STEP1: &str = "1. Chép câu lệnh (prompt) cho AI:";
+const STEP1_SHEET: &str = "1. Tải ảnh mẫu dáng và chép câu lệnh cho AI:";
+const STEP2_SHEET: &str = "2. Mở trang tạo ảnh, đính kèm ảnh mẫu vừa tải (thêm ảnh thật nếu muốn giống), dán câu lệnh (Ctrl+V) rồi gửi.";
+const NOTE_SHEET: &str = "AI vẽ lại 72 dáng theo ảnh mẫu, giữ 12 cột x 6 hàng trên nền trắng. Ô nào vẽ hỏng thì tô trắng, MPets dùng dáng gốc cho ô đó.";
 const STEP2: &str = "2. Mở trang tạo ảnh, dán câu lệnh (Ctrl+V) rồi gửi. Gửi kèm ảnh thật để giống hơn.";
 const STEP3: &str = "3. AI vẽ xong: bấm vào ảnh rồi nút Tải xuống (hoặc chuột phải → Lưu ảnh) để lưu về máy.";
 const NOTE_2D: &str = "Ảnh cần 1 nhân vật đứng nghiêng, nền trắng. Dáng chuẩn: tay buông hở khỏi thân, hai chân hơi dang, mắt mở, không cầm đồ.";
@@ -73,7 +97,9 @@ type Rect = (i32, i32, i32, i32);
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Hit {
-    Tab(bool),
+    Tab(u8),
+    Base(usize),
+    Sample,
     Kind(bool),
     Style(bool),
     Copy,
@@ -86,7 +112,9 @@ enum Hit {
 
 /// Positions of everything, worked out from the measured text so nothing overlaps or is cut.
 struct Layout {
-    tabs: [Rect; 2],
+    tabs: [Rect; 3],
+    bases: [Rect; 7],
+    sample: Rect,
     kinds: [Rect; 2],
     styles: [Rect; 2],
     step1: Rect,
@@ -112,22 +140,25 @@ impl Layout {
     fn new(dc: HDC, f: &Fonts) -> Self {
         let tall = |s: &str, font: HFONT, w: i32| win::measure_text(dc, font, s, w).1;
         let full = W - 24;
-        let tabs = [(12, 44, 70, 18), (86, 44, 70, 18)];
+        let tabs = [(12, 44, 42, 18), (58, 44, 42, 18), (104, 44, 84, 18)];
+        let bases = std::array::from_fn(|i| (12 + i as i32 * 45, 66, 43, 18));
         let kinds = [(196, 44, 64, 18), (264, 44, 64, 18)];
         let styles = [(196, 66, 64, 18), (264, 66, 64, 18)];
         let mut y = 92;
-        let step1 = (12, y, full, tall(STEP1, f.bold, full));
+        let step1 = (12, y, full, tall(STEP1, f.bold, full).max(tall(STEP1_SHEET, f.bold, full)));
         y += step1.3 + 3;
         let text_w = full - 8;
-        let prompt_h = (0..8).map(|i| tall(&prompt(i & 1 != 0, i & 2 != 0, i & 4 != 0), f.small, text_w)).max().unwrap_or(60) + 8;
+        let sheets = Base::ALL.iter().map(|&b| tall(&sheet_prompt(b), f.small, text_w));
+        let prompt_h = (0..8).map(|i| tall(&prompt(i & 1 != 0, i & 2 != 0, i & 4 != 0), f.small, text_w)).chain(sheets).max().unwrap_or(60) + 8;
         let prompt = (12, y, full, prompt_h);
         y += prompt_h + 6;
         let copy = (W - 104, y, 92, 18);
+        let sample = (W - 104, y + 22, 92, 18);
         let note_w = copy.0 - 16;
-        let note_h = tall(NOTE_2D, f.font, note_w).max(tall(NOTE_3D, f.font, note_w));
+        let note_h = [NOTE_2D, NOTE_3D, NOTE_SHEET].iter().map(|n| tall(n, f.font, note_w)).max().unwrap_or(0);
         let note = (12, y, note_w, note_h);
-        y += note_h.max(copy.3 + 2) + 8;
-        let step2 = (12, y, full, tall(STEP2, f.bold, full));
+        y += note_h.max(sample.1 + sample.3 + 2 - y) + 8;
+        let step2 = (12, y, full, tall(STEP2, f.bold, full).max(tall(STEP2_SHEET, f.bold, full)));
         y += step2.3 + 4;
         let chatgpt = (12, y, 96, 20);
         let gemini = (114, y, 96, 20);
@@ -136,10 +167,11 @@ impl Layout {
         y += step3.3 + 8;
         let pick = (12, y, full, 24);
         let h = (y + 24 + 12).min(MAX_H);
-        Layout { tabs, kinds, styles, step1, prompt, note, copy, step2, chatgpt, gemini, step3, pick, h }
+        Layout { tabs, bases, sample, kinds, styles, step1, prompt, note, copy, step2, chatgpt, gemini, step3, pick, h }
     }
 
-    fn hit(&self, x: i32, y: i32) -> Option<Hit> {
+    /// What is under (x, y); `sheet` = the pose sheet tab is open, which has its own controls.
+    fn hit(&self, x: i32, y: i32, sheet: bool) -> Option<Hit> {
         if inside((W - 22, 7, 15, 15), x, y) {
             return Some(Hit::Close);
         }
@@ -148,8 +180,20 @@ impl Layout {
         }
         for (i, r) in self.tabs.iter().enumerate() {
             if inside(*r, x, y) {
-                return Some(Hit::Tab(i == 1));
+                return Some(Hit::Tab(i as u8));
             }
+        }
+        if sheet {
+            if let Some(i) = self.bases.iter().position(|r| inside(*r, x, y)) {
+                return Some(Hit::Base(i));
+            }
+            if inside(self.sample, x, y) {
+                return Some(Hit::Sample);
+            }
+            return [(self.copy, Hit::Copy), (self.chatgpt, Hit::ChatGpt), (self.gemini, Hit::Gemini), (self.pick, Hit::Pick)]
+                .into_iter()
+                .find(|(r, _)| inside(*r, x, y))
+                .map(|(_, h)| h);
         }
         for (i, r) in self.kinds.iter().enumerate() {
             if inside(*r, x, y) {
@@ -191,9 +235,19 @@ struct Ui {
 
 struct State {
     three_d: bool,
+    /// The pose sheet tab is open (`base` picks the figure).
+    sheet: bool,
+    base: usize,
     human: bool,
     real: bool,
     copied: Option<Instant>,
+    saved: Option<Instant>,
+}
+
+impl State {
+    fn prompt(&self) -> String {
+        if self.sheet { sheet_prompt(Base::ALL[self.base]) } else { prompt(self.three_d, self.human, self.real) }
+    }
 }
 
 impl Ui {
@@ -247,16 +301,24 @@ impl Ui {
             }
             Ui::panel(px, (W - 22, 7, 15, 15), if hover == Some(Hit::Close) { RED } else { PINK_L }, INK, None);
             for (i, r) in l.tabs.iter().enumerate() {
-                let on = st.three_d == (i == 1);
+                let on = tab_of(st) == i;
                 Ui::panel(px, *r, if on { YELLOW } else { WHITE }, INK, Some(if on { YELLOW_D } else { 0xE8D8B8 }));
             }
-            for (i, r) in l.kinds.iter().enumerate() {
-                let on = st.human == (i == 0);
-                Ui::panel(px, *r, if on { SKY_D } else { WHITE }, if on { INK } else { SOFT }, None);
-            }
-            for (i, r) in l.styles.iter().enumerate() {
-                let on = st.real == (i == 1);
-                Ui::panel(px, *r, if on { PINK_L } else { WHITE }, if on { INK } else { SOFT }, None);
+            if st.sheet {
+                for (i, r) in l.bases.iter().enumerate() {
+                    let on = st.base == i;
+                    Ui::panel(px, *r, if on { SKY_D } else { WHITE }, if on { INK } else { SOFT }, None);
+                }
+                Ui::button(px, l.sample, PINK_L, 0xFFE0EE, PINK_D, hover == Some(Hit::Sample));
+            } else {
+                for (i, r) in l.kinds.iter().enumerate() {
+                    let on = st.human == (i == 0);
+                    Ui::panel(px, *r, if on { SKY_D } else { WHITE }, if on { INK } else { SOFT }, None);
+                }
+                for (i, r) in l.styles.iter().enumerate() {
+                    let on = st.real == (i == 1);
+                    Ui::panel(px, *r, if on { PINK_L } else { WHITE }, if on { INK } else { SOFT }, None);
+                }
             }
             Ui::panel(px, l.prompt, WHITE, INK, Some(0xE8D8B8));
             Ui::button(px, l.copy, YELLOW, 0xFFE590, YELLOW_D, hover == Some(Hit::Copy));
@@ -271,19 +333,29 @@ impl Ui {
         self.text("×", (W - 18, 6, 12, 14), bold, INK);
         self.center("2D", l.tabs[0], bold, INK);
         self.center("3D", l.tabs[1], bold, INK);
-        self.center("Người", l.kinds[0], font, INK);
-        self.center("Thú cưng", l.kinds[1], font, INK);
-        self.text("Kiểu nhân vật:", (100, 69, 94, 14), font, INK);
-        self.center("Chibi", l.styles[0], font, INK);
-        self.center("Thật", l.styles[1], font, INK);
-        self.text(STEP1, l.step1, bold, INK);
+        self.center("Bảng dáng", l.tabs[2], bold, INK);
+        if st.sheet {
+            for (r, b) in l.bases.iter().zip(Base::ALL) {
+                self.center(b.label(), *r, font, INK);
+            }
+            let saved = st.saved.is_some_and(|t| t.elapsed() < Duration::from_secs(2));
+            let s = l.sample;
+            self.center(if saved { "ĐÃ LƯU!" } else { "TẢI MẪU" }, (s.0, s.1, s.2, s.3 - 2), bold, INK);
+        } else {
+            self.center("Người", l.kinds[0], font, INK);
+            self.center("Thú cưng", l.kinds[1], font, INK);
+            self.text("Kiểu nhân vật:", (100, 69, 94, 14), font, INK);
+            self.center("Chibi", l.styles[0], font, INK);
+            self.center("Thật", l.styles[1], font, INK);
+        }
+        self.text(if st.sheet { STEP1_SHEET } else { STEP1 }, l.step1, bold, INK);
         let pr = l.prompt;
-        self.text(&prompt(st.three_d, st.human, st.real), (pr.0 + 4, pr.1 + 4, pr.2 - 8, pr.3 - 6), small, INK);
+        self.text(&st.prompt(), (pr.0 + 4, pr.1 + 4, pr.2 - 8, pr.3 - 6), small, INK);
         let copied = st.copied.is_some_and(|t| t.elapsed() < Duration::from_secs(2));
         let c = l.copy;
         self.center(if copied { "ĐÃ CHÉP!" } else { "SAO CHÉP" }, (c.0, c.1, c.2, c.3 - 2), bold, INK);
-        self.text(if st.three_d { NOTE_3D } else { NOTE_2D }, l.note, font, SOFT);
-        self.text(STEP2, l.step2, bold, INK);
+        self.text(if st.sheet { NOTE_SHEET } else if st.three_d { NOTE_3D } else { NOTE_2D }, l.note, font, SOFT);
+        self.text(if st.sheet { STEP2_SHEET } else { STEP2 }, l.step2, bold, INK);
         for (r, s) in [(l.chatgpt, "ChatGPT"), (l.gemini, "Gemini")] {
             self.center(s, (r.0, r.1, r.2, r.3 - 2), bold, INK);
         }
@@ -313,12 +385,21 @@ impl Ui {
     }
 }
 
-/// The "create a character with AI" window. Returns the downloaded image the user picked.
-pub fn run(human: bool) -> Option<Request> {
-    run_tab(human, false)
+fn tab_of(st: &State) -> usize {
+    if st.sheet {
+        2
+    } else {
+        st.three_d as usize
+    }
 }
 
-fn run_tab(human: bool, three_d: bool) -> Option<Request> {
+/// The "create a character with AI" window. Returns the downloaded image the user picked.
+/// `base` is the figure the pose sheet tab starts on (the pet's own).
+pub fn run(human: bool, base: Base) -> Option<Request> {
+    run_tab(human, 0, base)
+}
+
+fn run_tab(human: bool, tab: u8, base: Base) -> Option<Request> {
     let dib = Dib::new(W, MAX_H);
     let f = Fonts {
         font: win::pixel_font(10, false),
@@ -337,7 +418,8 @@ fn run_tab(human: bool, three_d: bool) -> Option<Request> {
     let hwnd = window.hwnd as usize;
     let logo = Character::cat(0).mini(Key::Happy, 28 * p as usize);
     let mut ui = Ui { win: window, dib, p, f, lay, logo };
-    let mut st = State { three_d, human, real: false, copied: None };
+    let base = Base::ALL.iter().position(|&b| b == base).unwrap_or(0);
+    let mut st = State { three_d: tab == 1, sheet: tab == 2, base, human, real: false, copied: None, saved: None };
     let mut others = Vec::new();
     let mut drag: Option<(f32, f32)> = None;
     let mut hover = None;
@@ -358,14 +440,22 @@ fn run_tab(human: bool, three_d: bool) -> Option<Request> {
             }
             dirty = true;
             match ev.kind {
-                EvKind::LDown => match ui.lay.hit(ux, uy) {
+                EvKind::LDown => match ui.lay.hit(ux, uy, st.sheet) {
                     Some(Hit::Header) => drag = Some((c.0 - wx as f32, c.1 - wy as f32)),
                     Some(Hit::Close) => done = Some(None),
-                    Some(Hit::Tab(t)) => st.three_d = t,
+                    Some(Hit::Tab(t)) => {
+                        st.sheet = t == 2;
+                        st.three_d = t == 1;
+                    }
+                    Some(Hit::Base(i)) => st.base = i,
+                    Some(Hit::Sample) => match save_sample(Base::ALL[st.base]) {
+                        Ok(_) => st.saved = Some(Instant::now()),
+                        Err(e) => win::message(ui.win.hwnd, &e),
+                    },
                     Some(Hit::Kind(h)) => st.human = h,
                     Some(Hit::Style(r)) => st.real = r,
                     Some(Hit::Copy) => {
-                        if win::set_clipboard_text(&prompt(st.three_d, st.human, st.real)) {
+                        if win::set_clipboard_text(&st.prompt()) {
                             st.copied = Some(Instant::now());
                         }
                     }
@@ -373,7 +463,8 @@ fn run_tab(human: bool, three_d: bool) -> Option<Request> {
                     Some(Hit::Gemini) => win::open_url(GEMINI),
                     Some(Hit::Pick) => {
                         if let Some(path) = win::open_image_dialog(ui.win.hwnd) {
-                            done = Some(Some(Request { path, three_d: st.three_d, human: st.human }));
+                            let sheet = st.sheet.then(|| Base::ALL[st.base]);
+                            done = Some(Some(Request { path, three_d: st.three_d && !st.sheet, human: st.human, sheet }));
                         }
                     }
                     None => {}
@@ -393,13 +484,17 @@ fn run_tab(human: bool, three_d: bool) -> Option<Request> {
         if let Some(r) = done {
             break r;
         }
-        let h = ui.lay.hit(ux, uy).filter(|h| *h != Hit::Header);
+        let h = ui.lay.hit(ux, uy, st.sheet).filter(|h| *h != Hit::Header);
         if h != hover {
             hover = h;
             dirty = true;
         }
         if st.copied.is_some_and(|t| t.elapsed() > Duration::from_secs(2)) {
             st.copied = None;
+            dirty = true;
+        }
+        if st.saved.is_some_and(|t| t.elapsed() > Duration::from_secs(2)) {
+            st.saved = None;
             dirty = true;
         }
         if dirty {
@@ -445,12 +540,20 @@ mod tests {
         }
         assert!(l.copy.1 + l.copy.3 <= l.step2.1);
         assert!(l.pick.1 + l.pick.3 < l.h);
-        for (r, h) in [(l.copy, Hit::Copy), (l.chatgpt, Hit::ChatGpt), (l.gemini, Hit::Gemini), (l.pick, Hit::Pick)] {
-            assert_eq!(l.hit(r.0 + r.2 / 2, r.1 + r.3 / 2), Some(h));
+        for sheet in [false, true] {
+            for (r, h) in [(l.copy, Hit::Copy), (l.chatgpt, Hit::ChatGpt), (l.gemini, Hit::Gemini), (l.pick, Hit::Pick)] {
+                assert_eq!(l.hit(r.0 + r.2 / 2, r.1 + r.3 / 2, sheet), Some(h));
+            }
         }
-        assert_eq!(l.hit(l.tabs[1].0 + 5, l.tabs[1].1 + 5), Some(Hit::Tab(true)));
-        assert_eq!(l.hit(l.kinds[1].0 + 5, l.kinds[1].1 + 5), Some(Hit::Kind(false)));
-        assert_eq!(l.hit(l.styles[1].0 + 5, l.styles[1].1 + 5), Some(Hit::Style(true)));
+        assert_eq!(l.hit(l.tabs[1].0 + 5, l.tabs[1].1 + 5, false), Some(Hit::Tab(1)));
+        assert_eq!(l.hit(l.tabs[2].0 + 5, l.tabs[2].1 + 5, false), Some(Hit::Tab(2)));
+        assert_eq!(l.hit(l.kinds[1].0 + 5, l.kinds[1].1 + 5, false), Some(Hit::Kind(false)));
+        assert_eq!(l.hit(l.styles[1].0 + 5, l.styles[1].1 + 5, false), Some(Hit::Style(true)));
+        assert_eq!(l.hit(l.bases[6].0 + 5, l.bases[6].1 + 5, true), Some(Hit::Base(6)));
+        assert_eq!(l.hit(l.sample.0 + 5, l.sample.1 + 5, true), Some(Hit::Sample));
+        assert!(l.copy.1 + l.copy.3 <= l.sample.1 && l.sample.1 + l.sample.3 <= l.step2.1);
+        assert!(l.bases.iter().all(|r| r.0 + r.2 <= W - 12 && r.1 + r.3 <= l.step1.1));
+        assert!(l.tabs[2].0 + l.tabs[2].2 <= l.kinds[0].0);
         assert!(l.styles[0].1 + l.styles[0].3 <= l.step1.1);
     }
 
@@ -466,7 +569,7 @@ mod tests {
         }
         let dib = Dib::new(W, MAX_H);
         let h = Layout::new(dib.dc(), &fonts()).h;
-        for (name, three_d) in [("import_2d", false), ("import_3d", true)] {
+        for (name, tab) in [("import_2d", 0u8), ("import_3d", 1), ("import_sheet", 2)] {
             let dir = dir.clone();
             let shot = std::thread::spawn(move || {
                 std::thread::sleep(Duration::from_millis(1200));
@@ -489,7 +592,7 @@ mod tests {
                     keybd_event(VK_ESCAPE as u8, 0, KEYEVENTF_KEYUP, 0);
                 }
             });
-            assert!(run_tab(true, three_d).is_none());
+            assert!(run_tab(true, tab, Base::ALL[2]).is_none());
             shot.join().unwrap();
         }
     }

@@ -1,8 +1,11 @@
 pub mod art;
+pub mod atlas;
 #[cfg(test)]
 mod export;
+pub mod items;
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use image::RgbaImage;
@@ -14,6 +17,92 @@ use crate::voxel::Species;
 pub enum Base {
     Animal(Species),
     Person { female: bool },
+}
+
+impl Base {
+    /// Every built-in figure with a pose sheet, in the order the menus show them.
+    pub const ALL: [Base; 7] = [
+        Base::Person { female: false },
+        Base::Person { female: true },
+        Base::Animal(Species::Cat),
+        Base::Animal(Species::Dog),
+        Base::Animal(Species::Rabbit),
+        Base::Animal(Species::Lizard),
+        Base::Animal(Species::Roach),
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Base::Person { female: false } => "Nam",
+            Base::Person { female: true } => "Nữ",
+            Base::Animal(sp) => sp.name(),
+        }
+    }
+
+    /// Its art file name in `pets/`, without `.png`: man, woman, cat...
+    pub fn file(self) -> String {
+        match self {
+            Base::Person { female } => (if female { "woman" } else { "man" }).to_string(),
+            Base::Animal(sp) => art::snake(&format!("{sp:?}")),
+        }
+    }
+
+    /// What it is, in English, for prompts.
+    pub fn english(self) -> &'static str {
+        match self {
+            Base::Person { female: false } => "man",
+            Base::Person { female: true } => "woman",
+            Base::Animal(Species::Cat) => "cat",
+            Base::Animal(Species::Dog) => "dog",
+            Base::Animal(Species::Rabbit) => "rabbit",
+            Base::Animal(Species::Lizard) => "house gecko",
+            Base::Animal(Species::Roach) => "cockroach",
+        }
+    }
+
+    /// Its built-in pose sheet as drawn here, the template a new sheet is drawn over.
+    pub fn template(self) -> RgbaImage {
+        let ch = match self {
+            Base::Person { female } => crate::character::Character::person(1, &crate::look::Look::for_gender(female)),
+            Base::Animal(sp) => crate::character::Character::animal_2d(sp, 1, crate::look::Wear::default()),
+        };
+        ch.sheet().unwrap_or_default()
+    }
+}
+
+/// Folder of the mod the art editor saves the user's own drawings in.
+pub const OWN_MOD: &str = "my-art";
+
+/// The art editor's mod folder, made (with its `mod.txt`) the first time.
+pub fn own_mod_dir() -> PathBuf {
+    let dir = folder().join(OWN_MOD);
+    let _ = std::fs::create_dir_all(&dir);
+    let txt = dir.join("mod.txt");
+    if !txt.exists() {
+        let _ = std::fs::write(&txt, "# Ảnh vẽ trong menu Mod > Chỉnh ảnh mod.
+name = Ảnh của tôi
+author = MPets
+");
+    }
+    dir
+}
+
+/// Folder of the mod that keeps the pose sheets made with AI (see `save_ai_sheet`).
+pub const AI_MOD: &str = "ai-art";
+
+/// Keeps a pose sheet made with AI as `pets/<file>.png` of the AI mod, which replaces that
+/// figure's poses while the mod is on.
+pub fn save_ai_sheet(base: Base, sheet: &RgbaImage) -> Result<(), String> {
+    let dir = folder().join(AI_MOD);
+    std::fs::create_dir_all(dir.join("pets")).map_err(|e| e.to_string())?;
+    let txt = dir.join("mod.txt");
+    if !txt.exists() {
+        std::fs::write(&txt, "# Bảng dáng tạo bằng AI trong cửa sổ Tạo nhân vật bằng AI.
+name = Bảng dáng AI
+author = MPets
+").map_err(|e| e.to_string())?;
+    }
+    sheet.save(dir.join("pets").join(format!("{}.png", base.file()))).map_err(|e| format!("Không lưu được bảng dáng: {e}"))
 }
 
 /// A new character: a sheet of poses laid out like `art/templates/pets`.
@@ -76,13 +165,16 @@ impl Mods {
         self.items.iter().find(|i| i.key == key)
     }
 
-    /// Folders of the mods turned on, where their art files (`hands/`, `pets/`) are looked up.
+    /// Folders of the mods turned on, where their art files (`hands/`, `pets/`, `items/`) are looked up.
     pub fn art_dirs(&self) -> impl Iterator<Item = &Path> {
         self.list.iter().filter(|m| m.on).map(|m| m.dir.as_path())
     }
 }
 
 static CURRENT: Mutex<Option<Arc<Mods>>> = Mutex::new(None);
+
+/// Bumped by `reload`, so art files cached from the mods are looked up again.
+pub static GENERATION: AtomicUsize = AtomicUsize::new(0);
 
 /// Where mods are installed: `%APPDATA%\MPets\mods`, one folder each.
 pub fn folder() -> PathBuf {
@@ -98,6 +190,7 @@ pub fn current() -> Arc<Mods> {
 pub fn reload(off: &[String]) -> Arc<Mods> {
     let m = Arc::new(scan(&folder(), off));
     *CURRENT.lock().unwrap() = Some(m.clone());
+    GENERATION.fetch_add(1, Ordering::Relaxed);
     m
 }
 
@@ -120,12 +213,12 @@ fn leak(s: String) -> &'static str {
 }
 
 /// Lowercase letters, digits, `-` and `_` only, so ids keep the config's lines whole.
-fn clean_id(s: &str) -> String {
+pub(crate) fn clean_id(s: &str) -> String {
     s.trim().to_lowercase().chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' }).collect()
 }
 
 /// `mod.txt`: `key = value` lines, grouped by `[section]` headers; `#` and `;` start comments.
-fn sections(text: &str) -> Vec<(String, Vec<(String, String)>)> {
+pub(crate) fn sections(text: &str) -> Vec<(String, Vec<(String, String)>)> {
     let mut out = vec![(String::new(), Vec::new())];
     for line in text.lines() {
         let line = line.trim().trim_start_matches('\u{feff}');
@@ -143,7 +236,7 @@ fn sections(text: &str) -> Vec<(String, Vec<(String, String)>)> {
     out
 }
 
-fn base_of(v: &str) -> Option<Base> {
+pub(crate) fn base_of(v: &str) -> Option<Base> {
     match v.trim().to_lowercase().as_str() {
         "man" | "nam" => Some(Base::Person { female: false }),
         "woman" | "nu" | "nữ" => Some(Base::Person { female: true }),

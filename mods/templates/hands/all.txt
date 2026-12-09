@@ -1,0 +1,36 @@
+# Vị trí từng ô trong all.png: tên file, x, y, rộng, cao, mã nội dung gốc.
+# Ô nào vẽ lại thì app dùng thay file cùng tên trong thư mục này. Ô giữ nguyên thì bỏ qua.
+# Sửa khung ô bằng menu Mod > Chỉnh ảnh mod của MPets.
+hand_spread.png 1 0 193 193 5408b36840fc7f75
+hand_hi.png 200 0 193 193 97d63132ebf6b856
+hand_fist.png 398 0 193 193 8ce08b9e3572a8f7
+hand_point.png 597 0 193 193 a9452b876b90b0d0
+hand_shush.png 797 0 193 193 dd4a866710d37ea6
+hand_foot.png 1029 0 193 193 86b68fd4dbf20128
+hand_flex.png 1231 0 193 193 c4505382432b8256
+hand_you.png 1430 0 193 193 73956daec71119f2
+hand_finger_heart.png 0 197 193 193 b8f21fa30f7796d1
+hand_ok.png 200 198 193 193 751a4fd845ee3ba1
+hand_thumb_up.png 398 197 193 193 eb5dce14482610d8
+hand_thumb_down.png 599 196 193 193 1789af1aa5099d4f
+hand_back.png 800 198 193 193 9b8972c07e8fb78b
+hand_punch.png 1001 199 193 193 4e41206332d36309
+hand_heart.png 1227 197 193 193 23b024defbd1f2da
+hand_peace.png 1429 197 193 193 22212029112c3439
+paw_spread.png 0 395 193 193 f1eca6d5c4d2b016
+paw_hi.png 200 395 194 194 b8936f52043f3043
+paw_fist.png 398 396 193 193 8ddc872854151dbc
+paw_point.png 596 395 193 193 b6edb085804fe109
+paw_shush.png 795 395 193 193 81af7c4bb88c2dcf
+paw_foot.png 996 395 193 193 9d1ba4751f412e76
+paw_flex.png 1202 395 194 194 925056d4489c45c3
+paw_you.png 1430 395 193 193 75c9024837092b46
+paw_finger_heart.png 0 594 193 193 6230e062ae1eb5d8
+paw_ok.png 198 593 193 193 bec5ddba707c252a
+paw_thumb_up.png 398 594 193 193 9eabcf48f0f01cc3
+paw_thumb_down.png 598 594 193 193 ae4c482651090dfc
+paw_back.png 796 594 193 193 a3ed45bdf5b9c2ec
+paw_punch.png 996 596 193 193 b6a0a7fe34c33f79
+paw_heart.png 1197 594 193 193 68cd95a96b30bb2b
+paw_peace.png 1431 593 193 193 590eac06a7aac190
+flowers.png 1 795 193 193 3b54f84d9625946f

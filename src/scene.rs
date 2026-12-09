@@ -1153,6 +1153,55 @@ impl Scene {
     }
 }
 
+/// The furniture and gear drawn here, by file name (without `.png`), for `items/` art files.
+pub fn named_art() -> Vec<(String, Art)> {
+    let one: [(&str, fn() -> Art); 25] = [
+        ("chair", chair),
+        ("desk", desk),
+        ("desk_lamp", desk_lamp),
+        ("books", books),
+        ("tub", tub),
+        ("table", table),
+        ("plate", plate),
+        ("soup", soup),
+        ("glass", glass),
+        ("chopsticks", chopsticks),
+        ("bed", bed),
+        ("nightstand", nightstand),
+        ("clock", clock),
+        ("basket_back", basket_back),
+        ("basket_front", basket_front),
+        ("basin_back", basin_back),
+        ("basin_front", basin_front),
+        ("mat", mat),
+        ("bike_front", bike_front),
+        ("beanbag", beanbag),
+        ("bags", bags),
+        ("barbell", barbell),
+        ("gamepad", gamepad),
+        ("vanity", vanity),
+        ("makeup", makeup),
+    ];
+    let many: [(&str, fn(usize) -> Art, usize); 11] = [
+        ("laptop_back", laptop_back, 2),
+        ("cup", cup, 3),
+        ("foam", foam, 4),
+        ("curtain", curtain, 7),
+        ("food", food, 8),
+        ("blanket", blanket, 9),
+        ("basin_foam", basin_foam, 4),
+        ("boombox", boombox, 2),
+        ("tv", tv, 6),
+        ("mirror", mirror, 2),
+        ("lamp", lamp, 2),
+    ];
+    let mut out: Vec<(String, Art)> = one.iter().map(|&(n, f)| (n.to_string(), f())).collect();
+    for (name, f, n) in many {
+        out.extend((0..n).map(|i| (format!("{name}_{i}"), f(i))));
+    }
+    out
+}
+
 fn lamp_art(on: bool) -> Art {
     lamp(on as usize)
 }
@@ -1199,7 +1248,7 @@ impl Gear {
 #[cfg(test)]
 mod preview {
     use super::*;
-    use crate::character::{blit_rows, Character, Key};
+    use crate::character::{Character, Key};
 
     fn blend(dst: &mut [u32], dw: usize, dh: usize, src: &[u32], sw: usize, sh: usize, ox: i32, oy: i32, clip_h: usize) {
         for y in 0..sh.min(clip_h) {
@@ -1221,7 +1270,7 @@ mod preview {
         let (w, h) = (v.w * s, v.h * s);
         let mut buf = vec![0u32; w * h];
         for p in &v.parts {
-            blit_rows(&mut buf, w, h, p.rows, p.x * s as i32, p.y * s as i32, s as i32);
+            crate::mods::items::blit(&mut buf, w, h, p.rows, p.x * s as i32, p.y * s as i32, s as i32);
         }
         let (x, y) = ((v.x - w as f32 / 2.0).round() as i32, (v.y - h as f32).round() as i32);
         blend(dst, dw, dh, &buf, w, h, x, y, h);

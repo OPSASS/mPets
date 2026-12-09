@@ -5,7 +5,7 @@ use image::RgbaImage;
 use windows_sys::Win32::Foundation::RECT;
 
 use super::*;
-use crate::character::{blit_rows, Character, Style, KEY_COUNT};
+use crate::character::{Character, Style, KEY_COUNT};
 use crate::look::Look;
 use crate::scene::Layer;
 use crate::world::fake;
@@ -405,7 +405,7 @@ impl<'a> V<'a> {
                 let (w, h) = (v.w * ps, v.h * ps);
                 let mut buf = vec![0u32; w * h];
                 for p in &v.parts {
-                    blit_rows(&mut buf, w, h, p.rows, p.x * ps as i32, p.y * ps as i32, ps as i32);
+                    crate::mods::items::blit(&mut buf, w, h, p.rows, p.x * ps as i32, p.y * ps as i32, ps as i32);
                 }
                 blend(c, &buf, w, h, (v.x - w as f32 / 2.0).round() as i32, (v.y - h as f32).round() as i32, h);
             }

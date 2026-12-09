@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 
 use image::RgbaImage;
 
-use super::art::{snake, unpremultiply};
+use super::art::{snake, unpremultiply, ATLAS, ATLAS_LAYOUT};
 use crate::character::{Character, Key, KEY_COUNT, SHEET_COLS};
 use crate::giant::{self, Gesture, Show};
 
@@ -55,6 +55,13 @@ fn export_icon() {
     std::fs::write(root().join("assets").join("icon.ico"), ico).unwrap();
 }
 
+/// Writes the picture of all the files of folder `set` and its list into `dir`.
+fn write_atlas(dir: &Path, set: &str) {
+    let (atlas, list) = super::atlas::template(set).unwrap();
+    atlas.save(dir.join(ATLAS)).unwrap();
+    std::fs::write(dir.join(ATLAS_LAYOUT), list).unwrap();
+}
+
 /// Writes the templates to draw over into `mods/templates`:
 /// `cargo test export_templates -- --ignored`
 #[test]
@@ -66,13 +73,20 @@ fn export_templates() {
     let (hands, pets) = (dir.join("hands"), dir.join("pets"));
     std::fs::create_dir_all(&hands).unwrap();
     std::fs::create_dir_all(&pets).unwrap();
-    let s = 512.0 / 1.5;
-    let mut shows: Vec<(Show, u32)> = Gesture::ALL.iter().map(|&g| (Show::Hand(g), giant::HAND_SKIN)).collect();
-    shows.extend(Gesture::ALL.iter().map(|&g| (Show::Paw(g), giant::PAW_FUR)));
-    shows.push((Show::Flowers, giant::HAND_SKIN));
-    for (show, skin) in shows {
-        let sp = giant::drawn_sprite(show, skin, s);
-        picture(&sp.px, sp.w, sp.w).save(dir.join(giant::art_name(show).unwrap())).unwrap();
+    // The hands drawn for the app (mods/builtin/hands/all.png) when there are some, else the
+    // ones drawn in code. Each file is 512 px square like the ones drawn in code.
+    match super::atlas::built_in_template("hands") {
+        Some((atlas, list)) => {
+            for c in super::art::parse_layout(&list) {
+                let cell = image::imageops::crop_imm(&atlas, c.x, c.y, c.w, c.h).to_image();
+                image::imageops::resize(&cell, 512, 512, image::imageops::FilterType::Lanczos3).save(hands.join(&c.name)).unwrap();
+            }
+        }
+        None => {
+            for (name, img) in super::atlas::hand_pictures(512.0 / 1.5) {
+                img.save(dir.join(name)).unwrap();
+            }
+        }
     }
     let mut figures: Vec<(String, Character)> = vec![
         ("man".into(), Character::person(1, &Look::for_gender(false))),
@@ -90,6 +104,15 @@ fn export_templates() {
         let _ = writeln!(keys, "{:>2}  row {} col {:>2}  {k:?}", i, i / SHEET_COLS + 1, i % SHEET_COLS + 1);
     }
     std::fs::write(pets.join("poses.txt"), keys).unwrap();
+    let items = dir.join("items");
+    std::fs::create_dir_all(&items).unwrap();
+    for (name, rows) in crate::props::named_art() {
+        super::atlas::rows_picture(rows, 1).save(items.join(format!("{name}.png"))).unwrap();
+    }
+    write_atlas(&items, "items");
+    write_atlas(&hands, "hands");
+    write_atlas(&pets, "pets");
+    let _ = figures;
 }
 
 /// Writes a sample mod (a black cat, a flag gesture, a potted plant) to `mods/examples`:

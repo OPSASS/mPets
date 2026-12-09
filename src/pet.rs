@@ -378,6 +378,14 @@ pub const CARRY_TIME: f32 = 30.0;
 /// How long it runs after the pointer the user snatched back.
 const CHASE_BACK: f32 = 10.0;
 
+/// Speed (vx, vy) that throws something from (x, y) up at `vy` (negative) so that it falls
+/// through (tx, ty).
+fn throw_to(x: f32, y: f32, tx: f32, ty: f32, vy: f32) -> (f32, f32) {
+    let drop = (ty - y).max(0.0);
+    let t = (-vy + (vy * vy + 2.0 * GRAVITY * drop).sqrt()) / GRAVITY;
+    (((tx - x) / t.max(0.1)).clamp(-3000.0, 3000.0), vy)
+}
+
 /// Longest cursor chase/grab in one go (s); then the pet rests from it for a while.
 const CURSOR_PLAY: f32 = 10.0;
 
@@ -1383,6 +1391,11 @@ impl Pet {
         let mut target = if self.facing >= 0.0 { a } else { std::f32::consts::PI - a };
         let base = self.yaw - self.spin;
         if let Some(y) = self.roam_yaw {
+            // Straight up or down the body would sit edge-on, where the smallest sideways wobble
+            // flips the picture: it stays tilted toward the side it faces.
+            const MAX_TILT: f32 = std::f32::consts::FRAC_PI_2 - 0.35;
+            let tilt = y.sin().atan2(y.cos().abs()).clamp(-MAX_TILT, MAX_TILT);
+            let y = if self.facing >= 0.0 { tilt } else { std::f32::consts::PI - tilt };
             // Nearest equivalent angle, so turning takes the short way round.
             target = base + (y - base + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI;
         }
@@ -1450,6 +1463,7 @@ impl Pet {
             }
             Mode::Walk if self.pace > 1.6 => run,
             Mode::Walk | Mode::Carry => walk,
+            Mode::Hunt if !self.swat_moving => Key::Angry,
             Mode::Chase | Mode::Hunt | Mode::Grab => run,
             // Begs sitting: swaying, now and then holding up a paw.
             Mode::Beg => {
@@ -3067,9 +3081,7 @@ impl Pet {
                     let k = (self.run_speed() * dt / d).min(1.0);
                     self.x += dx * k;
                     self.y += dy * k;
-                    if dx.abs() > 0.5 {
-                        self.facing = dx.signum();
-                    }
+                    self.face_move(dx, dy);
                     self.roam_yaw = Some(dy.atan2(dx));
                     self.roam_ground();
                 }
@@ -3195,22 +3207,43 @@ impl Pet {
         let (cx, cy) = inp.cursor;
         let dx = cx - self.x;
         if self.timer <= 0.0 {
+            self.roam_yaw = None;
             self.set_mode(Mode::Idle, 1.0);
             return;
         }
+        self.swat_moving = true;
         let head_lo = self.y - self.body_h * 1.3;
-        if dx.abs() < self.half_w * 0.7 {
-            if cy > head_lo && cy < self.y + 10.0 && !inp.buttons {
-                self.facing = rng.sign();
-                props.cursor = Some(FakeCursor::held(cx, cy));
-                self.sfx(Sfx::Hiss);
-                self.set_mode(Mode::Grab, rng.range(1.2, 2.0));
-                return;
-            }
+        let below_head = dx.abs() < self.half_w * 0.7;
+        if below_head && cy > head_lo && cy < self.y + 10.0 && !inp.buttons {
+            self.roam_yaw = None;
+            self.facing = rng.sign();
+            props.cursor = Some(FakeCursor::held(cx, cy));
+            self.sfx(Sfx::Hiss);
+            self.set_mode(Mode::Grab, rng.range(1.2, 2.0));
+            return;
+        }
+        if self.roam {
+            // Free-roaming: runs straight at the cursor, up and down too.
+            let dy = cy + self.body_h * 0.5 - self.y;
+            let d = dx.hypot(dy).max(1.0);
+            self.path = None;
+            let k = (self.run_speed() * 1.1 * dt / d).min(1.0);
+            self.x += dx * k;
+            self.y += dy * k;
+            self.face_move(dx, dy);
+            self.roam_yaw = Some(dy.atan2(dx));
+            self.roam_ground();
+            return;
+        }
+        if below_head {
             if cy < head_lo && cy > self.y - 330.0 {
                 self.jump_to(cx, cy + self.body_h * 0.6);
-                return;
+            } else {
+                // Straight above out of reach, or below its ledge: glares at it from here
+                // instead of turning back and forth on the spot.
+                self.swat_moving = false;
             }
+            return;
         }
         self.facing = dx.signum();
         let sp = self.run_speed() * 1.1;
@@ -3219,7 +3252,8 @@ impl Pet {
         }
     }
 
-    /// Runs off with the cursor copy, then throws it away.
+    /// Runs off with the cursor copy, then throws it as far as it can: into the bottom corner
+    /// of the screen farthest from it.
     fn do_grab(&mut self, dt: f32, world: &World, props: &mut Props, rng: &mut Rng) {
         let sp = self.run_speed() * 0.8;
         if !self.walk_step(sp, dt, world, rng, 0.0) {
@@ -3227,7 +3261,16 @@ impl Pet {
         }
         if self.timer <= 0.0 {
             if let Some(c) = &mut props.cursor {
-                c.throw(self.facing * rng.range(500.0, 800.0), -rng.range(400.0, 650.0));
+                let (vx, vy) = match world.monitor_at(c.x as i32, c.y as i32) {
+                    Some(m) => {
+                        let (l, r) = (m.work.left as f32 + 12.0, m.work.right as f32 - 24.0);
+                        let tx = if c.x - l > r - c.x { l } else { r };
+                        self.facing = (tx - self.x).signum();
+                        throw_to(c.x, c.y, tx, m.work.bottom as f32, -rng.range(650.0, 900.0))
+                    }
+                    None => (self.facing * rng.range(500.0, 800.0), -rng.range(400.0, 650.0)),
+                };
+                c.throw(vx, vy);
             }
             self.sfx(Sfx::Drop);
             self.needs.bump(12.0); // anger vented
@@ -3492,6 +3535,14 @@ impl Pet {
         matches!(self.social(), Some(Social::Lead(Outing::Dog) | Social::Tag(Outing::Dog)))
     }
 
+    /// Faces the way it moves (dx, dy), but keeps its side while the move is nearly straight up
+    /// or down, so it does not flip back and forth.
+    fn face_move(&mut self, dx: f32, dy: f32) {
+        if dx.abs() > 0.2 && dx.abs() > dy.abs() * 0.25 {
+            self.facing = dx.signum();
+        }
+    }
+
     /// Walks straight toward (tx, ty) (along its ledge unless roaming); true once there or stuck.
     fn step_to(&mut self, tx: f32, ty: f32, speed: f32, dt: f32, world: &World, rng: &mut Rng) -> bool {
         if !self.roam {
@@ -3509,9 +3560,7 @@ impl Pet {
         let k = (speed * dt / d).min(1.0);
         self.x += dx * k;
         self.y += dy * k;
-        if dx.abs() > 0.5 {
-            self.facing = dx.signum();
-        }
+        self.face_move(dx, dy);
         self.roam_yaw = Some(dy.atan2(dx));
         self.ensure(Mode::Walk);
         self.roam_ground();
@@ -3680,9 +3729,7 @@ impl Pet {
                 if let Some((tx, ty, _)) = b.toy {
                     // Turns its whole body to follow where it points the dot (up and down too).
                     let (dx, dy) = (tx - self.x, ty - (self.y - self.body_h * 0.4));
-                    if dx.abs() > 1.0 {
-                        self.facing = dx.signum();
-                    }
+                    self.face_move(dx, dy);
                     self.roam_yaw = Some(dy.atan2(dx));
                 }
                 self.ensure(Mode::Sit);
@@ -4582,9 +4629,7 @@ impl Pet {
         p.t = (p.t + speed * dt / p.len.max(1.0)).min(1.0);
         let (x, y) = p.at(p.t);
         let (dx, dy) = (x - self.x, y - self.y);
-        if dx.abs() > 0.3 {
-            self.facing = dx.signum();
-        }
+        self.face_move(dx, dy);
         if dx.abs() + dy.abs() > 0.5 {
             self.roam_yaw = Some(dy.atan2(dx));
         }

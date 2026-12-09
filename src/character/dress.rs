@@ -1,6 +1,6 @@
 use image::{Rgba, RgbaImage};
 
-use super::{find_eyes, head_rows, palette, row_runs, row_span, smooth_raw};
+use super::{find_eyes, head_rows, palette, row_runs, row_span, smooth_raw, Character, Key, KEY_COUNT, SHEET_COLS};
 use crate::look::Wear;
 
 /// Where accessories go on a photo figure, in source image px.
@@ -411,5 +411,147 @@ mod tests {
             }
         }
         sheet.save(format!("{dir}/dress.png")).unwrap();
+    }
+}
+
+/// What `dressed` draws over `plain` in pose `k`, in px of `plain`'s frame (may reach past it).
+fn accessory_px(plain: &Character, dressed: &Character, k: Key) -> Vec<(i32, i32, u32)> {
+    let (p, d) = (plain.drawn(k), dressed.drawn(k));
+    // Both stand on their bottom row, centered.
+    let (ox, oy) = ((d.w as i32 - p.w as i32) / 2, d.h as i32 - p.h as i32);
+    let mut out = Vec::new();
+    for y in 0..d.h as i32 {
+        for x in 0..d.w as i32 {
+            let c = d.get(x, y);
+            let (px, py) = (x - ox, y - oy);
+            if c != 0 && c != p.get(px, py) {
+                out.push((px, py, c));
+            }
+        }
+    }
+    out
+}
+
+/// How far to move accessories `acc` so they sit where `drawn` has the figure that `plain`
+/// draws round them (a sheet drawn over another figure, or off its template a little): the
+/// small shift where the two shapes agree best near the accessories.
+fn head_shift(acc: &[(i32, i32, u32)], plain: impl Fn(i32, i32) -> bool, drawn: impl Fn(i32, i32) -> bool) -> (i32, i32) {
+    const REACH: i32 = 8;
+    const MARGIN: i32 = 4;
+    let Some(x0) = acc.iter().map(|p| p.0).min() else { return (0, 0) };
+    let x1 = acc.iter().map(|p| p.0).max().unwrap_or(x0);
+    let (y0, y1) = (acc.iter().map(|p| p.1).min().unwrap_or(0), acc.iter().map(|p| p.1).max().unwrap_or(0));
+    let mut best = (i32::MIN, (0, 0));
+    for dy in -REACH..=REACH {
+        for dx in -REACH..=REACH {
+            let mut score = 0;
+            for y in y0 - MARGIN..=y1 + MARGIN {
+                for x in x0 - MARGIN..=x1 + MARGIN {
+                    let p = plain(x, y);
+                    if p || drawn(x + dx, y + dy) {
+                        score += if p == drawn(x + dx, y + dy) { 2 } else { -2 };
+                    }
+                }
+            }
+            // Ties go to the smallest move.
+            let score = score - dx.abs() - dy.abs();
+            if score > best.0 {
+                best = (score, (dx, dy));
+            }
+        }
+    }
+    best.1
+}
+
+/// A pose sheet laid out like `plain.sheet()` with the accessories `dressed` wears over
+/// `plain` drawn on, pose by pose. Cells grow where a hat or a scarf reaches past them.
+pub fn dress_sheet(sheet: &RgbaImage, plain: &Character, dressed: &Character) -> RgbaImage {
+    let rows = KEY_COUNT.div_ceil(SHEET_COLS);
+    let (cw, ch) = (sheet.width() as i32 / SHEET_COLS as i32, sheet.height() as i32 / rows as i32);
+    if cw == 0 || ch == 0 {
+        return sheet.clone();
+    }
+    // Each pose's accessories in cell px: the plain pose stands on the bottom of its cell,
+    // centered, moved to where the sheet has drawn its head.
+    let keys: Vec<Key> = super::all_keys();
+    let layers: Vec<Vec<(i32, i32, u32)>> = keys
+        .iter()
+        .enumerate()
+        .map(|(i, &k)| {
+            let p = plain.drawn(k);
+            let (x0, y0) = ((cw - p.w as i32) / 2, ch - p.h as i32);
+            let acc: Vec<(i32, i32, u32)> = accessory_px(plain, dressed, k).into_iter().map(|(x, y, c)| (x0 + x, y0 + y, c)).collect();
+            let (sx, sy) = ((i % SHEET_COLS) as i32 * cw, (i / SHEET_COLS) as i32 * ch);
+            let drawn = |x: i32, y: i32| x >= 0 && y >= 0 && x < cw && y < ch && sheet.get_pixel((sx + x) as u32, (sy + y) as u32)[3] > 0;
+            let (dx, dy) = head_shift(&acc, |x, y| p.get(x - x0, y - y0) != 0, drawn);
+            acc.into_iter().map(|(x, y, c)| (x + dx, y + dy, c)).collect()
+        })
+        .collect();
+    let all = layers.iter().flatten();
+    let top = all.clone().map(|p| -p.1).max().unwrap_or(0).max(0);
+    let side = all.map(|p| (-p.0).max(p.0 - cw + 1)).max().unwrap_or(0).max(0);
+    let (nw, nh) = (cw + 2 * side, ch + top);
+    let mut out = RgbaImage::new((nw * SHEET_COLS as i32) as u32, (nh * rows as i32) as u32);
+    for (i, layer) in layers.iter().enumerate() {
+        let (sx, sy) = ((i % SHEET_COLS) as i32 * cw, (i / SHEET_COLS) as i32 * ch);
+        let (dx, dy) = ((i % SHEET_COLS) as i32 * nw + side, (i / SHEET_COLS) as i32 * nh + top);
+        let cell = image::imageops::crop_imm(sheet, sx as u32, sy as u32, cw as u32, ch as u32).to_image();
+        image::imageops::overlay(&mut out, &cell, dx as i64, dy as i64);
+        for &(x, y, c) in layer {
+            let (x, y) = (dx + x, dy + y);
+            if x >= 0 && y >= 0 && (x as u32) < out.width() && (y as u32) < out.height() {
+                out.put_pixel(x as u32, y as u32, Rgba(crate::mods::art::unpremultiply(c)));
+            }
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod sheet_preview {
+    use super::*;
+    use crate::look::Look;
+    use crate::voxel::Species;
+
+    #[test]
+    fn accessories_are_drawn_over_a_pose_sheet() {
+        for sp in [Species::Cat, Species::Dog] {
+            let sheet = Character::animal_2d(sp, 1, Wear::default()).sheet().unwrap();
+            let plain = Character::animal_with_sheet(sp, 1, Wear::default(), &sheet);
+            let hat = Character::animal_with_sheet(sp, 1, Wear { head: 5, ..Wear::default() }, &sheet);
+            let (a, b) = (plain.frame(Key::Stand), hat.frame(Key::Stand));
+            assert!(b.h > a.h, "{sp:?}: the witch hat stands above the head");
+            assert!(b.px.iter().filter(|&&c| c != 0).count() > a.px.iter().filter(|&&c| c != 0).count());
+        }
+        let look = Look::for_gender(false);
+        let sheet = Character::person(1, &look).sheet().unwrap();
+        let plain = Character::person_with_sheet(1, &look, &sheet);
+        let glasses = Character::person_with_sheet(1, &Look { glasses: true, outfit: 5, ..look }, &sheet);
+        assert_ne!(plain.frame(Key::Stand).px, glasses.frame(Key::Stand).px);
+        // Clothes stay the sheet's own: only the glasses are added.
+        let changed = plain.frame(Key::Stand).px.iter().zip(&glasses.frame(Key::Stand).px).filter(|(a, b)| a != b).count();
+        assert!(changed < 20, "{changed}");
+    }
+
+    /// Writes each built-in sheet with every accessory on it:
+    /// `MPETS_PREVIEW=dir cargo test dressed_sheet_preview -- --ignored`
+    #[test]
+    #[ignore]
+    fn dressed_sheet_preview() {
+        let dir = std::env::var("MPETS_PREVIEW").expect("MPETS_PREVIEW");
+        for sp in Species::ALL {
+            let wear = Wear { neck: 4, head: 5, face: 3, coat: 0 };
+            let plain = Character::animal_voxel(sp, 1, Wear::default());
+            let dressed = Character::animal_voxel(sp, 1, wear);
+            let sheet = Character::animal_2d(sp, 1, Wear::default()).sheet().unwrap();
+            dress_sheet(&sheet, &plain, &dressed).save(format!("{dir}/{sp:?}.png")).unwrap();
+        }
+        for female in [false, true] {
+            let base = Look::for_gender(female);
+            let look = Look { hat: 8, glasses: true, accessory: 4, ..base };
+            let plain = Character::person(1, &base);
+            let sheet = plain.sheet().unwrap();
+            dress_sheet(&sheet, &plain, &Character::person(1, &look)).save(format!("{dir}/person_{female}.png")).unwrap();
+        }
     }
 }

@@ -1159,3 +1159,64 @@ fn chase_prank_runs_up_to_the_cursor_when_roaming() {
     s.run(3.0, |p, _, inp, _| caught |= p.mode == Mode::Happy && (p.y - p.body_h * 0.5 - inp.cursor.1).abs() < 30.0);
     assert!(caught, "reaches the cursor above it, not only its column: pet at ({:.0}, {:.0})", s.pet.x, s.pet.y);
 }
+
+/// How often the 2D picture turns between facing left and right.
+fn side_flips(sides: &[bool]) -> usize {
+    sides.windows(2).filter(|w| w[0] != w[1]).count()
+}
+
+#[test]
+fn steered_straight_up_and_down_it_does_not_turn_back_and_forth() {
+    let mut s = Sim::new(false);
+    let v = s.world.virt;
+    s.pet.roam = true;
+    s.pet.roam_area = [v.left as f32, v.top as f32, v.right as f32, s.pet.y];
+    let mut sides = Vec::new();
+    for dy in [-1.0, 1.0] {
+        s.run(1.5, |pet, _, _, t| {
+            if (t * 20.0) as i32 % 4 == 0 {
+                pet.steer_step(0.0, dy, 24.0);
+            }
+            sides.push(pet.yaw.cos() < 0.0);
+        });
+    }
+    assert_eq!(side_flips(&sides), 0);
+}
+
+#[test]
+fn an_angry_pet_under_the_cursor_does_not_run_on_the_spot() {
+    for roam in [false, true] {
+        let mut s = Sim::new(false);
+        let v = s.world.virt;
+        if roam {
+            s.pet.roam = true;
+            s.pet.roam_area = [v.left as f32, v.top as f32, v.right as f32, s.pet.y];
+        }
+        s.pet.set_mode(Mode::Hunt, 7.0);
+        let x0 = s.pet.x;
+        let mut sides = Vec::new();
+        // Straight above, out of jumping reach, with the hand shaking a little.
+        s.run(2.0, |pet, _, inp, t| {
+            let wobble = if (t * 20.0) as i32 % 2 == 0 { 1.5 } else { -1.5 };
+            inp.cursor = (pet.x + wobble, if roam { pet.y - 300.0 } else { pet.y - 600.0 });
+            sides.push(pet.yaw.cos() < 0.0);
+        });
+        assert!(side_flips(&sides) <= 1, "roam {roam}: {}", side_flips(&sides));
+        if !roam {
+            assert!((s.pet.x - x0).abs() < 5.0 && s.pet.key() == Key::Angry, "glares from where it is");
+        }
+    }
+}
+
+#[test]
+fn a_cursor_thrown_away_falls_into_the_far_corner() {
+    let (x, y, tx, ty) = (500.0, 700.0, 1900.0, 1040.0);
+    let (vx, mut vy) = throw_to(x, y, tx, ty, -800.0);
+    let (mut px, mut py, dt) = (x, y, 0.001);
+    while !(vy > 0.0 && py >= ty) {
+        px += vx * dt;
+        vy += GRAVITY * dt;
+        py += vy * dt;
+    }
+    assert!((px - tx).abs() < 10.0, "{px}");
+}

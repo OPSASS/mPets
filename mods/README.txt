@@ -15,6 +15,8 @@ CẤU TRÚC MỘT MOD
     items/          Ảnh đồ đạc mới.
     hands/          Ảnh thay tay khổng lồ có sẵn, tên file giống bản mẫu (hand_hi.png, paw_fist.png, flowers.png...).
     pets/           Bảng tư thế thay nhân vật có sẵn (cat.png, dog.png, man.png, woman.png...).
+    items/          Ảnh đồ đạc mới, và ảnh thay đồ vật có sẵn, tên file giống bản mẫu (bowl_full.png, bed.png...).
+                    Mỗi thư mục hands/, pets/, items/ có thể có thêm all.png và all.txt (ảnh tổng, xem bên dưới).
 
 Thư mục nào không dùng thì bỏ đi. Tên thư mục mod dùng chữ tiếng Anh không dấu, ví dụ black-cat.
 Mod mẫu: mods/examples/black-cat trong mã nguồn MPets.
@@ -25,9 +27,12 @@ THƯ MỤC MODS TRONG MÃ NGUỒN
   mods/templates/   Bản mẫu xuất từ hình đang vẽ bằng code, để vẽ đè.
     hands/          Tay, chân thú, tay cầm bó hoa (512x512).
     pets/           Bảng tư thế các nhân vật 2D, kèm poses.txt ghi thứ tự ô.
+    items/          Đồ vật: bát ăn, bóng, cuộn len, thùng rác, WC, giường, bàn, bồn tắm, TV...
+                    Mỗi thư mục có all.png gộp mọi bản mẫu của loại đó, all.txt ghi vị trí từng ô.
   mods/builtin/     Ảnh thay hình có sẵn, được gói vào mpets.exe mỗi lần build.
     hands/          Giống hands/ của một mod.
     pets/           Giống pets/ của một mod.
+    items/          Giống items/ của một mod (chỉ phần thay đồ vật có sẵn).
   mods/examples/    Mod mẫu.
 
 
@@ -85,5 +90,36 @@ CỬ CHỈ [gesture]
 THAY HÌNH CÓ SẴN
 - hands/ và pets/ trong mod được dùng thay hình có sẵn khi mod đang bật.
 - Tay khổng lồ: ảnh vuông cỡ nào cũng được, giữ cổ tay đúng chỗ như mẫu. Chân thú tô lông màu #F7E6D2.
-- Bảng nhân vật thay cho quần áo, kiểu tóc chọn trong app. Thú đang mặc đồ thì vẫn dùng hình cũ.
+- Bảng nhân vật thay cho quần áo, kiểu tóc chọn trong app. Phụ kiện (mũ, kính, vòng cổ, khăn, túi...) chọn
+  hoặc mua trong app vẫn được vẽ đè lên bảng, app tự tìm chỗ đầu và cổ trong từng tư thế.
+- Đồ vật: ảnh nền trong suốt, cùng cỡ với mẫu trong mods/templates/items, hoặc gấp 2, 3, 4... lần để vẽ chi tiết hơn.
+  Ảnh khác tỉ lệ bị kéo giãn cho vừa khung của đồ vật. Vật lăn (bóng, len, xương, cà rốt) tự xoay theo.
+  Ảnh có số cuối (tv_0.png, tv_1.png...) là các khung hình động hoặc trạng thái của cùng một đồ vật.
 - Nhiều mod cùng thay một file thì mod đứng trước theo thứ tự tên thư mục được dùng.
+
+
+ẢNH TỔNG all.png
+Mỗi loại có một ảnh tổng riêng: hands/all.png, pets/all.png, items/all.png. Sửa một file cho cả loại,
+hoặc sửa từng file lẻ.
+- Chép all.png và all.txt của loại muốn đổi (ví dụ mods/templates/items/) vào thư mục cùng tên trong mod,
+  vẽ đè lên ô muốn đổi rồi "Nạp lại mod".
+- Ô vẽ lại được dùng thay file cùng tên. Ô giữ nguyên như mẫu thì app bỏ qua, dùng hình có sẵn.
+- App tìm từng ô theo tọa độ ghi trong all.txt. Nếu vẽ lại all.png ở cỡ khác (phóng to, thu nhỏ cả ảnh),
+  app tự co tọa độ theo tỉ lệ và dùng mọi ô.
+- Muốn vẽ, xóa nền hay sửa khung từng ô ngay trong app: xem mục TRÌNH CHỈNH ẢNH bên dưới.
+- Trong hands/all.png tay khổng lồ thu nhỏ còn 256x256, trong items/all.png đồ vật phóng to 4 lần.
+  Muốn tay nét hơn thì vẽ file riêng.
+- Dùng được cả hai cách cùng lúc: file lẻ được ưu tiên hơn ô trong all.png.
+
+
+TRÌNH CHỈNH ẢNH
+Menu Mod > "Chỉnh ảnh mod" mở trình chỉnh ảnh trong trình duyệt. Trang chỉ mở được từ máy này, khi MPets đang chạy.
+- Các bộ Tay khổng lồ, Nhân vật, Đồ vật: chọn ô ở danh sách bên phải (Ctrl để chọn thêm, Shift để chọn một dãy).
+  Khung vẽ chỉ hiện các ô đang chọn. Nét vẽ không lem sang ô khác.
+- Công cụ: Kéo, Vùng (chép, dán, dời), Bút, Tẩy, Đổ màu, Hút màu, Khung ô (dời và đổi cỡ khung trong all.png).
+  Ctrl+Z hoàn tác, Ctrl+Y làm lại.
+- Xóa nền tự động: xóa nền trơn quanh hình trong các ô hoặc vùng đang chọn. Nhập ảnh vào ô cũng tự xóa nền.
+- Xem trước: hình đang dùng và hình sau khi sửa, nhân vật có thể xem từng động tác.
+- "+ Tạo mới": tạo nhân vật, cử chỉ tay hoặc đồ đạc mới, nằm trong bộ "Đồ tự tạo".
+- "Lưu và áp dụng": lưu vào mod my-art (Ảnh của tôi) rồi MPets dựng lại hình ngay, không cần khởi động lại.
+  Nhân vật vừa tạo thành pet đang dùng, đồ đạc vừa tạo đứng cạnh pet và có bán trong Cửa hàng.

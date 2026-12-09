@@ -6,6 +6,7 @@ mod bubble;
 mod builder;
 mod cinema;
 mod character;
+mod editor;
 mod import;
 mod lan;
 mod config;
@@ -48,7 +49,7 @@ use windows_sys::Win32::Foundation::RECT;
 use brain::{Brain, Personality};
 use bubble::{BubbleItem, BubbleMenu, Icon};
 use look::Look;
-use character::{blit_rows, Character, Glyph, Key, Style};
+use character::{Character, Glyph, Key, Style};
 use config::{Companion, Config};
 use games::{GameKind, Session};
 use mischief::{Grab, Mischief};
@@ -325,6 +326,7 @@ mod cmd {
     pub const MODGEST_LAST: u32 = 1299;
     pub const MOD_OPEN: u32 = 1300;
     pub const MOD_RELOAD: u32 = 1301;
+    pub const MOD_EDIT: u32 = 1302;
     pub const ABOUT: u32 = 107;
     pub const UPDATE_CHECK: u32 = 130;
     pub const UPDATE_AUTO: u32 = 131;
@@ -394,6 +396,10 @@ struct App {
     save_t: f32,
     hidden: bool,
     importing: Option<Receiver<(Result<PathBuf, String>, bool, bool)>>,
+    /// A pose sheet redrawn by AI being fitted to its template (see `import::Request::sheet`).
+    importing_sheet: Option<Receiver<Result<mods::Base, String>>>,
+    /// Local server of the mod art editor, started the first time it is opened.
+    editor: Option<editor::Server>,
     /// The photo being imported is for the friend (a woman when true), not the pet itself.
     import_friend: Option<bool>,
     updater: update::Updater,
@@ -663,10 +669,11 @@ fn load_character(cfg: &Config) -> Character {
     if let Some(ch) = mod_character(cfg) {
         return ch;
     }
-    let ch = build_character(cfg);
-    match sheet_name(cfg).and_then(|n| mods::art::image(&n)) {
-        Some(img) => ch.with_sheet(&img),
-        None => ch,
+    let Some(img) = sheet_name(cfg).and_then(|n| mods::art::image(&n)) else { return build_character(cfg) };
+    if is_builtin_person(cfg) {
+        Character::person_with_sheet(cfg.size, &Look { female: cfg.female, ..cfg.look }, &img)
+    } else {
+        Character::animal_with_sheet(cfg.species, cfg.size, cfg.wear, &img)
     }
 }
 
@@ -679,15 +686,14 @@ fn mod_character(cfg: &Config) -> Option<Character> {
     let mods = mods::current();
     let m = mods.char(cfg.mod_char.as_deref()?)?;
     let sheet = image::open(&m.sheet).ok()?.to_rgba8();
-    let base = match m.base {
-        mods::Base::Animal(sp) => Character::animal_2d(sp, cfg.size, look::Wear::default()),
-        mods::Base::Person { female } => Character::person(cfg.size, &Look::for_gender(female)),
-    };
-    Some(base.with_sheet(&sheet))
+    Some(match m.base {
+        mods::Base::Animal(sp) => Character::animal_with_sheet(sp, cfg.size, look::Wear { coat: 0, ..cfg.wear }, &sheet),
+        mods::Base::Person { female } => Character::person_with_sheet(cfg.size, &Look { female, ..cfg.look }, &sheet),
+    })
 }
 
 /// The art file with every pose of a flat built-in pet: `pets/man.png` or `pets/woman.png`
-/// for a person, else the animal's (`pets/cat.png`...) while it wears nothing.
+/// for a person, else the animal's (`pets/cat.png`...). Shop accessories are drawn over it.
 fn sheet_name(cfg: &Config) -> Option<String> {
     if cfg.three_d {
         return None;
@@ -695,7 +701,7 @@ fn sheet_name(cfg: &Config) -> Option<String> {
     if is_builtin_person(cfg) {
         return Some(format!("pets/{}.png", if cfg.female { "woman" } else { "man" }));
     }
-    (cfg.character.is_none() && !cfg.wear.dressed()).then(|| format!("pets/{}.png", mods::art::snake(&format!("{:?}", cfg.species))))
+    cfg.character.is_none().then(|| format!("pets/{}.png", mods::art::snake(&format!("{:?}", cfg.species))))
 }
 
 fn build_character(cfg: &Config) -> Character {
@@ -839,6 +845,8 @@ impl App {
             save_t: 60.0,
             hidden: false,
             importing: None,
+            importing_sheet: None,
+            editor: None,
             import_friend: None,
             updater: update::Updater::new(),
             update_t: 90.0,
@@ -1735,6 +1743,7 @@ impl App {
                 self.lan_tick(0.0);
                 self.check_import();
                 self.check_update();
+                self.check_editor();
             }
             _ => {}
         }
@@ -2344,7 +2353,32 @@ impl App {
         }
     }
 
-    /// Captures a strip of screen around the pet and picks a text/icon to play with.
+    /// Points round the pet where it could take something: in front first, then behind, from
+    /// near to far, just under its feet (a title bar or the taskbar), at hand and head height.
+    fn probe_points(&self, ground: f32, bh: f32) -> Vec<(i32, i32)> {
+        let front = if self.pet.facing >= 0.0 { 1.0 } else { -1.0 };
+        let mut v = Vec::new();
+        for d in [24.0, 50.0, 80.0, 115.0, 155.0, 200.0, 250.0] {
+            for side in [front, -front] {
+                for y in [ground + 14.0, ground - bh * 0.35, ground - bh * 0.8, ground + 34.0] {
+                    v.push(((self.pet.x + side * d) as i32, y as i32));
+                }
+            }
+        }
+        v
+    }
+
+    /// A person pet now and then says something about what it took.
+    fn quip(&mut self, kind: mischief::Kind) {
+        let lines = kind.quips();
+        if self.pet.human && !lines.is_empty() && self.rng.chance(0.5) {
+            let line = lines[(self.rng.next_u64() % lines.len() as u64) as usize];
+            self.pet_says(line.to_string());
+        }
+    }
+
+    /// Captures a strip of screen around the pet and picks something to play with: a part of a
+    /// window Windows can name, else a text or icon found in the pixels.
     fn scan(&mut self) {
         let Some(g) = self.pet.ground() else { return };
         let v = self.world.virt;
@@ -2376,6 +2410,23 @@ impl App {
                         return;
                     }
                 }
+            }
+        }
+        // Things Windows can name round the pet (title bars and their buttons, menus, buttons,
+        // tabs, taskbar buttons...) come first: whatever it stands next to or on.
+        let reachable = |r: &RECT| {
+            let cx = (r.left + r.right) as f32 / 2.0;
+            cx > g.left as f32 + 10.0 && cx < g.right as f32 - 10.0 && (r.bottom as f32) > g.y as f32 - bh * 1.3 && (r.top as f32) < g.y as f32 + 40.0
+        };
+        let found: Vec<_> = mischief::objects::near(&self.probe_points(g.y as f32, bh), &avoid, 30, 4).into_iter().filter(|f| reachable(&f.rect)).collect();
+        if !found.is_empty() && self.rng.chance(0.7) {
+            let pick = (self.rng.next_u64() % found.len().min(2) as u64) as usize;
+            if let Some(el) = mischief::objects::element_of(&found[pick]) {
+                let kind = el.kind;
+                let id = self.mis.add(el);
+                self.pet.start_mischief(id, &mut self.props, &mut self.mis, &mut self.rng);
+                self.quip(kind);
+                return;
             }
         }
         let mut els = mischief::scan(region, &avoid);
@@ -2462,7 +2513,7 @@ impl App {
             o.show(v.key, x, y, |buf, bw, bh| {
                 buf.fill(0);
                 for p in &v.parts {
-                    blit_rows(buf, bw, bh, p.rows, p.x * ps as i32, p.y * ps as i32, ps as i32);
+                    mods::items::blit(buf, bw, bh, p.rows, p.x * ps as i32, p.y * ps as i32, ps as i32);
                 }
                 if let (Some((ch, kind)), Some(p)) = (dreamer, v.parts.first()) {
                     let (cx, bottom, size) = scene::DREAM_SELF;
@@ -3082,7 +3133,7 @@ impl App {
     fn settings_items(&self) -> Vec<Item<'static>> {
         let s = self.cfg.size;
         let custom = self.cfg.character.is_some();
-        let busy = self.importing.is_some();
+        let busy = self.importing.is_some() || self.importing_sheet.is_some();
         let person = is_builtin_person(&self.cfg);
         let photo = custom && !person;
         let current = self.pet.brain.personality;
@@ -3188,7 +3239,7 @@ impl App {
             mod_items.push(Item::Info("Chưa có mod nào".into()));
         }
         mod_items.extend(mods.errors.iter().map(|e| Item::Info(e.clone())));
-        mod_items.extend([Item::Sep, Item::Cmd(cmd::MOD_RELOAD, "Nạp lại mod", false), Item::Cmd(cmd::MOD_OPEN, "Mở thư mục mod", false)]);
+        mod_items.extend([Item::Sep, Item::Cmd(cmd::MOD_EDIT, "Chỉnh ảnh mod", false), Item::Cmd(cmd::MOD_RELOAD, "Nạp lại mod", false), Item::Cmd(cmd::MOD_OPEN, "Mở thư mục mod", false)]);
         let app = vec![
             Item::Sub("Cập nhật", self.update_items()),
             Item::Cmd(cmd::AUTOSTART, "Khởi động cùng Windows", self.cfg.autostart),
@@ -3380,7 +3431,7 @@ impl App {
                 self.save();
                 self.reload_character();
             }
-            cmd::IMPORT if self.importing.is_none() => self.start_import(),
+            cmd::IMPORT if self.importing.is_none() && self.importing_sheet.is_none() => self.start_import(),
             cmd::FRIEND_NONE => self.set_friend(None),
             c @ cmd::FRIEND0..=cmd::FRIEND_LAST => {
                 self.set_friend(Some(Companion::Animal(Species::ALL[(c - cmd::FRIEND0) as usize])));
@@ -3393,22 +3444,9 @@ impl App {
             }
             c @ cmd::MODCHAR0..=cmd::MODCHAR_LAST => {
                 let mods = mods::current();
-                let Some(m) = mods.chars.get((c - cmd::MODCHAR0) as usize) else { return };
-                match m.base {
-                    mods::Base::Animal(sp) => {
-                        self.cfg.character = None;
-                        self.cfg.human = false;
-                        self.cfg.species = sp;
-                    }
-                    mods::Base::Person { female } => {
-                        self.cfg.character = Some(PathBuf::from(BUILTIN_PERSON));
-                        self.cfg.human = true;
-                        self.cfg.female = female;
-                    }
+                if let Some(m) = mods.chars.get((c - cmd::MODCHAR0) as usize) {
+                    self.use_mod_char(m);
                 }
-                self.cfg.mod_char = Some(m.key.clone());
-                self.save();
-                self.reload_character();
             }
             c @ cmd::MOD_TOGGLE0..=cmd::MOD_TOGGLE_LAST => {
                 let mods = mods::current();
@@ -3421,6 +3459,7 @@ impl App {
                 self.reload_mods();
             }
             cmd::MOD_RELOAD => self.reload_mods(),
+            cmd::MOD_EDIT => self.open_editor(),
             cmd::MOD_OPEN => mods::open_folder(),
             c @ cmd::SPECIES0..=cmd::SPECIES_LAST => {
                 self.cfg.mod_char = None;
@@ -3482,7 +3521,20 @@ impl App {
 
     /// Opens the photo import window, for the pet itself or (`friend` = woman?) for its friend.
     fn start_import_for(&mut self, friend: Option<bool>) {
-        let Some(req) = import::run(friend.is_some() || self.cfg.human) else { return };
+        let own = if self.cfg.human || is_builtin_person(&self.cfg) { mods::Base::Person { female: self.cfg.female } } else { mods::Base::Animal(self.cfg.species) };
+        let Some(req) = import::run(friend.is_some() || self.cfg.human, own) else { return };
+        if let Some(base) = req.sheet {
+            let (tx, rx) = mpsc::channel();
+            let hwnd = self.win.hwnd as usize;
+            std::thread::spawn(move || {
+                let r = builder::import_pose_sheet(&req.path, &base.template()).and_then(|sheet| mods::save_ai_sheet(base, &sheet)).map(|_| base);
+                let _ = tx.send(r);
+                win::post_wake(hwnd);
+            });
+            self.importing_sheet = Some(rx);
+            self.tray.set_tip("MPets - đang dựng bảng dáng...");
+            return;
+        }
         self.import_friend = friend;
         let (tx, rx) = mpsc::channel();
         let hwnd = self.win.hwnd as usize;
@@ -3660,7 +3712,96 @@ impl App {
         }
     }
 
+    /// A pose sheet made with AI is ready: the pet becomes that figure, drawn from it.
+    fn check_sheet_import(&mut self) {
+        let Some(rx) = &self.importing_sheet else { return };
+        let Ok(result) = rx.try_recv() else { return };
+        self.importing_sheet = None;
+        self.tray.set_tip("MPets");
+        match result {
+            Ok(base) => {
+                self.cfg.mod_char = None;
+                self.cfg.three_d = false;
+                match base {
+                    mods::Base::Animal(sp) => {
+                        self.cfg.character = None;
+                        self.cfg.human = false;
+                        self.cfg.species = sp;
+                    }
+                    mods::Base::Person { female } => {
+                        self.cfg.character = Some(PathBuf::from(BUILTIN_PERSON));
+                        self.cfg.human = true;
+                        if self.cfg.look.female != female {
+                            self.cfg.look = Look::for_gender(female);
+                        }
+                        self.cfg.female = female;
+                    }
+                }
+                self.cfg.mods_off.retain(|id| id != mods::AI_MOD);
+                self.reload_mods();
+                self.summon_to_cursor();
+            }
+            Err(e) => win::message(self.win.hwnd, &e),
+        }
+    }
+
+    /// Opens the mod art editor in the browser, starting its local server if needed.
+    fn open_editor(&mut self) {
+        if self.editor.is_none() {
+            match editor::Server::start(self.win.hwnd as usize) {
+                Ok(srv) => self.editor = Some(srv),
+                Err(e) => return win::message(self.win.hwnd, &format!("Không mở được trình chỉnh ảnh: {e}")),
+            }
+        }
+        if let Some(srv) = &self.editor {
+            win::open_url(&srv.url);
+        }
+    }
+
+    /// Applies art saved from the editor: turns its mod on, reloads, and puts to use what was
+    /// just made (the pet becomes the new character, new furniture goes beside it).
+    fn check_editor(&mut self) {
+        let Some(srv) = &self.editor else { return };
+        let msgs = srv.take();
+        if msgs.is_empty() {
+            return;
+        }
+        self.cfg.mods_off.retain(|id| id != mods::OWN_MOD);
+        self.reload_mods();
+        let mods = mods::current();
+        for editor::Msg::Apply(used) in msgs {
+            let Some(key) = used else { continue };
+            if let Some(m) = mods.char(&key) {
+                self.use_mod_char(m);
+            } else if mods.item(&key).is_some() && !self.cfg.decor.iter().any(|d| d.0 == key) {
+                self.cfg.decor.push((key, i32::MIN, i32::MIN));
+                self.sync_decor();
+                self.save();
+            }
+        }
+    }
+
+    /// Makes the pet the mod character `m`.
+    fn use_mod_char(&mut self, m: &mods::ModChar) {
+        match m.base {
+            mods::Base::Animal(sp) => {
+                self.cfg.character = None;
+                self.cfg.human = false;
+                self.cfg.species = sp;
+            }
+            mods::Base::Person { female } => {
+                self.cfg.character = Some(PathBuf::from(BUILTIN_PERSON));
+                self.cfg.human = true;
+                self.cfg.female = female;
+            }
+        }
+        self.cfg.mod_char = Some(m.key.clone());
+        self.save();
+        self.reload_character();
+    }
+
     fn check_import(&mut self) {
+        self.check_sheet_import();
         let Some(rx) = &self.importing else { return };
         let Ok((result, three_d, human)) = rx.try_recv() else { return };
         self.importing = None;

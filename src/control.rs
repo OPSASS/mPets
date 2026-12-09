@@ -74,6 +74,19 @@ impl App {
         if loose.len() >= MAX_LOOSE {
             self.mis.discard(loose[0]);
         }
+        // A part of a window Windows can name (a button, a title bar, a menu...) at or near the
+        // hand comes before text and icons found in pixels.
+        let taken = self.mis.rects();
+        let mut probes = vec![(at.0 as i32, at.1 as i32)];
+        probes.extend((0..8).map(|k| {
+            let a = k as f32 * std::f32::consts::FRAC_PI_4;
+            ((at.0 + a.cos() * reach * 0.45) as i32, (at.1 + a.sin() * reach * 0.45) as i32)
+        }));
+        let overlaps = |r: &RECT| taken.iter().any(|t| t.left < r.right && r.left < t.right && t.top < r.bottom && r.top < t.bottom);
+        let avoid = self.scan_avoid();
+        if let Some(el) = mischief::objects::near(&probes, &avoid, 20, 3).into_iter().find(|f| !overlaps(&f.rect)).and_then(|f| mischief::objects::element_of(&f)) {
+            return Some(self.mis.add(el));
+        }
         // Picks in a row reuse one capture of a wider area (found nothing included), so key spam
         // does not grab and search the screen every time.
         let now = self.now();

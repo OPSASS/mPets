@@ -6,6 +6,9 @@ use windows_sys::Win32::Graphics::Gdi::*;
 
 use crate::world::{Surface, World};
 
+pub mod objects;
+pub use objects::Kind;
+
 const GRAVITY: f32 = 2400.0;
 /// A moved element stays where the pet left it this long unless the user puts it back first.
 const REST_TIME: f32 = 600.0;
@@ -77,6 +80,7 @@ pub struct Element {
     pub boxy: bool,
     /// A window corner (true = the right one): bites come off the outer corner.
     pub corner: Option<bool>,
+    pub kind: Kind,
 }
 
 impl Element {
@@ -296,6 +300,7 @@ pub fn detect(px: &[u32], w: usize, h: usize, ox: i32, oy: i32, avoid: &[RECT]) 
             check,
             boxy: false,
             corner: None,
+            kind: Kind::Text,
         });
     }
     out.extend(detect_boxes(px, w, h, ox, oy, avoid));
@@ -368,6 +373,7 @@ fn detect_boxes(px: &[u32], w: usize, h: usize, ox: i32, oy: i32, avoid: &[RECT]
             check,
             boxy: true,
             corner: None,
+            kind: Kind::Button,
         });
         if out.len() >= 6 {
             break;
@@ -398,6 +404,7 @@ pub fn window_corner(win: RECT, right: bool) -> Option<Element> {
         check: px,
         boxy: true,
         corner: Some(right),
+        kind: Kind::Corner,
     })
 }
 
@@ -1047,6 +1054,7 @@ mod bite_tests {
             check: Vec::new(),
             boxy: false,
             corner: None,
+            kind: Kind::Text,
         }
     }
 

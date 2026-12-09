@@ -1,15 +1,15 @@
 use std::fmt::Write as _;
 use std::path::Path;
 
-/// Builds in every PNG under `mods/builtin/hands` and `mods/builtin/pets`, as a list of
-/// (name, bytes) the app looks art up in.
+/// Builds in every PNG under `mods/builtin/hands`, `pets` and `items`, with each folder's
+/// `all.txt`, as a list of (name, bytes) the app looks art up in.
 fn main() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("mods").join("builtin");
     println!("cargo:rerun-if-changed=mods/builtin");
     let mut out = String::from("pub static BUILT_IN: &[(&str, &[u8])] = &[\n");
-    for dir in ["hands", "pets"] {
+    for dir in ["hands", "pets", "items"] {
         let Ok(rd) = std::fs::read_dir(root.join(dir)) else { continue };
-        let mut files: Vec<_> = rd.filter_map(|e| e.ok()).map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x.eq_ignore_ascii_case("png"))).collect();
+        let mut files: Vec<_> = rd.filter_map(|e| e.ok()).map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x.eq_ignore_ascii_case("png")) || p.file_name().is_some_and(|n| n == "all.txt")).collect();
         files.sort();
         for p in files {
             let name = format!("{dir}/{}", p.file_name().unwrap().to_string_lossy().to_lowercase());

@@ -239,7 +239,7 @@ enum Ctl {
 }
 
 /// Fills a buffer from the system's secure random generator.
-fn random(buf: &mut [u8]) {
+pub(crate) fn random(buf: &mut [u8]) {
     // SAFETY: the buffer is valid for its length; the system RNG needs no algorithm handle.
     let st = unsafe { BCryptGenRandom(std::ptr::null_mut(), buf.as_mut_ptr(), buf.len() as u32, BCRYPT_USE_SYSTEM_PREFERRED_RNG) };
     if st != 0 {
