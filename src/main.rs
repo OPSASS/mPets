@@ -875,7 +875,6 @@ impl App {
         app.tray.set_tip(&format!("MPets - {}", app.cfg.name));
         app.apply_character();
         app.pet.summon(cx, top as f32);
-        app.net.vip = app.cfg.vip;
         app.sync_decor();
         app
     }
@@ -3868,7 +3867,20 @@ impl App {
     }
 }
 
+/// Writes what went wrong to `crash.log` before the app closes on a panic (release builds abort
+/// without a word otherwise), keeping the last few reports.
+fn log_panics() {
+    std::panic::set_hook(Box::new(|info| {
+        let path = config::data_dir().join("crash.log");
+        let old = std::fs::read_to_string(&path).unwrap_or_default();
+        let keep: String = old.chars().rev().take(16_000).collect::<Vec<_>>().into_iter().rev().collect();
+        let line = format!("{keep}[{}] v{} {info}\n", config::now_secs(), env!("CARGO_PKG_VERSION"));
+        let _ = std::fs::write(&path, line);
+    }));
+}
+
 fn main() {
+    log_panics();
     unsafe {
         windows_sys::Win32::UI::HiDpi::SetProcessDpiAwarenessContext(
             windows_sys::Win32::UI::HiDpi::DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,

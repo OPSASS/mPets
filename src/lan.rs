@@ -845,6 +845,35 @@ fn guest(mut s: TcpStream, hub: Arc<Mutex<Hub>>) {
     hub.lock().unwrap_or_else(|e| e.into_inner()).drop_peer(id);
 }
 
+/// A UDP socket on `port` that other sockets may bind too (SO_REUSEADDR): every listener on this
+/// computer (another window, a second copy of the app) hears the room broadcasts.
+fn shared_udp(port: u16) -> Option<UdpSocket> {
+    use std::os::windows::io::FromRawSocket;
+    use windows_sys::Win32::Networking::WinSock::{
+        bind, closesocket, setsockopt, socket, AF_INET, INVALID_SOCKET, IPPROTO_UDP, SOCKADDR, SOCKADDR_IN, SOCK_DGRAM, SOL_SOCKET,
+        SO_REUSEADDR,
+    };
+    // Creating a std socket first makes std start WinSock.
+    drop(UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)));
+    unsafe {
+        let s = socket(AF_INET as i32, SOCK_DGRAM, IPPROTO_UDP);
+        if s == INVALID_SOCKET {
+            return None;
+        }
+        let on: i32 = 1;
+        setsockopt(s, SOL_SOCKET, SO_REUSEADDR, (&on as *const i32).cast(), 4);
+        let mut addr: SOCKADDR_IN = std::mem::zeroed();
+        addr.sin_family = AF_INET;
+        addr.sin_port = port.to_be();
+        if bind(s, (&addr as *const SOCKADDR_IN).cast::<SOCKADDR>(), std::mem::size_of::<SOCKADDR_IN>() as i32) != 0 {
+            closesocket(s);
+            return None;
+        }
+        // SAFETY: `s` is a bound socket we own, handed over to the UdpSocket.
+        Some(UdpSocket::from_raw_socket(s as u64))
+    }
+}
+
 /// A room heard on the local network.
 #[derive(Clone, Debug)]
 pub struct Found {
@@ -868,7 +897,7 @@ impl Finder {
     pub fn start() -> Finder {
         let stop = Arc::new(AtomicBool::new(false));
         let found = Arc::new(Mutex::new(Vec::<Found>::new()));
-        let sock = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, DISCOVERY_PORT)).ok();
+        let sock = shared_udp(DISCOVERY_PORT);
         let listening = sock.is_some();
         if let Some(sock) = sock {
             let _ = sock.set_read_timeout(Some(Duration::from_millis(400)));
@@ -994,6 +1023,14 @@ mod tests {
         assert_eq!((back.key, back.visible, back.reaching), (70, true, true));
         assert!((back.yaw - 3.0).abs() < 1e-3);
         assert!(PetState::decode(&[1, 2, 3]).is_none());
+    }
+
+    #[test]
+    fn two_listeners_share_the_discovery_port() {
+        let port = 47_000 + (std::process::id() % 900) as u16;
+        let a = shared_udp(port).expect("first");
+        let b = shared_udp(port).expect("second");
+        drop((a, b));
     }
 
     #[test]

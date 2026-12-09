@@ -17,7 +17,9 @@ impl NameTag {
         win.resize(4, 4);
         let (tw, th) = win::measure_text(win.dc(), font, text, 1000);
         let pad = (7.0 * k) as i32;
-        let (w, h) = (tw + 2 * pad, th + (5.0 * k) as i32);
+        let h = th + (5.0 * k) as i32;
+        // At least as wide as tall, so a one-letter name still makes a round tag.
+        let w = (tw + 2 * pad).max(h);
         win.resize(w, h);
         let r = h as f32 / 2.0;
         let mut inside = vec![false; (w * h) as usize];
@@ -72,5 +74,17 @@ impl NameTag {
 impl Drop for NameTag {
     fn drop(&mut self) {
         win::delete_font(self.font);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_one_letter_or_empty_name_still_makes_a_tag() {
+        for name in ["A", "", "Mi"] {
+            let _ = NameTag::new(name, 0x8E6BD9, 1.0);
+        }
     }
 }

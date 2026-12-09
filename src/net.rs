@@ -159,8 +159,11 @@ pub(crate) struct Net {
     pub cinema: Option<Cinema>,
     /// The other pets of the room, shown and kept in step here.
     pub sync: crate::sync::Sync,
-    /// We stay in the VIP room: rejoined, or opened here, whenever we are out of it.
+    /// We are in the VIP room (or asked to be): rejoined, or opened again here, whenever we are
+    /// put out of it, until we leave it ourselves.
     pub vip: bool,
+    /// A VIP room was heard on the network at the last look, while we were out of any room.
+    vip_heard: bool,
     /// When to look at the VIP room next.
     vip_t: f64,
     /// VIP rooms that could not be joined lately, skipped until then.
@@ -294,7 +297,7 @@ impl App {
                 Ok(l) => self.net.lan = Some(l),
                 Err(e) => win::message(self.win.hwnd, &format!("Không mở được phòng: {e}")),
             },
-            room::Choice::Vip => self.set_vip(true),
+            room::Choice::Vip => self.quick_join(lan::VIP_PIN),
             room::Choice::Join { addr, pin } => {
                 self.net.room_pin = Some(pin.clone());
                 self.net.lan = Some(Lan::join(addr, &pin, self.lan_member(), wake));
@@ -306,6 +309,7 @@ impl App {
     /// Leaves the room and undoes everything it changed here.
     fn lan_leave(&mut self, why: Option<String>) {
         self.net.lan = None;
+        self.net.room_pin = None;
         self.net.sync = Default::default();
         self.net.chat_to = None;
         self.net.seen.clear();
@@ -337,6 +341,7 @@ impl App {
         }
         self.quick_join_tick(now);
         self.vip_tick(now);
+        self.vip_watch();
         if self.net.cinema.as_mut().is_some_and(|c| !c.tick(dt)) {
             self.net.cinema = None;
         }
@@ -396,13 +401,18 @@ impl App {
         match e {
             Event::Ready { .. } => {
                 self.net.join_try = None;
+                // Whoever is in the VIP room keeps it open while anyone is left in it.
+                let vip_room = self.in_vip_room();
+                if vip_room {
+                    self.net.vip = true;
+                }
                 // The VIP room keeps listening, to merge with another VIP room opened at once.
                 if !self.net.vip {
                     self.net.finder = None;
                 }
-                if self.net.vip && pin.as_deref() == Some(lan::VIP_PIN) {
+                if vip_room && pin.is_some() {
                     self.pet_says(format!("Đã mở phòng VIP, mã {}.", lan::VIP_PIN));
-                } else if self.net.vip && self.net.room_pin.as_deref() == Some(lan::VIP_PIN) {
+                } else if vip_room {
                     self.pet_says("Đã vào phòng VIP!".into());
                 } else if let Some(pin) = pin {
                     self.net.ip = self.net.lan.as_ref().and_then(|l| {
@@ -449,6 +459,11 @@ impl App {
                 self.net.seen = ids.clone();
                 if !first {
                     if let Some(n) = joined {
+                        // In the VIP room every computer also gets a notice, the pet may be out of sight.
+                        if self.in_vip_room() {
+                            let total = ids.len();
+                            self.tray.notify("Phòng VIP", &format!("{n} vừa vào phòng VIP. Phòng có {total}/{} pet.", lan::MAX_PETS));
+                        }
                         self.pet_says(format!("{n} vừa vào phòng!"));
                     } else if left {
                         self.pet_says("Có bạn vừa rời phòng.".into());
@@ -949,10 +964,6 @@ impl App {
     /// Creates a room right away.
     /// Turns staying in the VIP room on (looked for right away) or off.
     pub(crate) fn set_vip(&mut self, on: bool) {
-        if self.cfg.vip != on {
-            self.cfg.vip = on;
-            self.save();
-        }
         self.net.vip = on;
         if !on {
             return;
@@ -1020,6 +1031,32 @@ impl App {
             }
             _ => {}
         }
+    }
+
+    /// Out of any room: listens for the VIP room, and tells the user when someone opens it.
+    fn vip_watch(&mut self) {
+        if self.net.lan.is_some() || self.net.vip {
+            self.net.vip_heard = true;
+            return;
+        }
+        match &mut self.net.finder {
+            Some((_, until)) => *until = f64::MAX,
+            None => self.net.finder = Some((Finder::start(), f64::MAX)),
+        }
+        let open = self.net.finder.as_ref().is_some_and(|(f, _)| f.rooms().iter().any(|r| r.vip));
+        if open && !self.net.vip_heard {
+            let text = format!("Có người vừa mở phòng VIP. Vào Chơi qua mạng LAN và nhập mã {} để vào.", lan::VIP_PIN);
+            self.tray.notify("Phòng VIP đã mở", &text);
+            self.show_says(format!("Phòng VIP vừa mở, mã {} nè!", lan::VIP_PIN));
+        }
+        self.net.vip_heard = open;
+    }
+
+    /// We are in the VIP room: hosting it under its PIN, or joined with that PIN.
+    fn in_vip_room(&self) -> bool {
+        let Some(lan) = &self.net.lan else { return false };
+        let pin = if lan.hosting { lan.pin.as_deref() } else { self.net.room_pin.as_deref() };
+        pin == Some(lan::VIP_PIN)
     }
 
     fn lan_create(&mut self) {
@@ -1096,7 +1133,7 @@ impl App {
         if lan.me == 0 {
             return vec![Item::Info("Đang vào phòng".into()), Item::Cmd(LAN_LEAVE, "Hủy", false)];
         }
-        let vip = self.net.vip && (lan.pin.as_deref() == Some(lan::VIP_PIN) || self.net.room_pin.as_deref() == Some(lan::VIP_PIN));
+        let vip = self.in_vip_room();
         let title = if vip { format!("Phòng VIP, {}/{} pet", lan.members.len(), lan::MAX_PETS) } else { format!("Phòng của {}, {}/{} pet", lan.room_name(), lan.members.len(), lan::MAX_PETS) };
         let mut v = vec![Item::Info(title)];
         if let Some(pin) = &lan.pin {

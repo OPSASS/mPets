@@ -850,7 +850,7 @@ pub(crate) fn pill(buf: &mut [u32], w: usize, h: usize, x: f32, y: f32, pw: f32,
     for py in y0..=y1 {
         for px in x0..=x1 {
             let (fx, fy) = (px as f32 + 0.5, py as f32 + 0.5);
-            let cx = fx.clamp(x + r, x + pw - r);
+            let cx = fx.clamp(x + r, (x + pw - r).max(x + r));
             let d = ((fx - cx).powi(2) + (fy - (y + r)).powi(2)).sqrt();
             let cov = (r - d + 0.5).clamp(0.0, 1.0);
             if cov > 0.0 {

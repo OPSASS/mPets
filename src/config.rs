@@ -96,8 +96,6 @@ pub struct Config {
     pub bonus_day: u64,
     /// Free-roam: the pet walks anywhere on the screen along curved paths, without gravity.
     pub roam: bool,
-    /// Stays in the VIP room (fixed PIN) on the local network, back in it at every start.
-    pub vip: bool,
     /// Nicknames our user gave other computers' pets: (the pet's own name, nickname).
     pub nicknames: Vec<(String, String)>,
     /// How often the pet starts a conversation: 0 never, 1 rarely, 2 normal, 3 often.
@@ -175,7 +173,6 @@ impl Default for Config {
             wear: Wear::default(),
             bonus_day: 0,
             roam: true,
-            vip: false,
             nicknames: Vec::new(),
             talk: 2,
             autonomy: 1,
@@ -240,7 +237,6 @@ impl Config {
                 "wear" => cfg.wear = Wear::parse(v),
                 "bonus_day" => cfg.bonus_day = v.parse().unwrap_or(0),
                 "roam" => cfg.roam = v == "1",
-                "vip" => cfg.vip = v == "1",
                 "nicks" => {
                     cfg.nicknames = v.split('|').filter_map(|p| p.split_once('=')).map(|(a, b)| (a.to_string(), b.to_string())).collect()
                 }
@@ -307,7 +303,6 @@ impl Config {
             format!("wear={}", self.wear.to_text()),
             format!("bonus_day={}", self.bonus_day),
             format!("roam={}", self.roam as u8),
-            format!("vip={}", self.vip as u8),
             format!("nicks={}", self.nicknames.iter().map(|(a, b)| format!("{a}={b}")).collect::<Vec<_>>().join("|")),
             format!("talk={}", self.talk),
             format!("autonomy={}", self.autonomy),

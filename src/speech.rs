@@ -265,7 +265,7 @@ impl Speech {
             let x = lean.clamp(area.left, (area.right - w).max(area.left));
             let above = hy - h - gap;
             let (x, y, tail) = if above >= area.top {
-                (x, above, Tail::Down((hx - x).clamp(edge, w - edge)))
+                (x, above, Tail::Down((hx - x).clamp(edge, (w - edge).max(edge))))
             } else {
                 // No room above: beside the head on the roomier side (away from the typing
                 // bubble when there is one), pointing at it.
