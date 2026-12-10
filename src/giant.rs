@@ -837,7 +837,7 @@ const CUFF: f32 = 0.3;
 /// outline across it.
 fn draw_arm(c: &mut Canvas, arm: &Arm, end: &Wrist, from: P, to: P, s: f32, seam: Option<&Cover>) {
     let (ra, rb) = (arm.thin.max(0.6), end.r);
-    let lw_end = (s / 40.0).max(1.0);
+    let lw_end = (s / 80.0).max(1.0);
     let ba = (to.0 - from.0, to.1 - from.1);
     let l2 = (ba.0 * ba.0 + ba.1 * ba.1).max(1e-6);
     let len_ = l2.sqrt();
@@ -1133,7 +1133,34 @@ fn drawn_over(mut img: image::RgbaImage, n: usize, fur: Option<u32>) -> Vec<u32>
             }
         }
     }
+    thin_outline(&mut out, n);
     out
+}
+
+/// Drops the outer pixel of an outline two or more pixels thick, so every outline is one pixel.
+/// Dark means well under the picture's middle brightness, so dark fur stays whole.
+fn thin_outline(px: &mut [u32], n: usize) {
+    let lum = |c: u32| ((c >> 16) & 255) * 3 + ((c >> 8) & 255) * 6 + (c & 255);
+    let mut seen: Vec<u32> = px.iter().filter(|&&c| c >> 24 != 0).map(|&c| lum(c)).collect();
+    if seen.is_empty() {
+        return;
+    }
+    let half = seen.len() / 2;
+    let mid = *seen.select_nth_unstable(half).1;
+    let src = px.to_vec();
+    let at = |x: isize, y: isize| if x < 0 || y < 0 || x >= n as isize || y >= n as isize { 0 } else { src[y as usize * n + x as usize] };
+    let dark = |c: u32| c >> 24 != 0 && lum(c) * 10 < mid * 6;
+    for y in 0..n as isize {
+        for x in 0..n as isize {
+            if !dark(at(x, y)) {
+                continue;
+            }
+            let outer = [(1, 0), (-1, 0), (0, 1), (0, -1)].iter().any(|&(dx, dy)| at(x + dx, y + dy) >> 24 == 0 && dark(at(x - dx, y - dy)));
+            if outer {
+                px[y as usize * n + x as usize] = 0;
+            }
+        }
+    }
 }
 
 /// Draws the arm (both, for the heart) from `from` and the sprite over it: the hand centered at
