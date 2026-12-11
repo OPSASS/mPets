@@ -60,6 +60,8 @@ mod kind {
     pub const DRAG: u8 = 20;
     pub const HELD: u8 = 21;
     pub const SAY: u8 = 22;
+    pub const PUZZLE: u8 = 23;
+    pub const DRAW: u8 = 24;
 }
 
 const FIELD: char = '\u{1f}';
@@ -195,6 +197,10 @@ pub enum Event {
     Held { from: u8, w: usize, h: usize, boxy: bool, px: Vec<u32> },
     /// What the pet we steer says on its own screen, shown here instead.
     Say { from: u8, text: String },
+    /// A jigsaw message (see `puzzle::Msg`).
+    Puzzle { from: u8, data: Vec<u8> },
+    /// A drawing message (see `draw::Msg`).
+    Draw { from: u8, data: Vec<u8> },
 }
 
 /// Most pixels of a picked-up bit of the screen sent to the room.
@@ -410,6 +416,8 @@ fn to_event(f: &Frame) -> Option<Event> {
             Event::Held { from: f.from, w, h, boxy: f.data[4] == 1, px }
         }
         kind::SAY => Event::Say { from: f.from, text: clean(&f.text(), MAX_TEXT) },
+        kind::PUZZLE => Event::Puzzle { from: f.from, data: f.data.clone() },
+        kind::DRAW => Event::Draw { from: f.from, data: f.data.clone() },
         kind::MEMBERS => Event::Members(decode_members(&f.data)),
         _ => return None,
     })
@@ -629,6 +637,16 @@ impl Lan {
         self.send(kind::SAY, to, clean(text, MAX_TEXT).into_bytes());
     }
 
+    /// A jigsaw message for one pet, or everyone (`to` 0).
+    pub fn puzzle(&self, to: u8, data: Vec<u8>) {
+        self.send(kind::PUZZLE, to, data);
+    }
+
+    /// A drawing message for one pet, or everyone (`to` 0).
+    pub fn draw(&self, to: u8, data: Vec<u8>) {
+        self.send(kind::DRAW, to, data);
+    }
+
     pub fn order(&self, to: u8, o: Order) {
         self.send(kind::ORDER, to, o.to_le_bytes().to_vec());
     }
@@ -826,6 +844,8 @@ fn guest(mut s: TcpStream, hub: Arc<Mutex<Hub>>) {
                         | kind::DRAG
                         | kind::HELD
                         | kind::SAY
+                        | kind::PUZZLE
+                        | kind::DRAW
                 ) {
                     continue;
                 }

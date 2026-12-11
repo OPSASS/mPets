@@ -6,6 +6,7 @@ use crate::pad::{Pad, PadKey, PadOut, KEYS_HELP};
 use crate::control::HandAct;
 use crate::pet::Stunt;
 use crate::nametag::NameTag;
+use crate::{draw, puzzle};
 
 /// Menu ids for the LAN menu: `LAN0 + member * PER + action`; member 0 means everyone.
 const LAN0: u32 = 300;
@@ -31,7 +32,11 @@ pub(crate) const LAN_QUICK: u32 = 867;
 const LAN_MENU: u32 = 868;
 /// Toggles steering the pet by hand (also outside a room).
 pub(crate) const LAN_STEER: u32 = 869;
-pub(crate) const LAN_LAST: u32 = 869;
+/// A new jigsaw for the room: `LAN_PUZZLE + i` for `puzzle::SIZES[i]` pieces.
+const LAN_PUZZLE: u32 = 870;
+const LAN_PUZZLE_SHOW: u32 = 874;
+const LAN_DRAW: u32 = 875;
+pub(crate) const LAN_LAST: u32 = 875;
 
 /// Steering another pet: walk left, walk right (each lasts a moment, resent while held), jump, sit.
 const ORDER_LEFT: lan::Order = 1100;
@@ -51,6 +56,7 @@ const A_PRANK: u32 = 35;
 /// Orders `ORDER_PRANK + i` make the other pet play prank `i` on its own user.
 const ORDER_PRANK: lan::Order = 1200;
 const PRANKS: [&str; 5] = ["nghịch chuột", "phá màn hình", "đuổi chuột", "che màn hình", "ném phân"];
+const PUZZLE_LABELS: [&str; 4] = ["Ảnh mới, 12 mảnh", "Ảnh mới, 24 mảnh", "Ảnh mới, 48 mảnh", "Ảnh mới, 96 mảnh"];
 const PRANK_LABELS: [&str; 5] = ["Nghịch chuột", "Phá màn hình", "Đuổi chuột", "Che màn hình", "Ném phân"];
 /// That pet's user gets a bouquet from our pet.
 const A_FLOWERS: u32 = 16;
@@ -131,6 +137,16 @@ pub(crate) struct Net {
     pub away: Option<(u8, f64)>,
     /// A video to open at this time.
     pub invite: Option<Invite>,
+    /// The jigsaw being put together here.
+    pub puzzle: Option<puzzle::Puzzle>,
+    /// A jigsaw another member started: the note, who, and its `Start` message.
+    puzzle_invite: Option<(Invite, u8, Vec<u8>)>,
+    /// The room's drawing canvas, while open here.
+    pub canvas: Option<draw::Canvas>,
+    /// The user closed the canvas: drawings from the room no longer open it.
+    canvas_off: bool,
+    /// A match another member asked us to: the note, who, the game, level and seed.
+    duel: Option<(Invite, u8, GameKind, u32, u64)>,
     /// Rate limit for affection coming in over the network.
     heart_t: f64,
     /// Member ids at the last update, to tell who came and went.
@@ -157,6 +173,8 @@ pub(crate) struct Net {
     ip: Option<String>,
     /// The movie theater on screen, if a video is playing.
     pub cinema: Option<Cinema>,
+    /// Seconds before the pet goes over to watch the theater again.
+    movie_cd: f32,
     /// The other pets of the room, shown and kept in step here.
     pub sync: crate::sync::Sync,
     /// We are in the VIP room (or asked to be): rejoined, or opened again here, whenever we are
@@ -314,6 +332,7 @@ impl App {
         self.net.chat_to = None;
         self.net.seen.clear();
         self.net.ip = None;
+        self.net.puzzle_invite = None;
         self.set_manual(false);
         self.end_visitor(false);
         self.come_home();
@@ -327,6 +346,9 @@ impl App {
         let now = self.now();
         if self.net.invite.as_ref().is_some_and(|i| now > i.until) {
             self.net.invite = None;
+        }
+        if self.net.duel.as_ref().is_some_and(|d| now > d.0.until) {
+            self.net.duel = None;
         }
         if self.net.away.is_some_and(|(_, until)| now > until + 10.0) {
             self.come_home();
@@ -345,6 +367,8 @@ impl App {
         if self.net.cinema.as_mut().is_some_and(|c| !c.tick(dt)) {
             self.net.cinema = None;
         }
+        self.movie_tick(dt);
+        self.room_play_tick(dt, now);
         let Some(lan) = &mut self.net.lan else { return };
         let events = lan.poll();
         self.net.status_t -= dt;
@@ -456,6 +480,16 @@ impl App {
                 let first = self.net.seen.is_empty();
                 let joined = members.iter().find(|(id, _)| *id != me && !self.net.seen.contains(id)).map(|m| m.1.clone());
                 let left = self.net.seen.iter().any(|id| !ids.contains(id));
+                let fresh: Vec<u8> = ids.iter().copied().filter(|id| *id != me && !self.net.seen.contains(id)).collect();
+                if let Some(p) = &mut self.net.puzzle {
+                    p.members(members.clone());
+                    // Members who come later get the puzzle too, while it is not done.
+                    if p.owner == me && !p.finished() && !first {
+                        for id in &fresh {
+                            lan.puzzle(*id, p.start.clone());
+                        }
+                    }
+                }
                 self.net.seen = ids.clone();
                 if !first {
                     if let Some(n) = joined {
@@ -502,6 +536,8 @@ impl App {
                 self.show_emote(Emote::Surprised);
             }
             Event::Game { from, text } => self.remote_game(from, &text),
+            Event::Puzzle { from, data } => self.remote_puzzle(from, &data, now),
+            Event::Draw { from, data } => self.remote_draw(from, &data),
             Event::Visit { from, look } => {
                 let busy = self.net.visitor.is_some() || self.net.away.is_some() || self.hidden;
                 let look = if busy { None } else { lan::Look::decode(&look) };
@@ -625,6 +661,10 @@ impl App {
 
     /// Rock-paper-scissors: a challenge gets an automatic answer from our pet.
     fn remote_game(&mut self, from: u8, text: &str) {
+        if text.starts_with("duel") {
+            self.remote_duel(from, text);
+            return;
+        }
         let Some(lan) = &self.net.lan else { return };
         let who = self.lan_name(from);
         let mut it = text.split('|');
@@ -637,6 +677,78 @@ impl App {
             (Some("rps2"), Some(theirs), Some(mine)) if theirs < 3 && mine < 3 => self.say_rps(&who, mine, theirs),
             _ => {}
         }
+    }
+
+    /// Arcade matches between two computers: `duel|game|level|seed` invites everyone, then
+    /// `duel_ok|seed` to join, `duel_full|seed` when someone else got it first, `duel_s|seed|
+    /// score|done` while playing and `duel_q|seed` to leave.
+    fn remote_duel(&mut self, from: u8, text: &str) {
+        let who = self.lan_name(from);
+        let f: Vec<&str> = text.split('|').collect();
+        let num = |i: usize| f.get(i).and_then(|v| v.parse::<u64>().ok());
+        match (f[0], num(1)) {
+            ("duel", _) => {
+                let kind = match f.get(1) {
+                    Some(&"s") => GameKind::Shooter,
+                    Some(&"b") => GameKind::Blocks,
+                    _ => return,
+                };
+                let (Some(level), Some(seed)) = (num(2), num(3)) else { return };
+                let level = (level as u32).clamp(1, games::LEVELS);
+                let name = if kind == GameKind::Shooter { "Bắn máy bay" } else { "Xếp hình" };
+                let area = self.world.monitor_at(self.pet.x as i32, self.pet.y as i32 - 1).map_or(self.world.virt, |m| m.work);
+                let head = (self.pet.x, self.pet.y - self.pet.body_h());
+                let now = self.now();
+                let card = Invite::card(&format!("{who} rủ đấu {name}"), &format!("Bàn {level}. Bấm dấu tích để vào trận."), 0x6B6377, head, area, self.win.dpi_scale(), now + 30.0);
+                self.net.duel = Some((card, from, kind, level, seed));
+                self.tray.notify("Có người rủ đấu game", &format!("{who} rủ đấu {name}, bàn {level}."));
+                self.show_emote(Emote::Surprised);
+            }
+            ("duel_ok", Some(seed)) => {
+                let got = self.game.as_mut().is_some_and(|g| g.rival_joined(from, &who, seed));
+                if got {
+                    self.pet_says(format!("{who} vào trận rồi!"));
+                } else if let Some(lan) = &self.net.lan {
+                    lan.game(from, &format!("duel_full|{seed}"));
+                }
+            }
+            ("duel_full", Some(seed)) => {
+                if let Some(g) = &mut self.game {
+                    g.refused(seed);
+                }
+            }
+            ("duel_s", Some(seed)) => {
+                if let (Some(g), Some(score)) = (&mut self.game, num(2)) {
+                    g.rival_score(from, seed, score as u32, f.get(3) == Some(&"1"));
+                }
+            }
+            ("duel_q", Some(seed)) => {
+                if let Some(g) = &mut self.game {
+                    g.rival_quit(from, seed);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Sends what the arcade has for the other player of a match.
+    pub(crate) fn send_duel(&self, outs: Vec<games::Out>) {
+        let Some(lan) = &self.net.lan else { return };
+        for o in outs {
+            match o {
+                games::Out::Invite { kind, level, seed } => {
+                    let k = if kind == GameKind::Shooter { "s" } else { "b" };
+                    lan.game(0, &format!("duel|{k}|{level}|{seed}"));
+                }
+                games::Out::Score { to, seed, score, done } => lan.game(to, &format!("duel_s|{seed}|{score}|{}", done as u8)),
+                games::Out::Quit { to, seed } => lan.game(to, &format!("duel_q|{seed}")),
+            }
+        }
+    }
+
+    /// Someone else of the room is there to play a match against.
+    pub(crate) fn can_duel(&self) -> bool {
+        self.net.lan.as_ref().is_some_and(|l| l.me != 0 && l.members.iter().any(|m| m.id != l.me))
     }
 
     fn say_rps(&mut self, who: &str, mine: usize, theirs: usize) {
@@ -1180,6 +1292,12 @@ impl App {
         if lan.members.len() <= 1 {
             v.push(Item::Info("Chưa có ai khác trong phòng".into()));
         }
+        let mut jigsaw = Vec::new();
+        if self.net.puzzle.as_ref().is_some_and(|p| p.hidden) {
+            jigsaw.extend([Item::Cmd(LAN_PUZZLE_SHOW, "Mở lại bức đang ghép", false), Item::Sep]);
+        }
+        jigsaw.extend(PUZZLE_LABELS.iter().enumerate().map(|(i, t)| Item::Cmd(LAN_PUZZLE + i as u32, t, false)));
+        v.extend([Item::Sep, Item::Sub("Ghép hình cả phòng", jigsaw), Item::Cmd(LAN_DRAW, "Vẽ lên màn hình", self.net.canvas.is_some())]);
 
         if self.net.away.is_some() {
             v.push(Item::Cmd(LAN_HOME, "Gọi pet về", false));
@@ -1212,6 +1330,27 @@ impl App {
             LAN_HOME => return self.come_home(),
             LAN_STEER => return self.set_manual(!self.pet.manual),
             LAN_CREATE => return self.lan_create(),
+            LAN_PUZZLE_SHOW => {
+                if let Some(p) = &mut self.net.puzzle {
+                    p.show();
+                }
+                return;
+            }
+            LAN_DRAW => {
+                match &self.net.canvas {
+                    Some(_) => {
+                        self.net.canvas = None;
+                        self.net.canvas_off = true;
+                    }
+                    None => {
+                        self.net.canvas_off = false;
+                        self.open_canvas(true);
+                        self.pet_says("Vẽ gì cũng được, cả phòng cùng thấy. Bấm Đóng để cất bút.".into());
+                    }
+                }
+                return;
+            }
+            c if (LAN_PUZZLE..LAN_PUZZLE + puzzle::SIZES.len() as u32).contains(&c) => return self.new_puzzle(puzzle::SIZES[(c - LAN_PUZZLE) as usize]),
             LAN_MENU => {
                 let id = {
                     let items = self.lan_items();
@@ -1311,8 +1450,192 @@ impl App {
         true
     }
 
+    /// The monitor work area the pet is on.
+    fn pet_area(&self) -> RECT {
+        self.world.monitor_at(self.pet.x as i32, self.pet.y as i32 - 1).map_or(self.world.virt, |m| m.work)
+    }
+
+    /// Timers of the jigsaw and the canvas, and what they send to the room.
+    fn room_play_tick(&mut self, dt: f32, now: f64) {
+        if self.net.puzzle_invite.as_ref().is_some_and(|p| now > p.0.until) {
+            self.net.puzzle_invite = None;
+        }
+        let mut sends: Vec<(bool, u8, Vec<u8>)> = Vec::new();
+        let mut cheer = false;
+        if let Some(p) = &mut self.net.puzzle {
+            p.tick(dt);
+            sends.extend(p.take_out().into_iter().map(|(to, d)| (true, to, d)));
+            cheer = p.cheer();
+        }
+        if let Some(c) = &mut self.net.canvas {
+            c.tick(dt);
+            sends.extend(c.take_out().into_iter().map(|(to, d)| (false, to, d)));
+        }
+        if let Some(lan) = self.net.lan.as_ref().filter(|l| l.me != 0) {
+            for (jigsaw, to, d) in sends {
+                if jigsaw {
+                    lan.puzzle(to, d);
+                } else {
+                    lan.draw(to, d);
+                }
+            }
+        }
+        if cheer {
+            self.show_emote(Emote::Love);
+            self.sound.play(Sfx::Happy);
+            self.pet_says("Ghép xong rồi, đẹp quá!".into());
+        }
+    }
+
+    fn remote_puzzle(&mut self, from: u8, data: &[u8], now: f64) {
+        let Some(msg) = puzzle::Msg::decode(data) else { return };
+        if let puzzle::Msg::Start { id, cols, rows, .. } = &msg {
+            if self.net.puzzle.as_ref().is_some_and(|p| p.id == *id) {
+                return;
+            }
+            let who = self.lan_name(from);
+            let n = *cols as usize * *rows as usize;
+            let head = (self.pet.x, self.pet.y - self.pet.body_h());
+            let card = Invite::card(&format!("{who} rủ cả phòng ghép hình"), &format!("{n} mảnh. Bấm dấu tích để cùng ghép."), 0x6B6377, head, self.pet_area(), self.win.dpi_scale(), now + 120.0);
+            self.net.puzzle_invite = Some((card, from, data.to_vec()));
+            self.tray.notify("Ghép hình cả phòng", &format!("{who} rủ cả phòng ghép hình {n} mảnh."));
+            self.show_emote(Emote::Surprised);
+            return;
+        }
+        if let Some(p) = &mut self.net.puzzle {
+            p.receive(from, msg);
+        }
+    }
+
+    fn remote_draw(&mut self, from: u8, data: &[u8]) {
+        let Some(msg) = draw::Msg::decode(data) else { return };
+        if self.net.canvas.is_none() {
+            if self.net.canvas_off || !matches!(msg, draw::Msg::Stroke { .. }) {
+                return;
+            }
+            self.open_canvas(false);
+            let who = self.lan_name(from);
+            self.pet_says(format!("{who} đang vẽ lên màn hình!"));
+        }
+        if let Some(c) = &mut self.net.canvas {
+            c.receive(from, msg);
+        }
+    }
+
+    fn open_canvas(&mut self, drawing: bool) {
+        let me = self.net.lan.as_ref().map_or(0, |l| l.me);
+        self.net.canvas = Some(draw::Canvas::open(self.pet_area(), self.win.dpi_scale(), me, drawing));
+    }
+
+    /// A new jigsaw of about `n` pieces from a picture the user picks, for the whole room.
+    fn new_puzzle(&mut self, n: u32) {
+        let Some(me) = self.net.lan.as_ref().map(|l| l.me).filter(|&m| m != 0) else { return };
+        let Some(path) = win::open_image_dialog(self.win.hwnd) else { return };
+        match puzzle::prepare(&path, n) {
+            Ok((cols, rows, jpeg)) => {
+                let start = puzzle::Msg::Start { id: self.rng.next_u64() as u32, cols, rows, seed: self.rng.next_u64() as u32, jpeg }.encode();
+                if let Some(lan) = &self.net.lan {
+                    lan.puzzle(0, start.clone());
+                }
+                self.open_puzzle(me, &start);
+                self.pet_says("Đã gửi ảnh cho cả phòng, cùng ghép nào!".into());
+            }
+            Err(e) => self.pet_says(e),
+        }
+    }
+
+    /// Opens the jigsaw of `start` made by `owner`, in place of any other one.
+    fn open_puzzle(&mut self, owner: u8, start: &[u8]) {
+        let Some(lan) = &self.net.lan else { return };
+        let me = lan.me;
+        let names: Vec<(u8, String)> = lan.members.iter().map(|m| (m.id, m.name.clone())).collect();
+        self.close_puzzle();
+        let owner_name = if owner == me { "bạn".to_string() } else { self.lan_name(owner) };
+        match puzzle::Puzzle::open(start, owner, &owner_name, me, names, self.pet_area(), self.win.dpi_scale()) {
+            Some(mut p) => {
+                if owner != me {
+                    p.ask_state();
+                }
+                self.net.puzzle = Some(p);
+            }
+            None => self.pet_says("Không mở được bức ghép hình này.".into()),
+        }
+    }
+
+    fn close_puzzle(&mut self) {
+        let Some(mut p) = self.net.puzzle.take() else { return };
+        p.leave();
+        if let Some(lan) = self.net.lan.as_ref().filter(|l| l.me != 0) {
+            for (to, d) in p.take_out() {
+                lan.puzzle(to, d);
+            }
+        }
+    }
+
+    /// Mouse on the jigsaw, its invitation or the drawing canvas.
+    fn room_play_event(&mut self, hwnd: usize, kind: EvKind, c: (f32, f32)) -> bool {
+        if let Some((card, from, start)) = self.net.puzzle_invite.as_ref().filter(|p| p.0.hwnd() == hwnd) {
+            if kind == EvKind::LUp {
+                match card.click(c) {
+                    Some(true) => {
+                        let (from, start) = (*from, start.clone());
+                        self.net.puzzle_invite = None;
+                        self.open_puzzle(from, &start);
+                    }
+                    Some(false) => self.net.puzzle_invite = None,
+                    None => {}
+                }
+            }
+            return true;
+        }
+        if let Some(p) = self.net.puzzle.as_mut().filter(|p| p.hwnd() == hwnd) {
+            match p.event(kind, c) {
+                puzzle::Ui::Close => self.close_puzzle(),
+                puzzle::Ui::Hide => self.pet_says("Bức ghép hình vẫn chờ đó, mở lại trong menu phòng nhé.".into()),
+                puzzle::Ui::None => {}
+            }
+            return true;
+        }
+        if let Some(cv) = self.net.canvas.as_mut().filter(|cv| cv.owns(hwnd)) {
+            if cv.event(hwnd, kind, c) == draw::Ui::Close {
+                self.net.canvas = None;
+                self.net.canvas_off = true;
+            }
+            return true;
+        }
+        false
+    }
+
     /// Mouse on the theater, the record player, or a video invitation.
+    /// While the theater is open the pet walks over to watch it, now and again when it is free.
+    fn movie_tick(&mut self, dt: f32) {
+        self.pet.movie = self.net.cinema.as_ref().and_then(|c| c.screen_x());
+        self.net.movie_cd -= dt;
+        let free = self.pet.activity == crate::pet::Activity::None && matches!(self.pet.mode, crate::pet::Mode::Idle | crate::pet::Mode::Sit | crate::pet::Mode::Walk);
+        if self.pet.movie.is_some() && free && self.net.movie_cd <= 0.0 && self.net.steered.is_none() {
+            self.net.movie_cd = crate::pet::Pet::MOVIE_TIME + 30.0;
+            self.pet.start_play(crate::pet::PlayKind::Movie, &mut self.props, &mut self.mis);
+        }
+    }
+
     pub(crate) fn cinema_event(&mut self, hwnd: usize, kind: EvKind, c: (f32, f32)) -> bool {
+        if self.room_play_event(hwnd, kind, c) {
+            return true;
+        }
+        if let Some((card, from, game, level, seed)) = self.net.duel.as_ref().filter(|d| d.0.hwnd() == hwnd) {
+            if kind == EvKind::LUp {
+                match card.click(c) {
+                    Some(true) => {
+                        let (from, game, level, seed) = (*from, *game, *level, *seed);
+                        self.net.duel = None;
+                        self.join_duel(from, game, level, seed);
+                    }
+                    Some(false) => self.net.duel = None,
+                    None => {}
+                }
+            }
+            return true;
+        }
         if let Some(inv) = self.net.invite.as_ref().filter(|i| i.hwnd() == hwnd) {
             if kind == EvKind::LUp {
                 match inv.click(c) {

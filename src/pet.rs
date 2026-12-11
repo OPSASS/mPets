@@ -296,6 +296,8 @@ pub enum PlayKind {
     Gift,
     /// Chases the red dot of the laser pointer.
     Laser,
+    /// Goes over to the movie theater and sits watching it (see `movie`).
+    Movie,
 }
 
 /// What the pet does with a UI element it found (overlay copies only).
@@ -635,6 +637,8 @@ pub struct Pet {
     ex: Exercise,
     ball_kind: BallKind,
     pub play_kind: PlayKind,
+    /// Screen x of the movie theater while it is open on screen.
+    pub movie: Option<f32>,
     /// Walking speed factor for this stroll (>1.6 = running).
     pace: f32,
     /// Seconds spent chasing / carrying the cursor in this bout.
@@ -812,6 +816,7 @@ impl Pet {
             ex: Exercise::Yoga,
             ball_kind: BallKind::Ball,
             play_kind: PlayKind::WatchCursor,
+            movie: None,
             pace: 1.0,
             cursor_play: 0.0,
             cursor_cd: 20.0,
@@ -894,6 +899,9 @@ impl Pet {
     /// Orders from the running minigame for this tick.
     pub fn game_cmd(&mut self, cmd: PetCmd, rng: &mut Rng) {
         if let Some(happy) = cmd.finish {
+            if self.mode == Mode::Hidden {
+                self.set_mode(Mode::Idle, 0.1);
+            }
             self.activity = Activity::None;
             self.game = PetCmd::default();
             self.say(if happy { Topic::GameWin } else { Topic::GameLose });
@@ -4123,7 +4131,15 @@ impl Pet {
         let (mut tx, ty) = (tx, ty);
         if ty > g.y as f32 + 3.0 {
             let (l, r) = (g.left as f32, g.right as f32);
-            let out = if tx < l { -1.0 } else if tx > r { 1.0 } else if tx - l < r - tx { -1.0 } else { 1.0 };
+            let mut out = if tx < l { -1.0 } else if tx > r { 1.0 } else if tx - l < r - tx { -1.0 } else { 1.0 };
+            // A ledge against the side of the screen: off the other end, where there is room to land.
+            let lands = |o: f32| {
+                let at = if o < 0.0 { l } else { r } + o * (self.half_w + 30.0);
+                at > world.virt.left as f32 && at < world.virt.right as f32
+            };
+            if !lands(out) && lands(-out) {
+                out = -out;
+            }
             let edge = if out < 0.0 { l } else { r };
             let stand = edge - out * self.half_w * 0.3;
             if (stand - self.x).abs() > 4.0 {
@@ -4188,6 +4204,11 @@ impl Pet {
     }
 
     fn do_game(&mut self, dt: f32, world: &World, rng: &mut Rng) {
+        if self.game.hide {
+            // The game draws the pet itself.
+            self.ensure(Mode::Hidden);
+            return;
+        }
         if self.game.swing {
             self.game.swing = false;
             self.set_mode(Mode::Kick, 0.25);
@@ -5210,6 +5231,31 @@ impl Pet {
             B::BedSleep => self.begin_activity(Activity::Sleep, props, mis),
             B::Beauty => self.start_beauty(props, mis),
         }
+    }
+
+    /// Seconds the pet watches a movie at a time, leaving time for eating and sleeping.
+    pub const MOVIE_TIME: f32 = 180.0;
+
+    /// Goes to the floor under the movie theater and sits watching until it closes.
+    pub(super) fn do_movie(&mut self, dt: f32, world: &World, rng: &mut Rng) {
+        let floor = self.movie.and_then(|mx| world.surfaces.iter().filter(|s| s.hwnd == 0 && mx >= s.left as f32 && mx <= s.right as f32).max_by_key(|s| s.y).map(|f| (mx, *f)));
+        let Some((mx, f)) = floor.filter(|_| self.act_t < Self::MOVIE_TIME) else {
+            self.activity = Activity::None;
+            self.set_mode(Mode::Happy, 1.0);
+            return;
+        };
+        let tx = mx.clamp(f.left as f32 + self.half_w, (f.right as f32 - self.half_w).max(f.left as f32 + self.half_w));
+        if self.phase == PH_MAIN && (tx - self.x).abs() > self.half_w * 2.0 {
+            // The theater was moved: over to it again.
+            self.phase = PH_GO;
+        }
+        if self.phase == PH_GO {
+            if self.travel(tx, f.y as f32, Some(0), dt, world, rng) {
+                self.phase = PH_MAIN;
+            }
+            return;
+        }
+        self.ensure(Mode::Sit);
     }
 
     pub fn start_play(&mut self, kind: PlayKind, props: &mut Props, mis: &mut Mischief) {

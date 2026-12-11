@@ -190,6 +190,11 @@ impl Cinema {
         }
     }
 
+    /// Screen x of the middle of the picture, None while the theater is folded away.
+    pub fn screen_x(&self) -> Option<f32> {
+        self.mini.is_none().then_some((self.video.left + self.video.right) as f32 / 2.0)
+    }
+
     pub fn owns(&self, hwnd: usize) -> bool {
         hwnd == self.frame.hwnd as usize || self.mini.as_ref().is_some_and(|m| m.win.hwnd as usize == hwnd)
     }
@@ -651,15 +656,22 @@ pub struct Invite {
 #[allow(clippy::too_many_arguments)]
 impl Invite {
     pub fn new(who: &str, url: &str, change: bool, trusted: bool, near: (f32, f32), area: RECT, k: f32, until: f64) -> Invite {
-        let font = win::font((13.0 * k) as i32, true);
-        let small = win::font((11.0 * k) as i32, false);
         let line1 = format!("{who} muốn {} video", if change { "đổi sang" } else { "mở" });
         let host = url.split("://").nth(1).unwrap_or(url).split('/').next().unwrap_or("").to_string();
         let site = if trusted { host } else { format!("Link lạ, cẩn thận: {host}") };
+        let mut inv = Invite::card(&line1, &site, if trusted { 0x6B6377 } else { 0xD0304A }, near, area, k, until);
+        inv.url = url.to_string();
+        inv
+    }
+
+    /// A note with two lines of text (the second in `color2`), a tick and a cross, above `near`.
+    pub fn card(line1: &str, site: &str, color2: u32, near: (f32, f32), area: RECT, k: f32, until: f64) -> Invite {
+        let font = win::font((13.0 * k) as i32, true);
+        let small = win::font((11.0 * k) as i32, false);
         let mut win = PetWindow::create(WinKind::Pet);
         win.resize(4, 4);
-        let (w1, h1) = win::measure_text(win.dc(), font, &line1, 2000);
-        let (w2, h2) = win::measure_text(win.dc(), small, &site, 2000);
+        let (w1, h1) = win::measure_text(win.dc(), font, line1, 2000);
+        let (w2, h2) = win::measure_text(win.dc(), small, site, 2000);
         let pad = (10.0 * k) as i32;
         let btn = (24.0 * k) as i32;
         let (w, h) = (w1.max(w2) + 3 * pad + 2 * btn + pad / 2, (h1 + h2 + 2 * pad).max(btn + 2 * pad));
@@ -705,8 +717,8 @@ impl Invite {
                 }
             }
         }
-        win::draw_text(win.dc(), font, &line1, RECT { left: pad, top: pad, right: pad + w1 + 1, bottom: pad + h1 + 1 }, 0x2B2233);
-        win::draw_text(win.dc(), small, &site, RECT { left: pad, top: pad + h1, right: pad + w2 + 1, bottom: pad + h1 + h2 + 1 }, if trusted { 0x6B6377 } else { 0xD0304A });
+        win::draw_text(win.dc(), font, line1, RECT { left: pad, top: pad, right: pad + w1 + 1, bottom: pad + h1 + 1 }, 0x2B2233);
+        win::draw_text(win.dc(), small, site, RECT { left: pad, top: pad + h1, right: pad + w2 + 1, bottom: pad + h1 + h2 + 1 }, color2);
         for c in win.buffer().iter_mut() {
             if *c != 0 {
                 *c |= 0xFF00_0000;
@@ -718,7 +730,7 @@ impl Invite {
         let y = (near.1 as i32 - h - (10.0 * k) as i32).clamp(area.top, area.bottom - h);
         win.present(x, y);
         win.keep_on_top();
-        Invite { win, url: url.to_string(), pos: (x, y), k, until }
+        Invite { win, url: String::new(), pos: (x, y), k, until }
     }
 
     pub fn hwnd(&self) -> usize {

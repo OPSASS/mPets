@@ -4,11 +4,18 @@ use crate::character::{blit_rows, rows_size};
 use crate::rng::Rng;
 use crate::win::{PetWindow, WinKind};
 
+pub mod arcade;
+pub mod runner;
+
+pub use arcade::{End, Out, LEVELS};
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum GameKind {
     Badminton,
     Blocks,
     Shooter,
+    /// Run and jump along a map that scrolls across the bottom of the screen.
+    Runner,
 }
 
 /// What the game wants the pet to do this tick.
@@ -24,6 +31,8 @@ pub struct PetCmd {
     pub finish: Option<bool>,
     /// x the pet should look toward.
     pub face: Option<f32>,
+    /// The game draws the pet itself: hide the real one.
+    pub hide: bool,
 }
 
 /// The pet as the game sees it.
@@ -39,9 +48,12 @@ pub struct PetInfo {
 pub const ICON_RACKET: &[&str] = &[
     "..KKK..", ".KWKWK.", "KWKWKWK", "KKWKWKK", "KWKWKWK", ".KWKWK.", "..KKK..", "...K...", "...G...", "...b...", "...b...",
 ];
+pub const ICON_RUNNER: &[&str] = &["K.......", "KRRRR...", "KRRHRR..", "KRRRR...", "K.......", "K..YY...", "K.YKKY..", "KKKKKKKK"];
 pub const ICON_BLOCKS: &[&str] = &["KKKKKKK...", "KRRKRRK...", "KKKKKKK...", "KBBKYYKKKK", "KBBKYYKYYK", "KKKKKKKKKK"];
 pub const SHIP: &[&str] = &["..K..", ".KBK.", "KBBBK", "BKHKB", "K...K"];
 const ENEMY: &[&str] = &["KRRRK", "RKRKR", ".RRR.", "..R.."];
+/// Takes two hits; comes from level 3 on.
+const ENEMY_TOUGH: &[&str] = &["KvvvK", "vKvKv", ".vvv.", "..v.."];
 const SHUTTLE: &[&str] = &["W.W.W", ".WWW.", ".WWW.", "..R..", ".RRR."];
 const TROPHY: &[&str] = &[
     "KKKKKKKKK", "KYYYYYYYK", "KYHYYYYYK", ".KYYYYYK.", "..KYYYK..", "...KYK...", "...KYK...", "..KKKKK..", "..KYYYK..",
@@ -486,10 +498,23 @@ struct Blocks {
     ai_t: f32,
     plan: Option<(i32, i32)>,
     over: Option<bool>,
+    /// 1.. : pieces fall faster and lines are worth more.
+    level: u32,
+    score: u32,
+    /// Lines that win the board; None plays on until it fills up (matches against others).
+    goal: Option<u32>,
+    /// Seconds between the AI's moves, and how often it drops a piece anywhere.
+    ai_step: f32,
+    blunder: f32,
 }
 
 impl Blocks {
+    #[cfg(test)]
     fn new(rng: &mut Rng) -> Self {
+        Blocks::at_level(rng, 1, Some(GOAL_LINES))
+    }
+
+    fn at_level(rng: &mut Rng, level: u32, goal: Option<u32>) -> Self {
         let mut b = Blocks {
             grid: [[0; COLS]; ROWS],
             piece: Piece { kind: 0, rot: 0, x: 3, y: 0 },
@@ -499,6 +524,11 @@ impl Blocks {
             ai_t: 0.0,
             plan: None,
             over: None,
+            level,
+            score: 0,
+            goal,
+            ai_step: 0.12,
+            blunder: 0.0,
         };
         b.spawn(rng);
         b
@@ -538,7 +568,8 @@ impl Blocks {
             g[cleared..].copy_from_slice(&kept);
             self.grid = g;
             self.lines += cleared as u32;
-            if self.lines >= GOAL_LINES {
+            self.score += [0, 100, 300, 500, 800][cleared.min(4)] * self.level;
+            if self.goal.is_some_and(|g| self.lines >= g) {
                 self.over = Some(true);
                 return;
             }
@@ -647,9 +678,13 @@ impl Blocks {
         if ai {
             self.ai_t -= dt;
             if self.ai_t <= 0.0 {
-                self.ai_t = 0.12;
+                self.ai_t = self.ai_step;
                 if self.plan.is_none() {
-                    self.plan = self.best_plan();
+                    self.plan = if self.blunder > 0.0 && rng.chance(self.blunder) {
+                        Some(((rng.next_u64() % 4) as i32, (rng.next_u64() % COLS as u64) as i32 - 1))
+                    } else {
+                        self.best_plan()
+                    };
                 }
                 if let Some((rot, x)) = self.plan {
                     if self.piece.rot.rem_euclid(4) != rot {
@@ -670,7 +705,7 @@ impl Blocks {
             self.plan = None;
         }
         self.fall_t += dt;
-        let interval = (0.7 - self.lines as f32 * 0.04).max(0.2);
+        let interval = (0.7 - (self.level - 1) as f32 * 0.1 - self.lines as f32 * 0.02).max(0.1);
         if self.fall_t >= interval {
             self.fall_t = 0.0;
             if !self.try_move(0, 1, 0) {
@@ -712,6 +747,8 @@ struct Enemy {
     y: f32,
     t: f32,
     fire_t: f32,
+    hp: u8,
+    tough: bool,
 }
 
 struct Shooter {
@@ -727,10 +764,22 @@ struct Shooter {
     left: bool,
     right: bool,
     over: Option<bool>,
+    /// 1.. : faster enemies that shoot more, tougher ones from 3 on.
+    level: u32,
+    score: u32,
+    /// Kills that win the board; None plays on until the ship is lost.
+    goal: Option<u32>,
+    /// The AI's skill 0..1: how early it sees bullets coming and how quickly it lines up.
+    skill: f32,
 }
 
 impl Shooter {
+    #[cfg(test)]
     fn new() -> Self {
+        Shooter::at_level(1, Some(GOAL_KILLS))
+    }
+
+    fn at_level(level: u32, goal: Option<u32>) -> Self {
         Shooter {
             ship_x: COLS as f32 / 2.0,
             lives: 3,
@@ -744,6 +793,10 @@ impl Shooter {
             left: false,
             right: false,
             over: None,
+            level,
+            score: 0,
+            goal,
+            skill: 1.0,
         }
     }
 
@@ -766,7 +819,7 @@ impl Shooter {
             let threat = self
                 .enemy_shots
                 .iter()
-                .filter(|s| s.y > ship_y - 5.0 && s.y < ship_y && (s.x - self.ship_x).abs() < 1.0)
+                .filter(|s| s.y > ship_y - 5.0 * self.skill && s.y < ship_y && (s.x - self.ship_x).abs() < 1.0)
                 .map(|s| s.x)
                 .next();
             if let Some(tx) = threat {
@@ -785,7 +838,9 @@ impl Shooter {
                 dir += 1.0;
             }
         }
-        self.ship_x = (self.ship_x + dir * 9.0 * dt).clamp(0.5, COLS as f32 - 0.5);
+        let speed = if ai { 9.0 * self.skill.max(0.3) } else { 9.0 };
+        self.ship_x = (self.ship_x + dir * speed * dt).clamp(0.5, COLS as f32 - 0.5);
+        let fast = 1.0 + (self.level - 1) as f32 * 0.18;
 
         self.fire_t -= dt;
         if self.fire_t <= 0.0 {
@@ -794,17 +849,18 @@ impl Shooter {
         }
         self.spawn_t -= dt;
         if self.spawn_t <= 0.0 {
-            self.spawn_t = (1.1 - self.kills as f32 * 0.025).max(0.5);
+            self.spawn_t = (1.1 - self.kills as f32 * 0.025).max(0.5) / fast;
             let x0 = rng.range(1.0, COLS as f32 - 1.0);
-            self.enemies.push(Enemy { x0, x: x0, y: -1.0, t: rng.range(0.0, 6.0), fire_t: rng.range(1.0, 2.5) });
+            let hp = if self.level >= 3 && rng.chance(0.1 * self.level as f32) { 2 } else { 1 };
+            self.enemies.push(Enemy { x0, x: x0, y: -1.0, t: rng.range(0.0, 6.0), fire_t: rng.range(1.0, 2.5), hp, tough: hp > 1 });
         }
         for e in &mut self.enemies {
             e.t += dt;
-            e.y += 2.6 * dt;
+            e.y += 2.6 * fast * dt;
             e.x = (e.x0 + (e.t * 1.7).sin() * 1.2).clamp(0.5, COLS as f32 - 0.5);
             e.fire_t -= dt;
             if e.fire_t <= 0.0 && e.y > 0.0 {
-                e.fire_t = rng.range(1.6, 3.0);
+                e.fire_t = rng.range(1.6, 3.0) / fast;
                 self.enemy_shots.push(Shot { x: e.x, y: e.y + 0.6, vy: 8.0 });
             }
         }
@@ -812,19 +868,25 @@ impl Shooter {
             s.y += s.vy * dt;
         }
         // Player shots vs enemies.
-        let mut kills = 0;
+        let (mut kills, mut points) = (0, 0);
+        let level = self.level;
         self.shots.retain(|s| {
             if s.y < -1.0 {
                 return false;
             }
-            if let Some(e) = self.enemies.iter_mut().find(|e| (e.x - s.x).abs() < 0.7 && (e.y - s.y).abs() < 0.7) {
-                e.y = 999.0;
-                kills += 1;
+            if let Some(e) = self.enemies.iter_mut().find(|e| (e.x - s.x).abs() < 0.7 && (e.y - s.y).abs() < 0.7 && e.y < 900.0) {
+                e.hp = e.hp.saturating_sub(1);
+                if e.hp == 0 {
+                    points += if e.tough { 20 } else { 10 } * level;
+                    e.y = 999.0;
+                    kills += 1;
+                }
                 return false;
             }
             true
         });
         self.kills += kills;
+        self.score += points;
         self.enemies.retain(|e| e.y < ROWS as f32 + 1.0);
         // Hits on the ship: enemy bullets or enemies reaching it.
         self.hurt_t -= dt;
@@ -850,7 +912,7 @@ impl Shooter {
         }
         if self.lives == 0 {
             self.over = Some(false);
-        } else if self.kills >= GOAL_KILLS {
+        } else if self.goal.is_some_and(|g| self.kills >= g) {
             self.over = Some(true);
         }
     }
@@ -870,7 +932,7 @@ impl Shooter {
             fill(buf, w, h, sx + (x * cell as f32) as i32, sy + (y * cell as f32) as i32, 1, 1, 0xFF6A_7A90);
         }
         for e in &self.enemies {
-            sprite(buf, ENEMY, e.x, e.y);
+            sprite(buf, if e.hp > 1 { ENEMY_TOUGH } else { ENEMY }, e.x, e.y);
         }
         for s in &self.shots {
             fill(buf, w, h, sx + (s.x * cell as f32) as i32 - 1, sy + (s.y * cell as f32) as i32, 2, ps * 2, 0xFFFF_D166);
@@ -885,71 +947,10 @@ impl Shooter {
     }
 }
 
-enum Screen {
-    Blocks(Blocks),
-    Shooter(Shooter),
-}
-
-struct Console {
-    screen: Screen,
-    view: View,
-    cell: i32,
-    k: f32,
-    /// Bottom-center on screen.
-    x: f32,
-    y: f32,
-    user_t: f32,
-    frame: u64,
-}
-
-impl Console {
-    fn size(cell: i32, k: f32) -> (i32, i32) {
-        let pad = (10.0 * k) as i32;
-        (COLS as i32 * cell + pad * 2, ROWS as i32 * cell + pad * 2 + (30.0 * k) as i32)
-    }
-
-    fn render(&mut self) {
-        self.frame += 1;
-        let (cell, k) = (self.cell, self.k);
-        let (w, h) = (self.view.win.w, self.view.win.h);
-        let (x, y) = (self.x as i32 - w / 2, self.y as i32 - h);
-        let ai = self.user_t > HANDOVER;
-        let screen = &self.screen;
-        self.view.show(self.frame, x, y, |buf, w, h| {
-            let pad = (10.0 * k) as i32;
-            let top = (30.0 * k) as i32;
-            // Console body with rounded-ish corners.
-            fill(buf, w, h, 2, 0, w as i32 - 4, h as i32, 0xFF3A_3550);
-            fill(buf, w, h, 0, 2, w as i32, h as i32 - 4, 0xFF3A_3550);
-            fill(buf, w, h, pad - 2, top - 2, COLS as i32 * cell + 4, ROWS as i32 * cell + 4, 0xFF20_2030);
-            fill(buf, w, h, pad, top, COLS as i32 * cell, ROWS as i32 * cell, 0xFF10_1820);
-            let ps = (2.0 * k).round().max(1.0) as i32;
-            // Header: progress toward the goal, and who is playing (pet paw or user).
-            let (n, goal, lives) = match screen {
-                Screen::Blocks(b) => (b.lines, GOAL_LINES, None),
-                Screen::Shooter(s) => (s.kills, GOAL_KILLS, Some(s.lives)),
-            };
-            let x1 = pad + number(buf, w, h, n, pad, (8.0 * k) as i32, ps, 0xFFFF_D166);
-            fill(buf, w, h, x1 + ps, (8.0 * k) as i32 + 4 * ps, ps * 2, ps, 0xFF9A_A0A6);
-            number(buf, w, h, goal, x1 + 4 * ps, (8.0 * k) as i32, ps, 0xFF9A_A0A6);
-            if let Some(l) = lives {
-                for i in 0..l {
-                    fill(buf, w, h, w as i32 - pad - (i as i32 + 1) * 4 * ps, (8.0 * k) as i32, 3 * ps, 3 * ps, 0xFFFF_4D6D);
-                }
-            }
-            let dot = if ai { 0xFFF4_A259 } else { 0xFF5A_A9E6 };
-            fill(buf, w, h, w as i32 / 2 - 2 * ps, (8.0 * k) as i32 + ps, 4 * ps, 4 * ps, dot);
-            match screen {
-                Screen::Blocks(b) => b.draw(buf, w, h, pad, top, cell),
-                Screen::Shooter(s) => s.draw(buf, w, h, pad, top, cell),
-            }
-        });
-    }
-}
-
 enum Body {
     Court(Badminton),
-    Console(Console),
+    Arcade(Box<arcade::Arcade>),
+    Runner(Box<runner::Runner>),
 }
 
 /// A running minigame with all of its windows.
@@ -958,33 +959,93 @@ pub struct Session {
     result: Option<(bool, f32)>,
     banner: Option<View>,
     k: f32,
+    /// Closed without a result.
+    quit: bool,
+}
+
+/// Where an arcade cabinet `w` px wide stands: beside the pet, inside `area`.
+fn beside(pet: &PetInfo, area: RECT, w: f32) -> f32 {
+    let side = if pet.facing >= 0.0 { 1.0 } else { -1.0 };
+    let reach = pet.half_w + w / 2.0 + 8.0;
+    let x = pet.x + side * reach;
+    if x - w / 2.0 < area.left as f32 || x + w / 2.0 > area.right as f32 {
+        pet.x - side * reach
+    } else {
+        x
+    }
 }
 
 impl Session {
     /// `area`: work area of the pet's monitor; `ground_y`: the surface the pet stands on.
-    pub fn start(kind: GameKind, area: RECT, pet: &PetInfo, ground_y: f32, k: f32, rng: &mut Rng) -> Self {
+    /// `can_duel`: the user is in a room with others to play against.
+    pub fn start(kind: GameKind, area: RECT, pet: &PetInfo, ground_y: f32, k: f32, can_duel: bool) -> Self {
         let body = match kind {
             GameKind::Badminton => Body::Court(Badminton::new(area, k)),
-            GameKind::Blocks | GameKind::Shooter => {
-                let cell = (11.0 * k).round() as i32;
-                let (w, h) = Console::size(cell, k);
-                let view = View::new(w, h, WinKind::Menu);
-                let side = if pet.facing >= 0.0 { 1.0 } else { -1.0 };
-                let mut x = pet.x + side * (pet.half_w + w as f32 / 2.0 + 8.0);
-                if x - (w as f32) / 2.0 < area.left as f32 || x + (w as f32) / 2.0 > area.right as f32 {
-                    x = pet.x - side * (pet.half_w + w as f32 / 2.0 + 8.0);
-                }
-                let screen = match kind {
-                    GameKind::Blocks => Screen::Blocks(Blocks::new(rng)),
-                    _ => Screen::Shooter(Shooter::new()),
-                };
-                let mut c = Console { screen, view, cell, k, x, y: ground_y, user_t: 99.0, frame: 0 };
-                c.render();
-                c.view.win.activate();
-                Body::Console(c)
+            GameKind::Blocks | GameKind::Shooter | GameKind::Runner => {
+                let w = (COLS as f32 * 11.0 + 40.0) * k;
+                Body::Arcade(Box::new(arcade::Arcade::new(kind, area, beside(pet, area, w * 2.0), ground_y, k, can_duel)))
             }
         };
-        Session { body, result: None, banner: None, k }
+        Session { body, result: None, banner: None, k, quit: false }
+    }
+
+    /// The run-and-jump game, the pet drawn from `look`.
+    pub fn runner(area: RECT, k: f32, look: runner::Look) -> Self {
+        Session { body: Body::Runner(Box::new(runner::Runner::new(area, k, look))), result: None, banner: None, k, quit: false }
+    }
+
+    /// The match `seed` that member `rival` (`name`) invited us to.
+    #[allow(clippy::too_many_arguments)]
+    pub fn join(kind: GameKind, area: RECT, pet: &PetInfo, ground_y: f32, k: f32, level: u32, seed: u64, rival: u8, name: &str) -> Self {
+        let w = (COLS as f32 * 22.0 + 54.0) * k;
+        let a = arcade::Arcade::joined(kind, area, beside(pet, area, w), ground_y, k, level, seed, rival, name);
+        Session { body: Body::Arcade(Box::new(a)), result: None, banner: None, k, quit: false }
+    }
+
+    fn arcade(&mut self) -> Option<&mut arcade::Arcade> {
+        match &mut self.body {
+            Body::Arcade(a) => Some(a),
+            _ => None,
+        }
+    }
+
+    /// Messages for the other player of a match.
+    pub fn take_out(&mut self) -> Vec<Out> {
+        self.arcade().map(|a| a.take_out()).unwrap_or_default()
+    }
+
+    /// Tells the other player we left, when a match is on.
+    pub fn leaving(&mut self) -> Option<Out> {
+        self.arcade().and_then(|a| a.leaving())
+    }
+
+    pub fn rival_joined(&mut self, id: u8, name: &str, seed: u64) -> bool {
+        self.arcade().is_some_and(|a| a.rival_joined(id, name, seed))
+    }
+
+    pub fn rival_score(&mut self, id: u8, seed: u64, score: u32, done: bool) {
+        if let Some(a) = self.arcade() {
+            a.rival_score(id, seed, score, done);
+        }
+    }
+
+    pub fn rival_quit(&mut self, id: u8, seed: u64) {
+        if let Some(a) = self.arcade() {
+            a.rival_quit(id, seed);
+        }
+    }
+
+    pub fn refused(&mut self, seed: u64) {
+        if let Some(a) = self.arcade() {
+            a.refused(seed);
+        }
+    }
+
+    /// A click on the game window, at screen point `c`.
+    pub fn click(&mut self, c: (f32, f32), rng: &mut Rng) {
+        if let Some(a) = self.arcade() {
+            a.click(c, rng);
+        }
     }
 
     /// Keeps the court sprites that belong in front of the pet above it.
@@ -997,24 +1058,22 @@ impl Session {
     /// Window that receives the keyboard (console games).
     pub fn key_hwnd(&self) -> Option<usize> {
         match &self.body {
-            Body::Console(c) => Some(c.view.win.hwnd as usize),
+            Body::Arcade(a) => Some(a.hwnd()),
+            Body::Runner(r) => Some(r.hwnd()),
             Body::Court(_) => None,
         }
     }
 
     pub fn key(&mut self, vk: u16, down: bool, rng: &mut Rng) {
-        let Body::Console(c) = &mut self.body else { return };
         if self.result.is_some() {
             return;
         }
-        let game_key = matches!(vk, 0x20 | 0x25..=0x28 | 0x41 | 0x44 | 0x53 | 0x57);
-        if game_key {
-            c.user_t = 0.0;
+        if let Body::Runner(r) = &mut self.body {
+            r.key(vk, down);
+            return;
         }
-        match &mut c.screen {
-            Screen::Blocks(b) if down => b.key(vk, rng),
-            Screen::Shooter(s) => s.key(vk, down),
-            _ => {}
+        if let Some(a) = self.arcade() {
+            a.key(vk, down, rng);
         }
     }
 
@@ -1025,7 +1084,7 @@ impl Session {
 
     /// Done showing the result: the app can drop the session.
     pub fn over(&self) -> bool {
-        self.result.is_some_and(|(_, t)| t >= RESULT_TIME)
+        self.quit || self.result.is_some_and(|(_, t)| t >= RESULT_TIME)
     }
 
     pub fn update(&mut self, dt: f32, cursor: (f32, f32), pet: &PetInfo, rng: &mut Rng) -> PetCmd {
@@ -1038,27 +1097,37 @@ impl Session {
                 let cmd = b.update(dt, cursor, pet, rng);
                 (cmd, b.result())
             }
-            Body::Console(c) => {
-                c.user_t += dt;
-                let ai = c.user_t > HANDOVER;
-                let outcome = match &mut c.screen {
-                    Screen::Blocks(b) => {
-                        b.update(dt, ai, rng);
-                        b.over
+            Body::Runner(r) => {
+                let end = r.update(dt);
+                let cmd = PetCmd { hide: true, ..Default::default() };
+                let outcome = match end {
+                    Some(End::Quit) => {
+                        self.quit = true;
+                        None
                     }
-                    Screen::Shooter(s) => {
-                        s.update(dt, ai, rng);
-                        s.over
-                    }
+                    Some(e) => Some(e == End::Win),
+                    None => None,
                 };
-                // The pet sits right next to the console, facing it.
-                let side = if c.x > pet.x { -1.0 } else { 1.0 };
-                let cw = c.view.win.w as f32;
+                (cmd, outcome)
+            }
+            Body::Arcade(a) => {
+                let end = a.update(dt);
+                // The pet stands right next to the cabinet, facing it.
+                let (cx, cw) = a.span();
+                let side = if cx > pet.x { -1.0 } else { 1.0 };
                 let cmd = PetCmd {
-                    target: Some(c.x + side * (cw / 2.0 + pet.half_w * 0.6)),
+                    target: Some(cx + side * (cw / 2.0 + pet.half_w * 0.6)),
                     playing: true,
-                    face: Some(c.x),
+                    face: Some(cx),
                     ..Default::default()
+                };
+                let outcome = match end {
+                    Some(End::Quit) => {
+                        self.quit = true;
+                        None
+                    }
+                    Some(e) => Some(e == End::Win),
+                    None => None,
                 };
                 (cmd, outcome)
             }
@@ -1075,7 +1144,8 @@ impl Session {
     pub fn render(&mut self, cursor: (f32, f32), pet: &PetInfo) {
         match &mut self.body {
             Body::Court(b) => b.render(cursor, pet, self.result.is_none()),
-            Body::Console(c) => c.render(),
+            Body::Arcade(a) => a.render(),
+            Body::Runner(r) => r.render(),
         }
         if let Some((happy, t)) = self.result {
             let ps = (5.0 * self.k).round() as i32;
@@ -1172,46 +1242,6 @@ mod tests {
             }
         }
         assert!(s.over.is_some(), "kills={} lives={}", s.kills, s.lives);
-    }
-}
-
-#[cfg(test)]
-mod preview {
-    use super::*;
-
-    fn save(view: &mut View, path: String) {
-        let (w, h) = (view.win.w as u32, view.win.h as u32);
-        let buf = view.win.buffer().to_vec();
-        let mut img = image::RgbaImage::from_pixel(w, h, image::Rgba([60, 70, 90, 255]));
-        for (i, c) in buf.iter().enumerate() {
-            let a = (c >> 24) as f32 / 255.0;
-            let bg = img.get_pixel(i as u32 % w, i as u32 / w).0;
-            let mix = |s: u32, b: u8| (((c >> s) & 0xFF) as f32 + b as f32 * (1.0 - a)) as u8;
-            img.put_pixel(i as u32 % w, i as u32 / w, image::Rgba([mix(16, bg[0]), mix(8, bg[1]), mix(0, bg[2]), 255]));
-        }
-        img.save(path).unwrap();
-    }
-
-    /// Renders the console games mid-play: `MPETS_PREVIEW=dir cargo test games_preview -- --ignored`
-    #[test]
-    #[ignore]
-    fn games_preview() {
-        let dir = std::env::var("MPETS_PREVIEW").expect("MPETS_PREVIEW");
-        let mut rng = Rng::new();
-        let pet = PetInfo { x: 900.0, y: 1040.0, body_h: 68.0, half_w: 48.0, facing: 1.0 };
-        let area = RECT { left: 0, top: 0, right: 1920, bottom: 1040 };
-        for (kind, name, secs) in [(GameKind::Blocks, "game_blocks", 25.0), (GameKind::Shooter, "game_shooter", 12.0)] {
-            let mut s = Session::start(kind, area, &pet, 1040.0, 1.25, &mut rng);
-            let mut t = 0.0;
-            while t < secs {
-                s.update(1.0 / 60.0, (0.0, 0.0), &pet, &mut rng);
-                t += 1.0 / 60.0;
-            }
-            s.render((0.0, 0.0), &pet);
-            if let Body::Console(c) = &mut s.body {
-                save(&mut c.view, format!("{dir}/{name}.png"));
-            }
-        }
     }
 }
 

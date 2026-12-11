@@ -17,6 +17,8 @@ mod mischief;
 mod mods;
 mod nametag;
 mod net;
+mod puzzle;
+mod draw;
 mod sync;
 mod giant;
 mod pad;
@@ -229,6 +231,7 @@ mod cmd {
     pub const GAME_BADMINTON: u32 = 12;
     pub const GAME_BLOCKS: u32 = 13;
     pub const GAME_SHOOTER: u32 = 14;
+    pub const GAME_RUNNER: u32 = 15;
     pub const THROW_BALL: u32 = 16;
     pub const GAMING: u32 = 17;
     pub const EX0: u32 = 50;
@@ -1573,6 +1576,9 @@ impl App {
         if self.net.cinema.as_ref().is_some_and(|c| c.animating()) {
             iv = iv.min(1.0 / 20.0);
         }
+        if self.net.puzzle.as_ref().is_some_and(|p| !p.hidden) || self.net.canvas.is_some() {
+            iv = iv.min(1.0 / 40.0);
+        }
         if self.pads_busy() || self.giant.is_some() || !self.splats.is_empty() || self.glitch.is_some() || self.mirrors_busy() {
             iv = iv.min(1.0 / 60.0);
         }
@@ -1708,6 +1714,7 @@ impl App {
                 match ev.kind {
                     EvKind::KeyDown(vk) => g.key(vk, true, &mut self.rng),
                     EvKind::KeyUp(vk) => g.key(vk, false, &mut self.rng),
+                    EvKind::LUp => g.click(c, &mut self.rng),
                     EvKind::Escape => self.stop_game(),
                     _ => {}
                 }
@@ -1793,12 +1800,41 @@ impl App {
         }
         self.pet.start_activity(Activity::Game, &mut self.props, &mut self.mis);
         let k = self.win.dpi_scale();
-        self.game = Some(Session::start(kind, area, &self.pet.info(), ground_y, k, &mut self.rng));
+        let can_duel = self.can_duel();
+        self.game = Some(if kind == GameKind::Runner {
+            // The pet as the game draws it, about two tiles tall.
+            let size = (24.0 * k * 1.8) as usize;
+            let frames = [Key::Stand, Key::Walk0, Key::Walk1, Key::Walk2, Key::Walk3, Key::Air].iter().map(|&key| self.ch.mini(key, size)).collect();
+            Session::runner(area, k, games::runner::Look { frames })
+        } else {
+            Session::start(kind, area, &self.pet.info(), ground_y, k, can_duel)
+        });
         let line = self.talker.line(Topic::GameStart, &mut self.rng);
         self.pet_says(line);
     }
 
+    /// Joins the arcade match `seed` member `from` invited us to.
+    fn join_duel(&mut self, from: u8, kind: GameKind, level: u32, seed: u64) {
+        self.stop_game();
+        self.world.refresh();
+        let (px, py) = (self.pet.x as i32, self.pet.y as i32 - 1);
+        let Some(m) = self.world.monitor_at(px, py) else { return };
+        let area = m.work;
+        let ground_y = self.pet.ground().map(|g| g.y as f32).unwrap_or(area.bottom as f32);
+        self.pet.start_activity(Activity::Game, &mut self.props, &mut self.mis);
+        let who = self.lan_name(from);
+        let k = self.win.dpi_scale();
+        self.game = Some(Session::join(kind, area, &self.pet.info(), ground_y, k, level, seed, from, &who));
+        if let Some(l) = &self.net.lan {
+            l.game(from, &format!("duel_ok|{seed}"));
+        }
+    }
+
     fn stop_game(&mut self) {
+        let leaving = self.game.as_mut().and_then(|g| g.leaving());
+        if let Some(o) = leaving {
+            self.send_duel(vec![o]);
+        }
         if self.game.take().is_some() && self.pet.activity == Activity::Game {
             self.pet.end_activity(&mut self.props, &mut self.mis);
         }
@@ -2252,10 +2288,12 @@ impl App {
         if let Some(g) = &mut self.game {
             let cancelled = self.pet.activity != Activity::Game && !g.finished();
             if cancelled || g.over() {
-                self.game = None;
+                self.stop_game();
             } else {
                 let cmd = g.update(dt, cursor, &self.pet.info(), &mut self.rng);
+                let outs = g.take_out();
                 self.pet.game_cmd(cmd, &mut self.rng);
+                self.send_duel(outs);
             }
         }
         self.pet.update(dt, &inp, &self.world, &mut self.props, &mut self.mis, &mut self.rng);
@@ -2957,6 +2995,7 @@ impl App {
                 item(cmd::GAME_BADMINTON, Icon::Rows(games::ICON_RACKET), true, 0xFF7C_E38B),
                 item(cmd::GAME_BLOCKS, Icon::Rows(games::ICON_BLOCKS), true, 0xFFB7_7BE8),
                 item(cmd::GAME_SHOOTER, Icon::Rows(games::SHIP), true, 0xFF5A_A9E6),
+                item(cmd::GAME_RUNNER, Icon::Rows(games::ICON_RUNNER), true, 0xFFFF_B703),
                 back(),
             ],
             Some(_) => vec![
@@ -3090,6 +3129,7 @@ impl App {
             cmd::GAME_BADMINTON => self.start_game(GameKind::Badminton),
             cmd::GAME_BLOCKS => self.start_game(GameKind::Blocks),
             cmd::GAME_SHOOTER => self.start_game(GameKind::Shooter),
+            cmd::GAME_RUNNER => self.start_game(GameKind::Runner),
             cmd::TOY if self.game.is_some() => self.stop_game(),
             cmd::TOY_MOUSE => {
                 // A toy mouse (or the animal's own toy) comes out to play with.

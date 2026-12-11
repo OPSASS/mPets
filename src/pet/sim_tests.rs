@@ -1237,3 +1237,19 @@ fn a_cross_pet_sulks_in_a_corner_with_its_back_turned_and_a_sad_one_faces_the_ro
         assert_eq!(sim.pet.facing, if sad { inward } else { -inward }, "sad {sad}");
     }
 }
+
+#[test]
+fn the_pet_sits_under_the_theater_while_it_is_open() {
+    let mut s = Sim::new(false);
+    let floor = s.world.surfaces.iter().find(|f| f.hwnd == 0).copied().unwrap();
+    let mx = floor.left as f32 + 300.0;
+    s.pet.movie = Some(mx);
+    s.pet.start_play(PlayKind::Movie, &mut s.props, &mut s.mis);
+    s.run(40.0, |_, _, _, _| {});
+    assert_eq!(s.pet.activity, Activity::Play);
+    assert!((s.pet.x - mx.max(floor.left as f32 + s.pet.half_w)).abs() < 6.0, "x={}", s.pet.x);
+    assert_eq!(s.pet.mode, Mode::Sit);
+    s.pet.movie = None;
+    s.run(1.0, |_, _, _, _| {});
+    assert_eq!(s.pet.activity, Activity::None, "stops when the theater closes");
+}

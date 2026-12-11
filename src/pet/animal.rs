@@ -324,6 +324,10 @@ impl Pet {
             self.do_laser(dt, world, props, rng);
             return;
         }
+        if self.play_kind == PlayKind::Movie {
+            self.do_movie(dt, world, rng);
+            return;
+        }
         let Some(g) = self.ground else { return };
         let (cx, cy) = inp.cursor;
         let dx = cx - self.x;
@@ -494,7 +498,7 @@ impl Pet {
                     }
                 }
             },
-            PlayKind::Laser => {}
+            PlayKind::Laser | PlayKind::Movie => {}
             PlayKind::Gift => match self.phase {
                 PH_GO => {
                     if props.gift.is_none() {
