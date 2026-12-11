@@ -355,6 +355,8 @@ const REUNION: Seq = &[(Key::Alert, 0.5), (Key::Cry1, 0.6), (Key::Happy, 0.4), (
 /// Affection below which the pet turns cold and keeps away; above `FOND` it dotes on the user.
 const COLD: f32 = 30.0;
 const FOND: f32 = 75.0;
+/// Shortest wait between two times a person hums or whistles on its own (s).
+const HUM_GAP: f32 = 90.0;
 
 /// Back-and-forth swings while carried before the pet gets dizzy, and before it is sick.
 const SHAKE_DIZZY: f32 = 6.0;
@@ -667,6 +669,8 @@ pub struct Pet {
     dizzy_t: f32,
     /// Wait before the next show of fondness (or coldness) near the cursor.
     fond_cd: f32,
+    /// Seconds before a person may hum or whistle to itself again.
+    hum_cd: f32,
     /// After a shaking: 1 dizzy, 2 sick, played once it is back on its feet.
     sick: u8,
     step_t: f32,
@@ -836,6 +840,7 @@ impl Pet {
             shake_run: [0.0; 2],
             dizzy_t: 0.0,
             fond_cd: 10.0,
+            hum_cd: 0.0,
             sick: 0,
             step_t: 0.0,
             waking: false,
@@ -1737,13 +1742,29 @@ impl Pet {
         if self.human && rng.chance(0.15) {
             self.say(Topic::Chatter);
             let r = rng.range(0.0, 1.0);
-            self.sfx(if r < 0.5 { Sfx::Talk } else if r < 0.75 { Sfx::Sing } else { Sfx::Hum });
+            if r < 0.7 {
+                self.sfx(Sfx::Talk);
+            } else {
+                self.hum(if r < 0.85 { Sfx::Sing } else { Sfx::Hum });
+            }
         }
     }
 
     /// The pet's own voice: a meow for animals, a hum for people.
     fn voice(&mut self) {
-        self.sfx(if self.human { Sfx::Hum } else { Sfx::Meow });
+        if self.human {
+            self.hum(Sfx::Hum);
+        } else {
+            self.sfx(Sfx::Meow);
+        }
+    }
+
+    /// Humming, whistling or singing to itself: at most once every `HUM_GAP` seconds.
+    fn hum(&mut self, s: Sfx) {
+        if self.hum_cd <= 0.0 {
+            self.hum_cd = HUM_GAP;
+            self.sfx(s);
+        }
     }
 
     /// Screen px the pet is drawn below its feet (sitting behind furniture); negative = raised.
@@ -2172,6 +2193,7 @@ impl Pet {
             *m = (*m - 0.12 * dt).clamp(0.0, 65.0);
         }
         self.fond_cd -= dt;
+        self.hum_cd -= dt;
         if self.fond_cd > 0.0 || !matches!(self.mode, Mode::Idle | Mode::Sit | Mode::Loaf) || self.activity != Activity::None {
             return;
         }

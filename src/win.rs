@@ -1026,6 +1026,34 @@ pub fn windows_of(pid: u32) -> Vec<usize> {
     ctx.1
 }
 
+/// Visible, unowned top-level windows of Chromium browsers (Edge, Chrome).
+pub fn browser_windows() -> Vec<usize> {
+    unsafe extern "system" fn cb(h: HWND, lp: LPARAM) -> BOOL {
+        // SAFETY: `lp` is the list owned by `browser_windows` for the duration of the call.
+        let out = unsafe { &mut *(lp as *mut Vec<usize>) };
+        let mut class = [0u16; 64];
+        let n = unsafe { GetClassNameW(h, class.as_mut_ptr(), class.len() as i32) } as usize;
+        if String::from_utf16_lossy(&class[..n]) == "Chrome_WidgetWin_1" && unsafe { IsWindowVisible(h) } != 0 && unsafe { GetWindow(h, GW_OWNER) }.is_null() {
+            out.push(h as usize);
+        }
+        1
+    }
+    let mut out = Vec::new();
+    unsafe { EnumWindows(Some(cb), &mut out as *mut Vec<usize> as LPARAM) };
+    out
+}
+
+pub fn window_title(hwnd: usize) -> String {
+    let mut buf = [0u16; 256];
+    let n = unsafe { GetWindowTextW(hwnd as HWND, buf.as_mut_ptr(), buf.len() as i32) }.max(0) as usize;
+    String::from_utf16_lossy(&buf[..n])
+}
+
+/// The window still exists (shown or hidden).
+pub fn window_alive(hwnd: usize) -> bool {
+    unsafe { IsWindow(hwnd as HWND) != 0 }
+}
+
 /// Moves a window and keeps it above normal windows.
 /// Places another program's window topmost so what it shows covers (x, y, w, h), its top `cut`
 /// pixels (a title bar it draws itself) above `y` for a window of ours to cover them. Its

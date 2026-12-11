@@ -1057,8 +1057,11 @@ impl Props {
         let falling_bowl = self.bowl.as_ref().is_some_and(|b| b.falling());
         let falling_poop = self.poops.iter().any(|p| !p.grounded || p.held);
         let flying_cursor = self.cursor.as_ref().is_some_and(|c| c.state != CursorState::Resting);
+        // Anything dropped falls at full frame rate, whatever pace the pet keeps.
+        let falling_broom = self.broom.as_ref().is_some_and(|b| !b.held && !b.resting);
+        let falling_gift = self.gift.as_ref().is_some_and(|g| !g.held && g.vy != 0.0);
         let scene = self.scene.as_ref().map(|s| s.interval()).unwrap_or(1.0);
-        if self.toy.is_some() || moving_ball || falling_bowl || falling_poop || flying_cursor {
+        if self.toy.is_some() || moving_ball || falling_bowl || falling_poop || flying_cursor || falling_broom || falling_gift {
             1.0 / 60.0
         } else if self.stink > 0.0 {
             1.0 / 30.0

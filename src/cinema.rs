@@ -182,6 +182,10 @@ pub struct Cinema {
     mini: Option<Mini>,
     /// Seconds before the player window may be put back into the frame again.
     refit_t: f32,
+    /// Browser windows open before the player started: an Edge already running on the player
+    /// profile takes the link over and the started process quits, so the player is then the
+    /// browser window that was not there before.
+    before: Vec<usize>,
 }
 
 impl Cinema {
@@ -198,6 +202,7 @@ impl Cinema {
         }
         let (aw, ah) = (area.right - area.left, area.bottom - area.top);
         let center = (area.left + aw / 2, area.top + ah * 2 / 5);
+        let before = win::browser_windows();
         let mut c = Cinema {
             frame: PetWindow::create(WinKind::Pet),
             player: Command::new(edge_path()?)
@@ -221,6 +226,7 @@ impl Cinema {
             started: Instant::now(),
             mini: None,
             refit_t: 0.0,
+            before,
         };
         win::set_resize_grip(c.frame.hwnd as usize, (GRIP * k) as i32);
         c.layout();
@@ -448,16 +454,22 @@ impl Cinema {
         self.layout();
     }
 
+    /// The player window when another Edge process took the link: a browser window that came up
+    /// after the start titled like the player page, or with `any`, the first new one.
+    fn handed_over(&self, any: bool) -> Option<usize> {
+        let fresh: Vec<usize> = win::browser_windows().into_iter().filter(|h| !self.before.contains(h)).collect();
+        fresh.iter().copied().find(|&h| win::window_title(h) == "MPets").or_else(|| fresh.first().copied().filter(|_| any))
+    }
+
     /// Puts the player into the frame once its window shows up, animates the mini player;
     /// false when the show is over.
     pub fn tick(&mut self, dt: f32) -> bool {
         self.refit_t -= dt;
-        if !matches!(self.player.try_wait(), Ok(None)) {
-            return false;
-        }
+        let running = matches!(self.player.try_wait(), Ok(None));
         match self.shown {
             None => {
-                if let Some(&h) = win::windows_of(self.player.id()).first() {
+                let own = if running { win::windows_of(self.player.id()).first().copied() } else { None };
+                if let Some(h) = own.or_else(|| self.handed_over(!running)) {
                     self.shown = Some(h);
                     if self.mini.is_some() {
                         win::show_window(h, false);
@@ -486,7 +498,7 @@ impl Cinema {
                     }
                 }
                 // The player window was closed by the user.
-                if self.mini.is_none() && !win::windows_of(self.player.id()).contains(&h) {
+                if !win::window_alive(h) {
                     return false;
                 }
             }
@@ -939,6 +951,33 @@ mod tests {
     use super::*;
 
     /// Opens the theater on a plain page and saves a screenshot: `MPETS_PREVIEW=dir cargo test cinema_live -- --ignored`
+    #[test]
+    #[ignore]
+    fn cinema_handoff() {
+        unsafe {
+            windows_sys::Win32::UI::HiDpi::SetProcessDpiAwarenessContext(windows_sys::Win32::UI::HiDpi::DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        }
+        // An Edge left running on the player profile (the app was killed with a theater open).
+        let profile = crate::config::data_dir().join("cinema");
+        let mut left = Command::new(edge_path().expect("edge")).arg("--app=about:blank").arg(format!("--user-data-dir={}", profile.display())).spawn().unwrap();
+        std::thread::sleep(Duration::from_secs(4));
+        let area = win::work_area();
+        let mut c = Cinema::open("https://www.youtube.com/watch?v=dQw4w9WgXcQ", area, win::system_scale()).expect("edge");
+        let t = Instant::now();
+        while t.elapsed() < Duration::from_secs(10) {
+            win::pump();
+            assert!(c.tick(0.05), "the theater stays open after Edge hands the link over");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let h = c.shown.expect("player window found");
+        assert_eq!(win::window_title(h), "MPets");
+        let v = c.video;
+        let r = win::visible_rect(h);
+        assert_eq!((r.left, r.bottom), (v.left, v.bottom), "player sits in the frame");
+        drop(c);
+        let _ = left.kill();
+    }
+
     #[test]
     #[ignore]
     fn cinema_live() {
