@@ -4,6 +4,7 @@ mod about;
 mod brain;
 mod bubble;
 mod builder;
+mod calm;
 mod cinema;
 mod character;
 mod editor;
@@ -233,6 +234,10 @@ mod cmd {
     pub const GAME_SHOOTER: u32 = 14;
     pub const GAME_RUNNER: u32 = 15;
     pub const MOVIE: u32 = 168;
+    /// Quiet scenes: praying, meditating, the wooden fish, sunrise, the sea, the Christmas swing.
+    pub const GROUP_CALM: u32 = 169;
+    pub const CALM0: u32 = 170;
+    pub const CALM_LAST: u32 = 175;
     pub const THROW_BALL: u32 = 16;
     pub const GAMING: u32 = 17;
     pub const EX0: u32 = 50;
@@ -394,6 +399,10 @@ struct App {
     movie_ask: bool,
     flies: Option<Overlay>,
     game: Option<Session>,
+    /// The quiet scene along the bottom of the screen, alone or with the room.
+    calm: Option<calm::Calm>,
+    /// The quiet scene goes in the bottom left corner (else the right), as the user last put it.
+    calm_left: bool,
     start: Instant,
     last_content: Option<Content>,
     last_pos: (i32, i32),
@@ -844,6 +853,8 @@ impl App {
             movie_ask: false,
             flies: None,
             game: None,
+            calm: None,
+            calm_left: false,
             start: Instant::now(),
             last_content: None,
             last_pos: (i32::MIN, i32::MIN),
@@ -1553,6 +1564,7 @@ impl App {
             self.render();
             waiter.wait(next.saturating_duration_since(Instant::now()));
         }
+        self.end_calm();
         self.mis.clear();
         self.grab_views.clear();
         self.night.clear();
@@ -1575,6 +1587,9 @@ impl App {
         }
         if let Some(g) = &self.game {
             iv = iv.min(g.interval());
+        }
+        if let Some(c) = &self.calm {
+            iv = iv.min(c.interval());
         }
         if self.night.busy() {
             iv = iv.min(0.1);
@@ -1679,6 +1694,12 @@ impl App {
         }
         if self.net.pad.as_ref().is_some_and(|p| p.hwnd() == ev.hwnd) {
             self.pad_event(ev.kind, c);
+            return;
+        }
+        if let Some(cl) = self.calm.as_mut().filter(|cl| cl.owns(ev.hwnd)) {
+            if let calm::CalmUi::End = cl.event(ev.hwnd, ev.kind, c) {
+                self.end_calm();
+            }
             return;
         }
         if self.cinema_event(ev.hwnd, ev.kind, c) {
@@ -1791,6 +1812,7 @@ impl App {
     }
 
     fn start_game(&mut self, kind: GameKind) {
+        self.end_calm();
         self.stop_game();
         self.world.refresh();
         let (px, py) = (self.pet.x as i32, self.pet.y as i32 - 1);
@@ -1827,6 +1849,7 @@ impl App {
 
     /// Joins the arcade match `seed` member `from` invited us to.
     fn join_duel(&mut self, from: u8, kind: GameKind, level: u32, seed: u64) {
+        self.end_calm();
         self.stop_game();
         self.world.refresh();
         let (px, py) = (self.pet.x as i32, self.pet.y as i32 - 1);
@@ -1856,6 +1879,74 @@ impl App {
         }
         if self.game.take().is_some() && self.pet.activity == Activity::Game {
             self.pet.end_activity(&mut self.props, &mut self.mis);
+        }
+    }
+
+    /// Opens quiet scene `kind` along the bottom of the pet's screen. Our pet leaves the desktop
+    /// to sit in it. A new scene invites the room. `seed` names the room's scene we join.
+    fn start_calm(&mut self, kind: calm::CalmKind, seed: Option<u64>) {
+        self.end_calm();
+        self.stop_game();
+        self.world.refresh();
+        let area = self.world.monitor_at(self.pet.x as i32, self.pet.y as i32 - 1).map_or(self.world.virt, |m| m.work);
+        let k = self.win.dpi_scale();
+        let me = self.net.lan.as_ref().map_or(0, |l| l.me);
+        let px = (calm::PET_PX * k) as usize;
+        let own = kind.keys().iter().map(|&key| self.ch.mini(key, px)).collect();
+        let fresh = seed.is_none();
+        let seed = seed.unwrap_or_else(games::new_seed);
+        self.pet.start_activity(Activity::Game, &mut self.props, &mut self.mis);
+        self.pet.game_cmd(games::PetCmd { hide: true, ..Default::default() }, &mut self.rng);
+        self.calm = Some(calm::Calm::new(kind, area, k, seed, me, own, self.calm_left));
+        if let Some(l) = self.net.lan.as_ref().filter(|l| fresh && l.me != 0 && l.members.len() > 1) {
+            l.game(0, &format!("calm|{}|{seed}", kind.code()));
+            self.pet_says(format!("Mình rủ cả phòng {} rồi!", kind.verb()));
+        }
+    }
+
+    /// Closes the quiet scene and brings the pet back to the desktop.
+    fn end_calm(&mut self) {
+        let Some(mut c) = self.calm.take() else { return };
+        self.calm_left = c.left;
+        c.leave();
+        if let Some(l) = &self.net.lan {
+            for m in c.out.drain(..) {
+                l.game(0, &m);
+            }
+        }
+        if self.pet.activity == Activity::Game && self.game.is_none() {
+            self.pet.end_activity(&mut self.props, &mut self.mis);
+        }
+    }
+
+    fn tick_calm(&mut self, dt: f32) {
+        if self.calm.is_none() {
+            return;
+        }
+        if self.pet.activity != Activity::Game || self.game.is_some() {
+            self.end_calm();
+            return;
+        }
+        self.pet.game_cmd(games::PetCmd { hide: true, ..Default::default() }, &mut self.rng);
+        let Some(c) = &mut self.calm else { return };
+        c.update(dt);
+        let (kind, missing) = (c.kind, c.missing());
+        let sounds = std::mem::take(&mut c.sounds);
+        let out = std::mem::take(&mut c.out);
+        let px = (calm::PET_PX * self.win.dpi_scale()) as usize;
+        let seats: Vec<(u8, Vec<calm::Sprite>)> = missing.into_iter().filter_map(|id| self.mirror_minis(id, kind.keys(), px).map(|f| (id, f))).collect();
+        if let Some(c) = &mut self.calm {
+            for (id, f) in seats {
+                c.seat(id, f);
+            }
+        }
+        for s in sounds {
+            self.sound.play(s);
+        }
+        if let Some(l) = &self.net.lan {
+            for m in out {
+                l.game(0, &m);
+            }
         }
     }
 
@@ -2315,6 +2406,7 @@ impl App {
                 self.send_duel(outs);
             }
         }
+        self.tick_calm(dt);
         self.pet.update(dt, &inp, &self.world, &mut self.props, &mut self.mis, &mut self.rng);
         self.props.update(dt, &self.world, cursor);
         let own = if self.mis.active() { self.own_rects() } else { Vec::new() };
@@ -2324,7 +2416,7 @@ impl App {
         for &s in &played {
             self.sound.play(s);
         }
-        self.sound.set_loop(self.pet.loop_sfx());
+        self.sound.set_loop(self.calm.as_ref().and_then(|c| c.kind.ambience()).or(self.pet.loop_sfx()));
         self.echo_sounds(&played, self.pet.loop_sfx());
         self.tick_friend(dt, &inp);
         self.socialize(dt);
@@ -2912,6 +3004,7 @@ impl App {
                 },
                 item(cmd::TALK, Icon::Rows(bubble::ICON_TALK), true, 0xFF5A_A9E6),
                 item(cmd::MOVIE, Icon::Rows(bubble::ICON_MOVIE), true, 0xFFE6_3946),
+                item(cmd::GROUP_CALM, Icon::Rows(bubble::ICON_CALM), true, if self.calm.is_some() { 0xFFFF_B703 } else { 0xFF2E_B8A6 }),
                 item(cmd::GROUP_POSE, mini(Key::Sit), true, 0xFF7C_E38B),
                 item(cmd::GROUP_EMOTE, Icon::Rows(scene::emote_rows(Emote::Happy)), true, 0xFFFF_D25A),
                 item(cmd::GROUP_FRIEND, Icon::Rows(bubble::ICON_FRIENDS), true, 0xFF8E_6BD9),
@@ -3011,6 +3104,18 @@ impl App {
                 v.push(back());
                 v
             }
+            Some(cmd::GROUP_CALM) => {
+                const ICONS: [&[&str]; 6] = [bubble::ICON_PRAY, bubble::ICON_MEDITATE, bubble::ICON_MO, bubble::ICON_SUNRISE, bubble::ICON_SEA, bubble::ICON_NOEL];
+                let on = self.calm.as_ref().map(|c| c.kind);
+                let mut v: Vec<BubbleItem> = calm::CalmKind::ALL
+                    .iter()
+                    .zip(ICONS)
+                    .enumerate()
+                    .map(|(i, (k, icon))| item(cmd::CALM0 + i as u32, Icon::Rows(icon), true, if on == Some(*k) { 0xFFFF_B703 } else { 0xFF2E_B8A6 }))
+                    .collect();
+                v.push(back());
+                v
+            }
             Some(cmd::GROUP_GAMES) => vec![
                 item(cmd::GAME_BADMINTON, Icon::Rows(games::ICON_RACKET), true, 0xFF7C_E38B),
                 item(cmd::GAME_BLOCKS, Icon::Rows(games::ICON_BLOCKS), true, 0xFFB7_7BE8),
@@ -3078,6 +3183,17 @@ impl App {
             cmd::TALK => "Trò chuyện, gõ tin nhắn",
             cmd::MOVIE => "Xem phim, dán link YouTube vào ô bên dưới",
             cmd::GROUP_POSE => "Tư thế: ngồi, nằm, ngủ",
+            cmd::GROUP_CALM => "Thư giãn: cầu nguyện, ngồi thiền, gõ mõ, ngắm bình minh, ngắm biển, đu quay noel",
+            c @ cmd::CALM0..=cmd::CALM_LAST => {
+                let Some(kind) = calm::CalmKind::from_code((c - cmd::CALM0) as u8) else { return String::new() };
+                if self.calm.as_ref().is_some_and(|cl| cl.kind == kind) {
+                    return format!("Kết thúc {}", kind.name().to_lowercase());
+                }
+                if self.net.lan.as_ref().is_some_and(|l| l.me != 0 && l.members.len() > 1) {
+                    return format!("{}, rủ cả phòng cùng vào", kind.name());
+                }
+                return kind.name().to_string();
+            }
             cmd::GROUP_EMOTE => "Biểu cảm",
             cmd::GROUP_FRIEND => "Tương tác với pet của bạn trong phòng",
             cmd::SHOP => "Cửa hàng",
@@ -3270,7 +3386,16 @@ impl App {
                     self.show_bubble_level(Some(id));
                 }
             }
-            cmd::GROUP_CARE | cmd::GROUP_EMOTE | cmd::GROUP_POSE | cmd::GROUP_GAMES | cmd::GROUP_PLAY | cmd::GROUP_EXERCISE | cmd::GROUP_TRICKS | cmd::GROUP_GESTURES => {
+            c @ cmd::CALM0..=cmd::CALM_LAST => {
+                if let Some(kind) = calm::CalmKind::from_code((c - cmd::CALM0) as u8) {
+                    if self.calm.as_ref().is_some_and(|cl| cl.kind == kind) {
+                        self.end_calm();
+                    } else {
+                        self.start_calm(kind, None);
+                    }
+                }
+            }
+            cmd::GROUP_CARE | cmd::GROUP_CALM | cmd::GROUP_EMOTE | cmd::GROUP_POSE | cmd::GROUP_GAMES | cmd::GROUP_PLAY | cmd::GROUP_EXERCISE | cmd::GROUP_TRICKS | cmd::GROUP_GESTURES => {
                 self.show_bubble_level(Some(id))
             }
             cmd::BACK => self.show_bubble_level(None),

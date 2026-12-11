@@ -155,6 +155,8 @@ pub(crate) struct Net {
     duel: Option<(Invite, u8, GameKind, u32, u64)>,
     /// Asks whether to go into the VIP room someone just opened.
     vip_card: Option<Invite>,
+    /// A quiet scene another member asked the room to: the note, the scene and its seed.
+    calm_card: Option<(Invite, crate::calm::CalmKind, u64)>,
     /// Rate limit for affection coming in over the network.
     heart_t: f64,
     /// Member ids at the last update, to tell who came and went.
@@ -357,6 +359,9 @@ impl App {
         }
         if self.net.duel.as_ref().is_some_and(|d| now > d.0.until) {
             self.net.duel = None;
+        }
+        if self.net.calm_card.as_ref().is_some_and(|c| now > c.0.until || self.net.lan.is_none()) {
+            self.net.calm_card = None;
         }
         if self.net.vip_card.as_ref().is_some_and(|c| now > c.until || self.net.lan.is_some()) {
             self.net.vip_card = None;
@@ -688,6 +693,10 @@ impl App {
             self.remote_duel(from, text);
             return;
         }
+        if text.starts_with("calm") {
+            self.remote_calm(from, text);
+            return;
+        }
         let Some(lan) = &self.net.lan else { return };
         let who = self.lan_name(from);
         let mut it = text.split('|');
@@ -699,6 +708,33 @@ impl App {
             }
             (Some("rps2"), Some(theirs), Some(mine)) if theirs < 3 && mine < 3 => self.say_rps(&who, mine, theirs),
             _ => {}
+        }
+    }
+
+    /// Quiet scenes with the room: `calm|kind|seed` invites everyone. Each member taking part sends
+    /// `calm_in|seed` every few seconds, `calm_out|seed` on leaving, `calm_k|seed` for a knock on the
+    /// wooden fish and `calm_p|seed` for a push on the swing.
+    fn remote_calm(&mut self, from: u8, text: &str) {
+        let f: Vec<&str> = text.split('|').collect();
+        let num = |i: usize| f.get(i).and_then(|v| v.parse::<u64>().ok());
+        if f[0] == "calm" {
+            let (Some(kind), Some(seed)) = (num(1).and_then(|c| crate::calm::CalmKind::from_code(c as u8)), num(2)) else { return };
+            if self.calm.as_ref().is_some_and(|c| c.seed == seed) {
+                return;
+            }
+            let who = self.lan_name(from);
+            let area = self.world.monitor_at(self.pet.x as i32, self.pet.y as i32 - 1).map_or(self.world.virt, |m| m.work);
+            let head = (self.pet.x, self.pet.y - self.pet.body_h());
+            let now = self.now();
+            let line = format!("{who} rủ bạn {}", kind.verb());
+            let card = Invite::card(&line, "Bấm dấu tích để vào cùng.", 0x2E8B7A, head, area, self.win.dpi_scale(), now + 60.0);
+            self.net.calm_card = Some((card, kind, seed));
+            self.tray.notify("Có lời mời thư giãn", &format!("{line}."));
+            return;
+        }
+        let (Some(what), Some(seed)) = (f[0].strip_prefix("calm_"), num(1)) else { return };
+        if let Some(c) = &mut self.calm {
+            c.remote(from, what, seed);
         }
     }
 
@@ -1103,9 +1139,25 @@ impl App {
         if out == PadOut::Release(PadKey::Menu) || self.pad_bin(out) {
             self.net.remote_pad = None;
         }
-        if out == PadOut::Press(PadKey::Help) {
-            self.pet_says(KEYS_HELP.into());
+        match out {
+            PadOut::Press(PadKey::Help) => self.pet_says(KEYS_HELP.into()),
+            PadOut::Press(PadKey::OpenMenu) => self.open_bubble(),
+            PadOut::Press(PadKey::Chat) => {
+                let to = self.net.remote_pad.as_ref().map(|r| r.0);
+                self.quick_chat(to);
+            }
+            _ => {}
         }
+    }
+
+    /// Opens the typing bubble: to member `to`, else to the room (or our pet, out of a room).
+    fn quick_chat(&mut self, to: Option<u8>) {
+        if to.is_none() && self.net.lan.is_none() && !self.pet.human {
+            self.pet_says("Pet chỉ trò chuyện được khi ở trong phòng.".into());
+            return;
+        }
+        self.net.chat_to = to;
+        self.speech.open_input();
     }
 
     /// Mouse or keys on our own gamepad.
@@ -1131,6 +1183,8 @@ impl App {
             PadOut::Press(PadKey::Toss) => self.hand_act(HandAct::Toss),
             PadOut::Press(PadKey::Kick) => self.hand_act(HandAct::Kick),
             PadOut::Press(PadKey::Punch) => self.hand_act(HandAct::Punch),
+            PadOut::Press(PadKey::OpenMenu) => self.open_bubble(),
+            PadOut::Press(PadKey::Chat) => self.quick_chat(None),
             PadOut::Press(key) => {
                 if let Some((dx, dy)) = key.dir() {
                     self.pet.steer_step(dx, dy, 24.0);
@@ -1698,6 +1752,20 @@ impl App {
                         self.join_duel(from, game, level, seed);
                     }
                     Some(false) => self.net.duel = None,
+                    None => {}
+                }
+            }
+            return true;
+        }
+        if let Some((card, calm, seed)) = self.net.calm_card.as_ref().filter(|c| c.0.hwnd() == hwnd) {
+            if kind == EvKind::LUp {
+                match card.click(c) {
+                    Some(true) => {
+                        let (calm, seed) = (*calm, *seed);
+                        self.net.calm_card = None;
+                        self.start_calm(calm, Some(seed));
+                    }
+                    Some(false) => self.net.calm_card = None,
                     None => {}
                 }
             }

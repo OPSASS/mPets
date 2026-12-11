@@ -89,9 +89,19 @@ pub enum Sfx {
     Vomit,
     /// A pet's hairball heaves (the animal form of `Vomit`).
     Hack,
+    /// A wooden fish (temple block) struck once.
+    Knock,
+    /// A singing bowl struck once.
+    Bowl,
+    /// A shake of sleigh bells.
+    Jingle,
+    /// Loops: surf on a beach, birds waking at dawn, sleigh bells.
+    Sea,
+    Birds,
+    Bells,
 }
 
-const COUNT: usize = Sfx::Hack as usize + 1;
+const COUNT: usize = Sfx::Bells as usize + 1;
 
 impl Sfx {
     pub fn from_u8(v: u8) -> Option<Sfx> {
@@ -189,6 +199,12 @@ fn clips(s: Sfx, female: bool) -> &'static [Clip] {
         Sfx::Vomit if female => &[c!("woman_retch_1"), c!("woman_retch_2")],
         Sfx::Vomit => &[c!("man_retch_1"), c!("man_retch_2")],
         Sfx::Hack => &[c!("hack_1"), c!("hack_2")],
+        Sfx::Knock => &[c!("mo_1"), c!("mo_2"), c!("mo_3")],
+        Sfx::Bowl => &[c!("bowl_1")],
+        Sfx::Jingle => &[c!("jingle_1")],
+        Sfx::Sea => &[c!("sea_loop")],
+        Sfx::Birds => &[c!("birds_loop")],
+        Sfx::Bells => &[c!("jingle_loop")],
         Sfx::MeowSad => &[c!("cat_meow_1", 0.92), c!("cat_meow_2", 0.92), c!("cat_meow_3", 0.92), c!("cat_meow_4", 0.92), c!("cat_meow_5", 0.92), c!("cat_meow_6", 0.92)],
     }
 }
@@ -236,6 +252,9 @@ fn loop_clip(s: Sfx, who: Who) -> Option<&'static [u8]> {
         (Sfx::Pant, Who::Person { female: true }) => wav!("woman_pant_loop"),
         (Sfx::Pant, Who::Person { female: false }) => wav!("man_pant_loop"),
         (Sfx::Shower, Who::Person { .. }) => wav!("shower_loop"),
+        (Sfx::Sea, _) => wav!("sea_loop"),
+        (Sfx::Birds, _) => wav!("birds_loop"),
+        (Sfx::Bells, _) => wav!("jingle_loop"),
         _ => return None,
     })
 }
@@ -243,6 +262,10 @@ fn loop_clip(s: Sfx, who: Who) -> Option<&'static [u8]> {
 /// The speaker's own version of a sound; None = it makes no such sound.
 fn voice(who: Who, s: Sfx) -> Option<Sfx> {
     use Sfx::*;
+    // Things heard around the pet, the same whoever it is.
+    if matches!(s, Knock | Bowl | Jingle | Sea | Birds | Bells) {
+        return Some(s);
+    }
     let sp = match who {
         Who::Person { .. } => {
             return Some(match s {

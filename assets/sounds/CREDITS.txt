@@ -65,6 +65,12 @@ man_pant_loop.wav        #1103 Breathless man (seamless loop)
 ouch.wav                 #2361 Cry of pain
 shower_loop.wav          #0042 Faucet (seamless loop)
 woman_burp_1..2.wav      #3250, #3252 Burp 6, Burp 8
+mo_1..3.wav              #0466 Block "Meinl" in wood
+bowl_1.wav               #2554 Tibetan bowl struck #3
+jingle_1.wav             #0585 Bells of Santa Claus #1
+jingle_loop.wav          #0585 Bells of Santa Claus #1
+sea_loop.wav             #0266 Sea: Waves
+birds_loop.wav           #1906 Birds waking #4
 
 Made for MPets by synthesis (no recordings used; same license as MPets itself):
 man_/woman_talk_*, sing_*, giggle_*, sob_*, rant_*, woman_hum_*, woman_sigh_*,

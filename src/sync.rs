@@ -21,6 +21,8 @@ const FX_DROP: u8 = 5;
 const FX_PRANK: u8 = 6;
 /// A giant trick held out to one member only: our pet does not pose for it here.
 const FX_GIFT: u8 = 7;
+/// Our pet punched or kicked that member's pet: it is knocked away on its own screen.
+const FX_KNOCK: u8 = 8;
 const PRANK_WHAT: [&str; 5] = ["nghịch chuột", "phá màn hình", "đuổi chuột", "che màn hình", "ném phân vào"];
 /// Seconds a pet's figure runs after the cursor, and carries it at most.
 const CHASE_TIME: f32 = 6.0;
@@ -124,6 +126,12 @@ fn place(area: RECT, u: (f32, f32)) -> (f32, f32) {
 }
 
 impl App {
+    /// Pictures of member `id`'s pet in poses `keys`, fitted in a `px` box.
+    pub(crate) fn mirror_minis(&self, id: u8, keys: &[crate::character::Key], px: usize) -> Option<Vec<(usize, usize, Vec<u32>)>> {
+        let m = self.net.sync.mirrors.get(&id)?;
+        Some(keys.iter().map(|&k| m.ch.mini(k, px)).collect())
+    }
+
     /// Pets of other computers are shown here: what our pet does on screen lands on theirs.
     pub(crate) fn synced(&self) -> bool {
         !self.net.sync.mirrors.is_empty()
@@ -253,6 +261,17 @@ impl App {
                 let k = self.win.dpi_scale();
                 self.mis.keep(id);
                 self.mis.release(id, v(1) * k, v(3) * k);
+            }
+            return;
+        }
+        if d.first() == Some(&FX_KNOCK) {
+            // Our own pet takes the hit, whatever shows of theirs here.
+            let kick = d.get(1) == Some(&1);
+            let dir = if d.get(2) == Some(&1) { 1.0 } else { -1.0 };
+            if !hidden && self.pet.visible() {
+                self.pet.knocked(dir, &mut self.props, &mut self.mis);
+                self.show_emote(crate::scene::Emote::Angry);
+                self.show_says(format!("Pet của {who} {} pet của bạn văng đi!", if kick { "đá" } else { "đấm" }));
             }
             return;
         }
@@ -429,6 +448,28 @@ impl App {
     pub(crate) fn send_prank(&self, to: u8, i: u8) {
         if let Some(lan) = &self.net.lan {
             lan.effect_to(to, vec![FX_PRANK, i]);
+        }
+    }
+
+    /// The member whose pet stands right in front of ours here (facing `dir`), in reach of a hit.
+    pub(crate) fn mirror_in_reach(&self, dir: f32, reach: f32) -> Option<u8> {
+        let (bw, bh) = self.ch.body_px();
+        let (x, y) = (self.pet.x, self.pet.y);
+        self.net
+            .sync
+            .mirrors
+            .iter()
+            .filter(|(_, m)| m.shown && m.state.is_some() && m.act.is_none())
+            .map(|(id, m)| (*id, (m.x - x) * dir, (m.y - y).abs()))
+            .filter(|(_, gap, dy)| *gap > -bw * 0.2 && *gap < bw * 1.2 + reach && *dy < bh)
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .map(|(id, _, _)| id)
+    }
+
+    /// Knocks member `to`'s pet away from ours on their screen.
+    pub(crate) fn send_knock(&self, to: u8, dir: f32, kick: bool) {
+        if let Some(lan) = &self.net.lan {
+            lan.effect_to(to, vec![FX_KNOCK, kick as u8, (dir > 0.0) as u8]);
         }
     }
 

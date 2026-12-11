@@ -206,6 +206,14 @@ impl App {
             self.sound.play(Sfx::Drop);
             return;
         }
+        // A pet of another computer standing in front of ours is knocked away on its own screen.
+        if let Some(to) = self.mirror_in_reach(dir, 50.0) {
+            self.send_knock(to, dir, kick);
+            self.sound.play(Sfx::Drop);
+            let who = self.lan_name(to);
+            self.pet_says(format!("{} pet của {who} rồi!", if kick { "Bốp! Đá trúng" } else { "Bụp! Đấm trúng" }));
+            return;
+        }
         // With pets of other computers shown here, the hit cracks their screens instead.
         if self.synced() {
             self.send_hit(kick);

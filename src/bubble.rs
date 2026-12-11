@@ -248,6 +248,13 @@ pub const ICON_FLOWER: &[&str] = &[
     "....LLL..",
     "....L....",
 ];
+pub const ICON_CALM: &[&str] = &["....P....", "...PMP...", ".P.PMP.P.", "PMPPMPPMP", ".PMMMMMP.", "..lllll.."];
+pub const ICON_PRAY: &[&str] = &["...KK...", "..KFFK..", "..KFFK..", ".KFFFFK.", ".KFFFFK.", "KFFKKFFK", "KKK..KKK"];
+pub const ICON_MEDITATE: &[&str] = &["...KKK...", "..KFFFK..", "...KKK...", "..KBBBK..", ".KBBBBBK.", "KFKBBBKFK", "KKKKKKKKK"];
+pub const ICON_MO: &[&str] = &["......KK", "..KKKKKb", ".KeeeeKb", "KeeKKeeK", "KeeeeeeK", ".KKKKKK."];
+pub const ICON_SUNRISE: &[&str] = &["....Y....", ".Y..Y..Y.", "...YYY...", "Y.YYYYY.Y", "OOOOOOOOO", "lllllllll"];
+pub const ICON_SEA: &[&str] = &["......Y..", ".....YYY.", "......Y..", "BB...BB..", "uBB.uBB.u", "uuuuuuuuu", "nnnnnnnnn"];
+pub const ICON_NOEL: &[&str] = &["....Y....", "...lll...", "..llRll..", "...lll...", "..lYlll..", ".lllllBl.", "lllRlllll", "....b...."];
 pub const ICON_PAW: &[&str] = &[".K..K.", "KKKKKK", ".KKKK.", "KKKKKK", "KKKKKK", ".KKKK."];
 
 /// Room bar icons: create, join, leave.

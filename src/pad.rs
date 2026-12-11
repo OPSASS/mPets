@@ -25,10 +25,13 @@ pub enum PadKey {
     Punch,
     /// Keyboard only: giant hand gestures 1..5 (hi, fist, point, shush, foot).
     Gesture(u8),
+    /// Keyboard only: Enter opens the quick chat, Esc the pet menu.
+    Chat,
+    OpenMenu,
 }
 
 /// Keyboard shortcuts while the pad has the keyboard (shown by the help key).
-pub const KEYS_HELP: &str = "Phím tắt: mũi tên đi, Space nhảy (bấm lần nữa trên không để nhào lộn), X nhào lộn, S ngồi rồi nằm, B bò, R lăn, C che màn hình, F tặng hoa, P ném phân, G nhặt hoặc thả chữ, nút, T ném đồ, K đá, J đấm, 1 chào, 2 nắm đấm, 3 chỉ tay, 4 suỵt, 5 giơ chân (bấm lại để thu tay), Enter mở menu, H xem phím, Esc thôi dùng phím.";
+pub const KEYS_HELP: &str = "Phím tắt: mũi tên đi, Space nhảy (bấm lần nữa trên không để nhào lộn), X nhào lộn, S ngồi rồi nằm, B bò, R lăn, C che màn hình, F tặng hoa, P ném phân, G nhặt hoặc thả chữ, nút, T ném đồ, K đá, J đấm, 1 chào, 2 nắm đấm, 3 chỉ tay, 4 suỵt, 5 giơ chân (bấm lại để thu tay), Enter chat nhanh, Esc mở menu, H xem phím.";
 
 /// The pad button or shortcut for a virtual key code.
 pub fn key_of(vk: u32) -> Option<PadKey> {
@@ -40,7 +43,7 @@ pub fn key_of(vk: u32) -> Option<PadKey> {
         0x20 => PadKey::Jump,
         0x53 => PadKey::Sit,
         0x52 => PadKey::Roll,
-        0x0D => PadKey::Menu,
+        0x0D => PadKey::Chat,
         0x58 => PadKey::Flip,
         0x42 => PadKey::Crawl,
         0x43 => PadKey::Cover,
@@ -291,7 +294,11 @@ impl Pad {
                     return PadOut::Release(key);
                 }
             }
-            EvKind::Escape | EvKind::Deactivate => {
+            EvKind::Escape => {
+                self.set_pressed(None);
+                return PadOut::Press(PadKey::OpenMenu);
+            }
+            EvKind::Deactivate => {
                 self.set_pressed(None);
                 self.set_focus(false);
             }

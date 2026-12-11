@@ -1234,7 +1234,7 @@ pub struct Session {
 }
 
 /// Match id for an invitation: unique enough among the computers of one room.
-fn new_seed() -> u64 {
+pub(crate) fn new_seed() -> u64 {
     let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(1, |d| d.as_nanos() as u64);
     (t ^ (std::process::id() as u64) << 32).max(1)
 }
