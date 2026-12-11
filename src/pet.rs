@@ -191,6 +191,8 @@ pub enum Social {
     Argue,
     /// A couple's hug.
     Hug,
+    /// Walks over to a pet that just came into the room and waves hello.
+    Wave,
 }
 
 /// What a walk together is for.
@@ -3736,6 +3738,28 @@ impl Pet {
                     }
                 }
             }
+            Social::Wave => {
+                if self.act_t > 9.0 || (self.phase == 1 && self.act_over()) {
+                    self.end_activity(props, mis);
+                    self.set_mode(Mode::Happy, 1.0);
+                    return;
+                }
+                if self.phase == 0 {
+                    // Stops a little way off (on its own floor when the other one is elsewhere).
+                    let stop = gap * 1.6;
+                    if self.act_t < 6.0 {
+                        let there = if self.roam { self.meet(&b, stop, dt, world, rng) } else { dx.abs() <= stop || self.go_toward(b.x - dx.signum() * stop, self.walk_speed() * 1.2, dt, world, rng, 0.0, Mode::Walk) };
+                        if !there {
+                            return;
+                        }
+                    }
+                    face(self);
+                    self.phase = 1;
+                    self.hearts(2, rng);
+                    self.sfx(if self.human { Sfx::Happy } else { Sfx::Meow });
+                    self.play(GREET, false, 0.0);
+                }
+            }
             Social::Chase => {
                 if self.act_t > 7.0 || (level && dx.abs() < gap * 0.9) {
                     self.end_activity(props, mis);
@@ -4230,7 +4254,13 @@ impl Pet {
                 self.facing = (fx - self.x).signum();
             }
         }
-        self.ensure(if self.game.playing { Mode::Work } else { Mode::Watch });
+        self.ensure(if self.game.playing {
+            Mode::Work
+        } else if self.game.cheer {
+            Mode::Happy
+        } else {
+            Mode::Watch
+        });
     }
 
     /// Humans: walk into the WC, stay hidden 5 s, come out.

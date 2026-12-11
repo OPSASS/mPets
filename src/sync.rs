@@ -16,6 +16,15 @@ const FX_HIT: u8 = 3;
 const FX_LEAVE: u8 = 4;
 /// What our pet held is dropped, thrown at this speed (logical px a second, i16 each).
 const FX_DROP: u8 = 5;
+/// A prank our pet plays on this member's screen (prank index after it), done there by our
+/// pet's figure alone.
+const FX_PRANK: u8 = 6;
+/// A giant trick held out to one member only: our pet does not pose for it here.
+const FX_GIFT: u8 = 7;
+const PRANK_WHAT: [&str; 5] = ["nghịch chuột", "phá màn hình", "đuổi chuột", "che màn hình", "ném phân vào"];
+/// Seconds a pet's figure runs after the cursor, and carries it at most.
+const CHASE_TIME: f32 = 6.0;
+const CARRY_TIME: f32 = 5.0;
 /// Trick code of the bouquet (the hand gestures go by their index in `Stunt::GESTURES`).
 const FLOWERS: u8 = 100;
 /// Drag phases (see `lan::Event::Drag`).
@@ -43,6 +52,25 @@ pub(crate) struct Mirror {
     held: Option<u32>,
     /// Its own speech bubble: its user's chat and its lines while we steer it.
     speech: crate::speech::Speech,
+    /// A prank it plays here on its own, away from where its owner's screen puts it.
+    act: Option<Act>,
+    /// Its giant hand is a prank played here: it stays until its time is up.
+    own_giant: bool,
+}
+
+/// A pet's figure after our cursor: running after it, or carrying it around.
+struct Act {
+    carry: bool,
+    t: f32,
+    holding: bool,
+    dir: f32,
+    /// Where the cursor was put last, to tell when our user pulls it back.
+    set: Option<(f32, f32)>,
+    clock: f32,
+    /// Done: walking back to where its owner's screen has it.
+    back: bool,
+    /// Moving mostly up or down (shown leaping).
+    up: bool,
 }
 
 /// Keeping our pet and the room's other pets in step on every screen.
@@ -58,6 +86,10 @@ pub(crate) struct Sync {
     pub stunt_end: Option<f64>,
     /// What our pet holds, as last shown to the room.
     held_sent: Option<u32>,
+    /// The next trick is for this member only (asked for at that time).
+    pub stunt_to: Option<(u8, f64)>,
+    /// Who the trick out now was shown to (0 = everyone).
+    stunt_shown: u8,
 }
 
 fn trick_code(st: pet::Stunt) -> Option<u8> {
@@ -163,7 +195,7 @@ impl App {
         let old = self.net.sync.mirrors.remove(&from);
         let (x, y, state, held) = old.as_ref().map_or((0.0, 0.0, None, None), |m| (m.x, m.y, m.state, m.held));
         let tag = NameTag::new(&who, 0x8E6BD9, self.win.dpi_scale());
-        let mut m = Mirror { ch, win, tag, human, state, x, y, last: None, pos: (i32::MIN, 0), shown: true, drag: None, giant: None, held, speech: crate::speech::Speech::new(self.win.dpi_scale()) };
+        let mut m = Mirror { ch, win, tag, human, state, x, y, last: None, pos: (i32::MIN, 0), shown: true, drag: None, giant: None, held, speech: crate::speech::Speech::new(self.win.dpi_scale()), act: None, own_giant: false };
         m.win.set_visible(false);
         m.tag.show(false);
         m.shown = false;
@@ -202,7 +234,7 @@ impl App {
         if first {
             (m.x, m.y) = place(area, st.at);
         }
-        if !st.reaching {
+        if !st.reaching && !m.own_giant {
             if let Some(g) = &mut m.giant {
                 g.leave();
             }
@@ -213,6 +245,7 @@ impl App {
     pub(crate) fn mirror_effect(&mut self, from: u8, d: &[u8]) {
         let area = self.home_area();
         let hidden = self.hidden;
+        let who = self.lan_name(from);
         let Some(m) = self.net.sync.mirrors.get_mut(&from) else { return };
         if d.first() == Some(&FX_DROP) {
             if let Some(id) = m.held.take() {
@@ -235,6 +268,12 @@ impl App {
                 // The pet stays in front of its own arm.
                 m.win.keep_on_top();
             }
+            Some(FX_GIFT) => {
+                let (Some(st), Some(&hold)) = (d.get(1).and_then(|c| trick_of(*c)), d.get(2)) else { return };
+                m.giant = Some(make_giant(&m.ch, m.human, st, (m.x, m.y), toward, area, hold as f32 / 10.0));
+                m.own_giant = true;
+                m.win.keep_on_top();
+            }
             Some(FX_LEAVE) => {
                 if let Some(g) = &mut m.giant {
                     g.leave();
@@ -249,6 +288,45 @@ impl App {
                 let to = (mid + toward * aw * self.rng.range(-0.15, 0.35), area.top as f32 + ah * self.rng.range(0.2, 0.6));
                 self.splats.push(giant::Splat::new(area, shoulder, to));
                 self.sound.play(Sfx::Drop);
+            }
+            Some(FX_PRANK) => {
+                let i = d.get(1).copied().unwrap_or(0);
+                let (_, bh) = m.ch.body_px();
+                match i {
+                    0 | 2 => m.act = Some(Act { carry: i == 0, t: if i == 0 { CARRY_TIME * 2.0 } else { CHASE_TIME }, holding: false, dir: toward, set: None, clock: 0.0, back: false, up: false }),
+                    3 => {
+                        m.giant = Some(make_giant(&m.ch, m.human, pet::Stunt::Cover, (m.x, m.y), toward, area, pet::STUNT_HOLD_USER));
+                        m.own_giant = true;
+                        m.win.keep_on_top();
+                    }
+                    4 => {
+                        if self.splats.len() < MAX_SPLATS {
+                            let shoulder = stunt_shoulder(&m.ch, m.human, pet::Stunt::Throw, (m.x, m.y), toward);
+                            let (aw, ah) = ((area.right - area.left) as f32, (area.bottom - area.top) as f32);
+                            let to = (mid + toward * aw * self.rng.range(-0.15, 0.35), area.top as f32 + ah * self.rng.range(0.2, 0.6));
+                            self.splats.push(giant::Splat::new(area, shoulder, to));
+                            self.sound.play(Sfx::Drop);
+                        }
+                    }
+                    _ => {
+                        // Breaks the screen: cracks where it hits and a glitch across it.
+                        let (aw, ah) = ((area.right - area.left) as f32, (area.bottom - area.top) as f32);
+                        let size = (bh * 2.4).clamp(140.0, 340.0);
+                        for _ in 0..2 {
+                            let at = (mid + toward * aw * self.rng.range(-0.1, 0.35), area.top as f32 + ah * self.rng.range(0.2, 0.7));
+                            if self.cracks.len() >= crate::control::MAX_CRACKS {
+                                self.cracks.remove(0);
+                            }
+                            self.cracks.push(giant::Crack::new(at, size, self.rng.next_u64()));
+                        }
+                        let x = mid + toward * aw * 0.2;
+                        let full = self.world.monitor_at(x as i32, area.top + 1).map_or(self.world.virt, |m| m.full);
+                        self.glitch = Some(giant::Glitch::new(x, full, self.rng.next_u64()));
+                        self.sound.play(Sfx::Drop);
+                    }
+                }
+                let what = PRANK_WHAT.get(i as usize).copied().unwrap_or("phá");
+                self.show_says(format!("Pet của {who} sang {what} bạn nè!"));
             }
             Some(FX_HIT) => {
                 let kick = d.get(1) == Some(&1);
@@ -315,13 +393,16 @@ impl App {
     /// due back.
     pub(crate) fn send_stunt(&mut self, st: pet::Stunt, hold: f32) {
         let Some(lan) = &self.net.lan else { return };
+        let now = self.now();
+        let to = self.net.sync.stunt_to.take().filter(|t| now - t.1 < 5.0).map_or(0, |t| t.0);
         if st == pet::Stunt::Throw {
-            lan.effect(vec![FX_THROW]);
+            lan.effect_to(to, vec![FX_THROW]);
             return;
         }
         let Some(code) = trick_code(st) else { return };
-        lan.effect(vec![FX_GIANT, code, (hold * 10.0).clamp(0.0, 255.0) as u8]);
-        self.net.sync.stunt_end = Some(self.now() + hold as f64 + 1.5);
+        lan.effect_to(to, vec![FX_GIANT, code, (hold * 10.0).clamp(0.0, 255.0) as u8]);
+        self.net.sync.stunt_shown = to;
+        self.net.sync.stunt_end = Some(now + hold as f64 + 1.5);
         self.net.sync.sent = None;
     }
 
@@ -332,10 +413,23 @@ impl App {
             return;
         }
         if let Some(lan) = &self.net.lan {
-            lan.effect(vec![FX_LEAVE]);
+            lan.effect_to(self.net.sync.stunt_shown, vec![FX_LEAVE]);
         }
         self.pet.stunt_over();
         self.net.sync.sent = None;
+    }
+
+    /// Holds out giant trick `st` on member `to`'s screen only, from our pet's figure there.
+    pub(crate) fn send_gift(&self, to: u8, st: pet::Stunt) {
+        let (Some(lan), Some(code)) = (&self.net.lan, trick_code(st)) else { return };
+        lan.effect_to(to, vec![FX_GIFT, code, (pet::STUNT_HOLD_USER * 10.0) as u8]);
+    }
+
+    /// Plays prank `i` on member `to`'s screen with our pet's figure there.
+    pub(crate) fn send_prank(&self, to: u8, i: u8) {
+        if let Some(lan) = &self.net.lan {
+            lan.effect_to(to, vec![FX_PRANK, i]);
+        }
     }
 
     pub(crate) fn send_hit(&self, kick: bool) {
@@ -375,10 +469,74 @@ impl App {
             self.net.sync.sent = Some((st, now));
         }
         self.sync_held();
+        self.greet_tick(now);
         let area = self.home_area();
         let ease = 1.0 - (-dt * 14.0).exp();
+        let k = self.win.dpi_scale();
         for m in self.net.sync.mirrors.values_mut() {
-            if let (Some(s), None) = (m.state, m.drag) {
+            if m.act.is_some() && (m.drag.is_some() || !m.shown) {
+                m.act = None;
+            }
+            if let Some(a) = &mut m.act {
+                let (bw, bh) = m.ch.body_px();
+                let c = win::cursor();
+                let (l, r) = (area.left as f32 + bw / 2.0, area.right as f32 - bw / 2.0);
+                let (top, floor) = (area.top as f32 + bh, area.bottom as f32);
+                let home = m.state.map(|s| place(area, s.at)).unwrap_or((m.x, m.y));
+                let step = 320.0 * k * dt;
+                a.t -= dt;
+                a.clock += dt;
+                // Heads for: back where its owner's screen has it, the cursor, or around with it.
+                let goal = if a.t <= 0.0 && !a.back {
+                    a.back = true;
+                    home
+                } else if a.back {
+                    home
+                } else if a.holding {
+                    let hand = (m.x + a.dir * bw * 0.3, m.y - bh * 0.25);
+                    if a.set.is_some_and(|p| (p.0 - c.0).abs() + (p.1 - c.1).abs() > 60.0 * k) {
+                        // Our user pulled the cursor away: it lets go and goes back.
+                        a.back = true;
+                        home
+                    } else {
+                        win::set_cursor_pos(hand.0, hand.1);
+                        a.set = Some(hand);
+                        if m.x <= l + 1.0 || m.x >= r - 1.0 {
+                            a.dir = -a.dir;
+                        }
+                        (m.x + a.dir * 200.0, floor.min(home.1))
+                    }
+                } else {
+                    (c.0, c.1 + bh * 0.45)
+                };
+                let (dx, dy) = (goal.0 - m.x, goal.1 - m.y);
+                let dist = dx.hypot(dy);
+                if dist > 0.5 {
+                    let f = (step / dist).min(1.0);
+                    m.x = (m.x + dx * f).clamp(l, r);
+                    m.y = (m.y + dy * f).clamp(top, floor);
+                }
+                if dx.abs() > 1.0 {
+                    a.dir = dx.signum();
+                }
+                a.up = dy.abs() > dx.abs() * 0.5 && dist > bh * 0.3;
+                if a.back {
+                    if dist < 3.0 {
+                        m.act = None;
+                    }
+                } else if !a.holding && dist < bw * 0.5 {
+                    if a.carry {
+                        a.holding = true;
+                        a.t = CARRY_TIME;
+                        a.dir = if m.x < (l + r) / 2.0 { 1.0 } else { -1.0 };
+                    } else {
+                        // Bats the cursor away, and runs after it again.
+                        let to = (c.0 + a.dir * 140.0 * k).clamp(area.left as f32 + 4.0, area.right as f32 - 4.0);
+                        let up = if a.clock as u32 % 2 == 0 { -60.0 } else { 40.0 };
+                        win::set_cursor_pos(to, (c.1 + up * k).clamp(area.top as f32 + 4.0, area.bottom as f32 - 4.0));
+                    }
+                }
+            } else if let (Some(s), None) = (m.state, m.drag) {
                 let (tx, ty) = place(area, s.at);
                 if (tx - m.x).abs() + (ty - m.y).abs() > 600.0 {
                     (m.x, m.y) = (tx, ty);
@@ -389,6 +547,7 @@ impl App {
             }
             if m.giant.as_mut().is_some_and(|g| !g.tick(dt)) {
                 m.giant = None;
+                m.own_giant = false;
             }
             m.speech.update(dt);
             if let Some(id) = m.held {
@@ -402,11 +561,37 @@ impl App {
         }
     }
 
+    /// Our pet walks over to the pet of the member in `net.greet` and waves, once it shows here.
+    fn greet_tick(&mut self, now: f64) {
+        let Some((id, until, started)) = self.net.greet else { return };
+        if now > until {
+            self.net.greet = None;
+            return;
+        }
+        let Some(m) = self.net.sync.mirrors.get(&id).filter(|m| m.shown && m.act.is_none()) else { return };
+        let Some(s) = m.state else { return };
+        let buddy = pet::Buddy { x: m.x, y: m.y, half_w: m.ch.body_px().0 / 2.0, toy: None, facing: if s.yaw.cos() < 0.0 { -1.0 } else { 1.0 }, human: m.human, female: false, social: Some(pet::Social::Wave) };
+        if started {
+            if self.pet.social() == Some(pet::Social::Wave) {
+                self.pet.buddy = Some(buddy);
+            } else {
+                self.net.greet = None;
+            }
+        } else if self.pet.activity == pet::Activity::None && self.pet.ground().is_some() && self.pet.calm() && !self.pet.manual && !self.hidden {
+            self.pet.buddy = Some(buddy);
+            self.pet.start_social(pet::Social::Wave, &mut self.props, &mut self.mis);
+            self.net.greet = Some((id, until.max(now + 10.0), true));
+            let who = self.lan_name(id);
+            self.pet_says(format!("Chào {who}!"));
+        }
+    }
+
     /// The other pets need drawing often while they move or hold out a hand.
     pub(crate) fn mirrors_busy(&self) -> bool {
         let area = self.home_area();
         self.net.sync.mirrors.values().any(|m| {
-            m.giant.is_some()
+            m.act.is_some()
+                || m.giant.is_some()
                 || m.speech.active()
                 || m.state.is_some_and(|s| {
                     let (tx, ty) = place(area, s.at);
@@ -442,8 +627,13 @@ impl App {
                 }
             }
             let Some(s) = m.state.filter(|_| visible) else { continue };
-            let key: Key = if (s.key as usize) < KEY_COUNT { unsafe { std::mem::transmute::<u8, Key>(s.key) } } else { Key::Stand };
-            let content = Content { key, view: m.ch.view_of(s.yaw), dirt: 0, parts: Vec::new(), sink: 0 };
+            let mut key: Key = if (s.key as usize) < KEY_COUNT { unsafe { std::mem::transmute::<u8, Key>(s.key) } } else { Key::Stand };
+            let mut yaw = s.yaw;
+            if let Some(a) = &m.act {
+                key = if a.up { Key::Air } else { [Key::Walk0, Key::Walk1, Key::Walk2, Key::Walk3][(a.clock * 10.0) as usize % 4] };
+                yaw = if a.dir < 0.0 { std::f32::consts::PI - 0.3 } else { 0.3 };
+            }
+            let content = Content { key, view: m.ch.view_of(yaw), dirt: 0, parts: Vec::new(), sink: 0 };
             let pos = (m.x.round() as i32 - m.win.w / 2, m.y.round() as i32 - m.win.h);
             if m.last.as_ref() != Some(&content) {
                 let (w, h) = (m.win.w as usize, m.win.h as usize);

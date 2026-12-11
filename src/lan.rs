@@ -697,6 +697,11 @@ impl Lan {
         self.send(kind::EFFECT, 0, data);
     }
 
+    /// Something our pet did that shows on one member's screen (or everyone's, `to` 0).
+    pub fn effect_to(&self, to: u8, data: Vec<u8>) {
+        self.send(kind::EFFECT, to, data);
+    }
+
     /// We carry pet `to` on our screen: see `Event::Drag`.
     pub fn drag(&self, to: u8, phase: u8, at: (f32, f32)) {
         let mut v = vec![phase];

@@ -687,7 +687,7 @@ mod tests {
                 img.put_pixel(i as u32 % w as u32, i as u32 / w as u32, image::Rgba([(p >> 16) as u8, (p >> 8) as u8, p as u8, 255]));
             }
         }
-        let (bw, bh) = (c.bar.w, c.bar.h);
+        let bw = c.bar.w;
         for (i, &p) in c.bar.buffer().iter().enumerate() {
             if p >> 24 > 0 {
                 img.put_pixel(10 + i as u32 % bw as u32, 10 + i as u32 / bw as u32, image::Rgba([(p >> 16) as u8, (p >> 8) as u8, p as u8, 255]));

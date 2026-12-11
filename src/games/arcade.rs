@@ -42,6 +42,8 @@ pub enum Out {
     Invite { kind: GameKind, level: u32, seed: u64 },
     Score { to: u8, seed: u64, score: u32, done: bool },
     Quit { to: u8, seed: u64 },
+    /// A badminton rally message for the other player (see `Badminton::court_msg`).
+    Court { to: u8, seed: u64, text: String },
 }
 
 /// The other player of a match over the room.

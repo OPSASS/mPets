@@ -1,5 +1,8 @@
+use std::io::{Read, Write};
+use std::net::{Ipv4Addr, Ipv6Addr, TcpListener, TcpStream};
 use std::path::PathBuf;
 use std::process::{Child, Command};
+use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 use windows_sys::Win32::Foundation::RECT;
@@ -39,6 +42,61 @@ pub fn player_url(url: &str) -> (String, bool) {
     (url.to_string(), false)
 }
 
+/// Port of the page on this computer that holds the YouTube player. YouTube refuses an embed
+/// opened on its own (error 153, no referrer), so the player sits in a page served from here.
+fn player_port() -> Option<u16> {
+    static PORT: OnceLock<Option<u16>> = OnceLock::new();
+    *PORT.get_or_init(|| {
+        let v4 = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).ok()?;
+        let port = v4.local_addr().ok()?.port();
+        let v6 = TcpListener::bind((Ipv6Addr::LOCALHOST, port)).ok();
+        for l in std::iter::once(v4).chain(v6) {
+            std::thread::spawn(move || {
+                for s in l.incoming().flatten() {
+                    serve_player(s, port);
+                }
+            });
+        }
+        Some(port)
+    })
+}
+
+/// Answers `/yt/<video id>` with the player page.
+fn serve_player(mut s: TcpStream, port: u16) {
+    let _ = s.set_read_timeout(Some(Duration::from_secs(3)));
+    let mut buf = [0u8; 2048];
+    let n = s.read(&mut buf).unwrap_or(0);
+    let req = String::from_utf8_lossy(&buf[..n]);
+    let path = req.split_whitespace().nth(1).unwrap_or("");
+    let id: String = path.strip_prefix("/yt/").unwrap_or("").chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_').take(20).collect();
+    let (status, body) = if id.is_empty() { ("404 Not Found", String::new()) } else { ("200 OK", player_page(&id, port)) };
+    let _ = write!(s, "HTTP/1.1 {status}\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n{body}", body.len());
+}
+
+/// The YouTube player alone, its own buttons and links hidden under a cover that pauses and
+/// plays the video on a click.
+fn player_page(id: &str, port: u16) -> String {
+    format!(
+        r#"<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="referrer" content="strict-origin-when-cross-origin"><title>MPets</title>
+<style>html,body{{margin:0;height:100%;background:#000;overflow:hidden}}iframe{{position:absolute;inset:0;border:0;width:100%;height:100%}}#c{{position:absolute;inset:0;cursor:pointer}}</style></head>
+<body><iframe id="p" src="https://www.youtube.com/embed/{id}?autoplay=1&playsinline=1&controls=0&disablekb=1&fs=0&rel=0&iv_load_policy=3&enablejsapi=1&origin=http://localhost:{port}" allow="autoplay; encrypted-media" referrerpolicy="strict-origin-when-cross-origin"></iframe><div id="c"></div>
+<script>var on=true,p=document.getElementById('p');document.getElementById('c').onclick=function(){{on=!on;p.contentWindow.postMessage(JSON.stringify({{event:'command',func:on?'playVideo':'pauseVideo',args:[]}}),'*');}};</script></body></html>"#
+    )
+}
+
+/// What the player window opens: YouTube through the page above, anything else as it is.
+fn player_target(play: &str) -> String {
+    match (play.strip_prefix("https://www.youtube.com/embed/"), player_port()) {
+        (Some(rest), Some(port)) => format!("http://localhost:{port}/yt/{}", rest.split('?').next().unwrap_or("")),
+        _ => play.to_string(),
+    }
+}
+
+/// Height of the title bar Edge draws on an app window, in pixels (under the 40 px valance).
+fn player_caption() -> i32 {
+    (33.0 * win::system_scale()).round() as i32
+}
+
 fn edge_path() -> Option<PathBuf> {
     ["ProgramFiles(x86)", "ProgramFiles", "LocalAppData"]
         .iter()
@@ -52,8 +110,6 @@ fn edge_path() -> Option<PathBuf> {
 enum Btn {
     Close,
     Minimize,
-    Bigger,
-    Smaller,
 }
 
 /// What a click or drag on the theater means for the app.
@@ -84,6 +140,19 @@ struct Mini {
     menu: f32,
 }
 
+/// Width of the band along the edges of the theater that resizes it.
+const GRIP: f32 = 16.0;
+/// Smallest picture the theater is resized to.
+const MIN_W: f32 = 160.0;
+const MIN_H: f32 = 90.0;
+
+#[derive(Clone, Copy)]
+enum Drag {
+    Move { off: (f32, f32) },
+    /// Press point, picture size and theater corner then, edges held (left, right, top, bottom).
+    Resize { from: (f32, f32), size: (i32, i32), at: (i32, i32), edges: (bool, bool, bool, bool) },
+}
+
 const MINI_W: f32 = 128.0;
 const MINI_H: f32 = 164.0;
 /// Button centers: open the theater again, close.
@@ -101,13 +170,18 @@ pub struct Cinema {
     vertical: bool,
     area: RECT,
     k: f32,
-    scale: f32,
+    /// Picture size chosen by the user (None: the default for the screen).
+    size: Option<(i32, i32)>,
     center: (i32, i32),
+    /// Moving the theater (grab offset), or resizing it (press point, picture size then).
+    drag: Option<Drag>,
     video: RECT,
     pos: (i32, i32),
     buttons: Vec<(Btn, RECT)>,
     started: Instant,
     mini: Option<Mini>,
+    /// Seconds before the player window may be put back into the frame again.
+    refit_t: f32,
 }
 
 impl Cinema {
@@ -127,7 +201,7 @@ impl Cinema {
         let mut c = Cinema {
             frame: PetWindow::create(WinKind::Pet),
             player: Command::new(edge_path()?)
-                .arg(format!("--app={play}"))
+                .arg(format!("--app={}", player_target(&play)))
                 .arg(format!("--user-data-dir={}", profile.display()))
                 .arg(format!("--window-position={},{}", -32000, -32000))
                 .arg("--window-size=640,360")
@@ -138,14 +212,17 @@ impl Cinema {
             vertical,
             area,
             k,
-            scale: 1.0,
+            size: None,
             center,
+            drag: None,
             video: RECT { left: 0, top: 0, right: 0, bottom: 0 },
             pos: (0, 0),
             buttons: Vec::new(),
             started: Instant::now(),
             mini: None,
+            refit_t: 0.0,
         };
+        win::set_resize_grip(c.frame.hwnd as usize, (GRIP * k) as i32);
         c.layout();
         Some(c)
     }
@@ -155,23 +232,23 @@ impl Cinema {
         let (k, area) = (self.k, self.area);
         let (aw, ah) = (area.right - area.left, area.bottom - area.top);
         let (side, top, bottom) = ((34.0 * k) as i32, (40.0 * k) as i32, (18.0 * k) as i32);
-        let (vw, vh) = if self.vertical {
-            let h = ((ah as f32 * 0.62 * self.scale) as i32).min(ah - top - bottom);
-            (h * 9 / 16, h)
-        } else {
-            let w = (((aw as f32 * 0.45) as i32).min((ah as f32 * 0.6 * 16.0 / 9.0) as i32) as f32 * self.scale) as i32;
-            let w = w.min(aw - 2 * side);
-            (w, (w * 9 / 16 + (32.0 * k) as i32).min(ah - top - bottom))
-        };
+        let (vw, vh) = self.size.unwrap_or_else(|| {
+            if self.vertical {
+                let h = ((ah as f32 * 0.62) as i32).min(ah - top - bottom);
+                (h * 9 / 16, h)
+            } else {
+                let w = ((aw as f32 * 0.45) as i32).min((ah as f32 * 0.6 * 16.0 / 9.0) as i32).min(aw - 2 * side);
+                (w, (w * 9 / 16).min(ah - top - bottom))
+            }
+        });
+        let (vw, vh) = (vw.max((MIN_W * k) as i32), vh.max((MIN_H * k) as i32));
+        self.size = Some((vw, vh));
         let (fw, fh) = (vw + 2 * side, vh + top + bottom);
-        let x = (self.center.0 - fw / 2).clamp(area.left, area.right - fw);
-        let y = (self.center.1 - fh / 2).clamp(area.top, area.bottom - fh);
-        self.pos = (x, y);
-        self.video = RECT { left: x + side, top: y + top, right: x + side + vw, bottom: y + top + vh };
         self.frame.resize(fw, fh);
+        self.place();
         let cs = (22.0 * k) as i32;
         let gap = (6.0 * k) as i32;
-        self.buttons = [Btn::Close, Btn::Minimize, Btn::Bigger, Btn::Smaller]
+        self.buttons = [Btn::Close, Btn::Minimize]
             .iter()
             .enumerate()
             .map(|(i, b)| {
@@ -180,13 +257,51 @@ impl Cinema {
             })
             .collect();
         self.draw(side, top, bottom);
+        self.draw_grip();
         if self.mini.is_none() {
-            self.frame.present(x, y);
+            self.frame.present(self.pos.0, self.pos.1);
             self.frame.keep_on_top();
-            if let Some(h) = self.shown {
-                let v = self.video;
-                win::place_topmost(h, v.left, v.top, v.right - v.left, v.bottom - v.top);
+            self.fit_player();
+        }
+    }
+
+    /// Three short diagonal lines in the bottom-right corner: drag here to resize.
+    fn draw_grip(&mut self) {
+        let k = self.k;
+        let (w, h) = (self.frame.w, self.frame.h);
+        let buf = self.frame.buffer();
+        let th = (1.5 * k).max(1.0);
+        for i in 1..=3 {
+            let d = i as f32 * 4.5 * k;
+            for y in (h as f32 - d - 2.0 * k) as i32..h {
+                for x in (w as f32 - d - 2.0 * k) as i32..w {
+                    let (fx, fy) = ((w - 1 - x) as f32, (h - 1 - y) as f32);
+                    if (fx + fy - d).abs() < th && x >= 0 && y >= 0 {
+                        buf[(y * w + x) as usize] = 0xFFF2_C14E;
+                    }
+                }
             }
+        }
+    }
+
+    /// Puts the theater around its center (the picture inside), without drawing it again.
+    fn place(&mut self) {
+        let k = self.k;
+        let (side, top) = ((34.0 * k) as i32, (40.0 * k) as i32);
+        let (fw, fh) = (self.frame.w, self.frame.h);
+        let (x, y) = (self.center.0 - fw / 2, self.center.1 - fh / 2);
+        self.pos = (x, y);
+        let (vw, vh) = self.size.unwrap_or((fw - 2 * side, fh - top));
+        self.video = RECT { left: x + side, top: y + top, right: x + side + vw, bottom: y + top + vh };
+    }
+
+    /// Puts the player window over the picture, its own title bar cut off.
+    fn fit_player(&self) {
+        if let Some(h) = self.shown {
+            let v = self.video;
+            win::place_topmost_cut(h, v.left, v.top, v.right - v.left, v.bottom - v.top, player_caption());
+            // The valance stays in front and hides the player's title bar.
+            self.frame.keep_on_top();
         }
     }
 
@@ -251,25 +366,63 @@ impl Cinema {
             }
             return Out::Nothing;
         }
-        if kind != EvKind::LUp {
-            return Out::Nothing;
-        }
         let (x, y) = (c.0 as i32 - self.pos.0, c.1 as i32 - self.pos.1);
         let hit = self.buttons.iter().find(|(_, r)| x >= r.left && x < r.right && y >= r.top && y < r.bottom).map(|b| b.0);
-        match hit {
-            Some(Btn::Close) => return Out::Closed,
-            Some(Btn::Minimize) => self.minimize(),
-            Some(Btn::Bigger) if self.scale < 1.6 => {
-                self.scale += 0.2;
-                self.layout();
+        let k = self.k;
+        match kind {
+            EvKind::LDown if hit.is_none() => {
+                let edges = win::resize_zone(x, y, self.frame.w, self.frame.h, (GRIP * k) as i32);
+                let size = self.size.unwrap_or((0, 0));
+                self.drag = Some(if edges.0 || edges.1 || edges.2 || edges.3 {
+                    Drag::Resize { from: c, size, at: self.pos, edges }
+                } else {
+                    Drag::Move { off: (c.0 - self.center.0 as f32, c.1 - self.center.1 as f32) }
+                });
             }
-            Some(Btn::Smaller) if self.scale > 0.5 => {
-                self.scale -= 0.2;
-                self.layout();
+            EvKind::Move => match self.drag {
+                Some(Drag::Move { off }) => {
+                    self.center = ((c.0 - off.0) as i32, (c.1 - off.1) as i32);
+                    self.place();
+                    self.frame.move_to(self.pos.0, self.pos.1);
+                    self.fit_player();
+                }
+                Some(Drag::Resize { from, size, at, edges: (l, r, t, b) }) => {
+                    // The edges held follow the mouse, the others stay put.
+                    let (dx, dy) = ((c.0 - from.0) as i32, (c.1 - from.1) as i32);
+                    let (min_w, min_h) = ((MIN_W * k) as i32, (MIN_H * k) as i32);
+                    let w = (size.0 + if r { dx } else if l { -dx } else { 0 }).max(min_w);
+                    let h = (size.1 + if b { dy } else if t { -dy } else { 0 }).max(min_h);
+                    let left = if l { at.0 + size.0 - w } else { at.0 };
+                    let top = if t { at.1 + size.1 - h } else { at.1 };
+                    self.size = Some((w, h));
+                    self.layout_at(left, top);
+                }
+                None => {}
+            },
+            EvKind::LUp | EvKind::CaptureLost => {
+                if self.drag.take().is_some() || kind != EvKind::LUp {
+                    return Out::Nothing;
+                }
+                match hit {
+                    Some(Btn::Close) => return Out::Closed,
+                    Some(Btn::Minimize) => self.minimize(),
+                    _ => {}
+                }
             }
             _ => {}
         }
         Out::Nothing
+    }
+
+    /// Sizes the theater again with its top-left corner at (`left`, `top`).
+    fn layout_at(&mut self, left: i32, top: i32) {
+        let k = self.k;
+        let (side, valance, bottom) = ((34.0 * k) as i32, (40.0 * k) as i32, (18.0 * k) as i32);
+        let (vw, vh) = self.size.unwrap_or((0, 0));
+        let (vw, vh) = (vw.max((MIN_W * k) as i32), vh.max((MIN_H * k) as i32));
+        let (fw, fh) = (vw + 2 * side, vh + valance + bottom);
+        self.center = (left + fw / 2, top + fh / 2);
+        self.layout();
     }
 
     /// Folds the theater into the record player; the sound keeps playing.
@@ -298,6 +451,7 @@ impl Cinema {
     /// Puts the player into the frame once its window shows up, animates the mini player;
     /// false when the show is over.
     pub fn tick(&mut self, dt: f32) -> bool {
+        self.refit_t -= dt;
         if !matches!(self.player.try_wait(), Ok(None)) {
             return false;
         }
@@ -308,8 +462,7 @@ impl Cinema {
                     if self.mini.is_some() {
                         win::show_window(h, false);
                     } else {
-                        let v = self.video;
-                        win::place_topmost(h, v.left, v.top, v.right - v.left, v.bottom - v.top);
+                        self.fit_player();
                         self.frame.keep_on_top();
                     }
                 } else if self.started.elapsed() > Duration::from_secs(20) {
@@ -317,6 +470,21 @@ impl Cinema {
                 }
             }
             Some(h) => {
+                if self.mini.is_none() {
+                    // Edge puts its window back where it likes when shown again: back into the frame.
+                    let (v, cut) = (self.video, player_caption());
+                    let r = win::visible_rect(h);
+                    if (r.left, r.top, r.right, r.bottom) != (v.left, v.top - cut, v.right, v.bottom) {
+                        if self.refit_t <= 0.0 {
+                            self.refit_t = 0.25;
+                            self.fit_player();
+                        }
+                    } else if win::is_above(h, self.frame.hwnd as usize) {
+                        // The player came forward (a click on it, shown again): the valance goes
+                        // back on top to hide its title bar.
+                        self.frame.keep_on_top();
+                    }
+                }
                 // The player window was closed by the user.
                 if self.mini.is_none() && !win::windows_of(self.player.id()).contains(&h) {
                     return false;
@@ -611,8 +779,6 @@ impl Cinema {
                     let ink = match b {
                         Btn::Close => inner && ((dx - dy).abs() < th || (dx + dy).abs() < th),
                         Btn::Minimize => inner && (dy - rad * 0.3).abs() < th * 0.7 && dx.abs() < rad * 0.45,
-                        Btn::Bigger => inner && ((dy.abs() < th * 0.7) || (dx.abs() < th * 0.7)),
-                        Btn::Smaller => inner && dy.abs() < th * 0.7,
                     };
                     put(x, y, if d > rad - 1.5 * k { gold } else if ink { 0x2B2233 } else { 0xFFF3E3 });
                 }
@@ -636,6 +802,7 @@ impl Cinema {
 
 impl Drop for Cinema {
     fn drop(&mut self) {
+        win::set_resize_grip(self.frame.hwnd as usize, 0);
         if let Some(h) = self.shown {
             win::close_window(h);
         }
@@ -791,7 +958,7 @@ mod tests {
             }
         };
         let k = win::system_scale();
-        let mut c = Cinema::open("https://example.com", area, k).expect("edge");
+        let mut c = Cinema::open("https://www.youtube.com/watch?v=dQw4w9WgXcQ", area, k).expect("edge");
         let run = |c: &mut Cinema, secs: u64| {
             let t = Instant::now();
             while t.elapsed() < Duration::from_secs(secs) {
@@ -800,15 +967,31 @@ mod tests {
                 std::thread::sleep(Duration::from_millis(50));
             }
         };
-        run(&mut c, 6);
+        run(&mut c, 10);
         assert!(c.shown.is_some(), "player window found");
-        c.scale = 0.8;
+        c.size = c.size.map(|(w, h)| (w * 4 / 5, h * 4 / 5));
         c.layout();
         run(&mut c, 1);
         shot("cinema");
+        use crate::win::EvKind;
+        let grab = (c.pos.0 as f32 + 60.0, c.pos.1 as f32 + 10.0);
+        c.event(EvKind::LDown, grab);
+        c.event(EvKind::Move, (grab.0 - 250.0, grab.1 + 120.0));
+        c.event(EvKind::LUp, (grab.0 - 250.0, grab.1 + 120.0));
+        let corner = ((c.pos.0 + c.frame.w - 3) as f32, (c.pos.1 + c.frame.h - 3) as f32);
+        c.event(EvKind::LDown, corner);
+        c.event(EvKind::Move, (corner.0 + 220.0, corner.1 + 60.0));
+        c.event(EvKind::LUp, (corner.0 + 220.0, corner.1 + 60.0));
+        run(&mut c, 1);
+        shot("cinema_moved");
         c.minimize();
         run(&mut c, 2);
         shot("cinema_mini");
+        c.restore();
+        run(&mut c, 2);
+        shot("cinema_restored");
+        c.minimize();
+        run(&mut c, 1);
         for (name, menu) in [("gramophone", 0.0), ("gramophone_menu", 5.0)] {
             let m = c.mini.as_mut().unwrap();
             m.menu = menu;

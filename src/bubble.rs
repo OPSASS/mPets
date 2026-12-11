@@ -15,6 +15,9 @@ pub const ICON_GEAR: &[&str] = &[
 pub const ICON_BACK: &[&str] = &["...K.....", "..KK.....", ".KHKKKKK.", "KHHHHHHHK", ".KHKKKKK.", "..KK.....", "...K....."];
 pub const ICON_CARE: &[&str] = &[".KK.KK.", "KRRKRRK", "KRHRRRK", "KRRRRRK", ".KRRRK.", "..KRK..", "...K..."];
 pub const ICON_TALK: &[&str] = &[".KKKKKKKK.", "KHHHHHHHHK", "KHKHKHKHHK", "KHHHHHHHHK", ".KKHKKKKK.", "..KK......", "..K......."];
+/// A handheld game console: the pet playing games on its own.
+pub const ICON_HANDHELD: &[&str] = &[".KKKKKKK.", "KHHHHHHHK", "KHuuuuuHK", "KHuuuuuHK", "KHuuuuuHK", "KHHHHHHHK", "KHKHHHRHK", "KHHHHHHHK", ".KKKKKKK."];
+pub const ICON_MOVIE: &[&str] = &["KKKKKKKKKKK", "KHKHKHKHKHK", "KKKKKKKKKKK", "KRRRRRRRRRK", "KRRRHHRRRRK", "KRRRHHHRRRK", "KRRRHHRRRRK", "KRRRRRRRRRK", "KKKKKKKKKKK"];
 pub const ICON_STAR: &[&str] = &["....K....", "...KYK...", "KKKKYKKKK", "KYYYYYYYK", ".KYYYYYK.", "..KYYYK..", ".KYYKYYK.", ".KKK.KKK."];
 pub const ICON_MIRROR: &[&str] = &["..KKKKK..", ".KuuuuuK.", "KuHuuuuuK", "KuuHuuuuK", "KuuuuuuuK", ".KuuuuuK.", "..KKKKK..", "....K....", "..KKKKK.."];
 pub const ICON_BED: &[&str] = &["K..........", "K.....HHHK.", "KvvvvvvvvvK", "KvMvvMvvvvK", "KKKKKKKKKKK", "K.........K"];
@@ -325,9 +328,19 @@ pub struct BubbleMenu {
     /// Text typed in the bar's field.
     pub text: String,
     font: HFONT,
+    /// What each bubble and bar button does, shown after resting the cursor on it.
+    tips: Vec<String>,
+    bar_tips: Vec<String>,
+    /// The bubble (false) or bar button (true) under the cursor and how long it has been there.
+    tip_on: Option<(bool, usize)>,
+    tip_t: f32,
+    tip_win: Option<PetWindow>,
+    area: RECT,
 }
 
 const OPEN_TIME: f32 = 0.28;
+/// Seconds the cursor rests on a button before its tooltip shows.
+const TIP_DELAY: f32 = 0.5;
 /// Stat arcs form a half ring over the pet's head (left to right).
 const ARC_FROM: f32 = 180.0;
 const ARC_TO: f32 = 360.0;
@@ -526,6 +539,12 @@ impl BubbleMenu {
             hovered_bar: None,
             text: String::new(),
             font: win::font((13.0 * k) as i32, false),
+            tips: Vec::new(),
+            bar_tips: Vec::new(),
+            tip_on: None,
+            tip_t: 0.0,
+            tip_win: None,
+            area,
         };
         m.render();
         m.win.present(left, top);
@@ -591,6 +610,77 @@ impl BubbleMenu {
             l.hover += (target - l.hover).clamp(-step, step);
         }
         self.dirty = true;
+        self.update_tip(dt);
+    }
+
+    /// Gives each bubble and bar button its tooltip text, looked up by command id.
+    pub fn set_tips(&mut self, tip: impl Fn(u32) -> String) {
+        self.tips = self.items.iter().map(|l| tip(l.item.id)).collect();
+        self.bar_tips = self.bar.as_ref().map_or(Vec::new(), |b| b.buttons.iter().map(|(id, _, _)| tip(*id)).collect());
+    }
+
+    fn update_tip(&mut self, dt: f32) {
+        let on = self.hovered.map(|i| (false, i)).or(self.hovered_bar.map(|i| (true, i)));
+        if on != self.tip_on {
+            self.tip_on = on;
+            self.tip_t = 0.0;
+            if let Some(t) = &mut self.tip_win {
+                t.set_visible(false);
+            }
+            return;
+        }
+        let Some((bar, i)) = on else { return };
+        // The clock only runs once the menu has popped out, so the tip never shows mid-animation.
+        if self.closing.is_some() || self.t < OPEN_TIME + STAGGER * self.items.len() as f32 {
+            return;
+        }
+        let was = self.tip_t;
+        self.tip_t += dt;
+        if was < TIP_DELAY && self.tip_t >= TIP_DELAY {
+            self.show_tip(bar, i);
+        }
+    }
+
+    /// Dark label with the button's text, above the button (below it at the top of the screen).
+    fn show_tip(&mut self, bar: bool, i: usize) {
+        let text = if bar { self.bar_tips.get(i) } else { self.tips.get(i) };
+        let Some(text) = text.filter(|t| !t.is_empty()).cloned() else { return };
+        let k = self.k;
+        let (ox, oy) = self.origin();
+        let (bx, by, r) = if bar {
+            let (x, y) = self.bar_buttons[i];
+            (ox + x, oy + y, self.bar_rect.3 / 2.0)
+        } else {
+            let l = &self.items[i];
+            (ox + self.cx + l.dx, oy + self.cy + l.dy, self.r * 1.15)
+        };
+        let (pw, ph) = ((10.0 * k).round() as i32, (5.0 * k).round() as i32);
+        let (tw, th) = win::measure_text(self.win.dc(), self.font, &text, (360.0 * k) as i32);
+        let (w, h) = (tw + 2 * pw, th + 2 * ph);
+        let a = self.area;
+        let left = ((bx - w as f32 / 2.0).round() as i32).clamp(a.left, (a.right - w).max(a.left));
+        let mut top = (by - r - 4.0 * k).round() as i32 - h;
+        if top < a.top {
+            top = (by + r + 4.0 * k).round() as i32;
+        }
+        let tip = self.tip_win.get_or_insert_with(|| PetWindow::create(WinKind::Overlay));
+        tip.resize(w, h);
+        let buf = tip.buffer();
+        buf.fill(0);
+        let (uw, uh) = (w as usize, h as usize);
+        pill(buf, uw, uh, 0.0, 0.0, w as f32, h as f32, 0xFF2B_2233, 1.0);
+        let clip = RECT { left: pw, top: ph, right: pw + tw, bottom: ph + th };
+        win::draw_text(tip.dc(), self.font, &text, clip, 0xFFFFFF);
+        // GDI clears the alpha of the pixels it draws: the label is opaque under the text.
+        let buf = tip.buffer();
+        for y in clip.top.max(0)..clip.bottom.min(h) {
+            for x in clip.left.max(0)..clip.right.min(w) {
+                buf[(y * w + x) as usize] |= 0xFF00_0000;
+            }
+        }
+        tip.present(left, top);
+        tip.set_visible(true);
+        tip.keep_on_top();
     }
 
     fn bar_hit(&self, cursor: (f32, f32)) -> Option<usize> {

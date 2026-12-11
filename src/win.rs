@@ -69,6 +69,40 @@ pub struct Ev {
 }
 
 thread_local!(static EVENTS: RefCell<Vec<Ev>> = const { RefCell::new(Vec::new()) });
+// Windows whose edges resize them: (window, width of the band along the edges).
+thread_local!(static GRIPS: RefCell<Vec<(usize, i32)>> = const { RefCell::new(Vec::new()) });
+
+/// Shows resize arrows along the edges of `hwnd` (a band `px` wide; 0 stops it).
+pub fn set_resize_grip(hwnd: usize, px: i32) {
+    GRIPS.with(|g| {
+        let mut g = g.borrow_mut();
+        g.retain(|e| e.0 != hwnd);
+        if px > 0 {
+            g.push((hwnd, px));
+        }
+    });
+}
+
+/// Which edges a point (`x`, `y`) inside a `w` x `h` window is on: left, right, top, bottom.
+/// The top edge counts only at the corners (the rest of it is for moving and buttons).
+pub fn resize_zone(x: i32, y: i32, w: i32, h: i32, grip: i32) -> (bool, bool, bool, bool) {
+    let (l, r, b) = (x < grip, x >= w - grip, y >= h - grip);
+    (l, r, y < grip && (l || r), b)
+}
+
+/// The resize arrow for the cursor over `hwnd`, if it is on a resizing edge.
+fn resize_cursor(hwnd: HWND) -> Option<windows_sys::core::PCWSTR> {
+    let grip = GRIPS.with(|g| g.borrow().iter().find(|e| e.0 == hwnd as usize).map(|e| e.1))?;
+    let (c, r) = (cursor(), window_rect(hwnd as usize));
+    let (l, rt, t, b) = resize_zone(c.0 as i32 - r.left, c.1 as i32 - r.top, r.right - r.left, r.bottom - r.top, grip);
+    match (l || rt, t || b) {
+        (true, true) if (l && t) || (rt && b) => Some(IDC_SIZENWSE),
+        (true, true) => Some(IDC_SIZENESW),
+        (true, false) => Some(IDC_SIZEWE),
+        (false, true) => Some(IDC_SIZENS),
+        _ => None,
+    }
+}
 // Text boxes whose Enter/Esc keys are reported as events instead of being typed.
 thread_local!(static INPUTS: RefCell<Vec<usize>> = const { RefCell::new(Vec::new()) });
 
@@ -168,6 +202,13 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 push(EvKind::TaskbarCreated, hwnd);
                 0
             }
+            WM_SETCURSOR if (lp & 0xFFFF) as u32 == HTCLIENT => match resize_cursor(hwnd) {
+                Some(id) => {
+                    SetCursor(LoadCursorW(null_mut(), id));
+                    1
+                }
+                None => DefWindowProcW(hwnd, msg, wp, lp),
+            },
             _ => DefWindowProcW(hwnd, msg, wp, lp),
         }
     }
@@ -986,9 +1027,53 @@ pub fn windows_of(pid: u32) -> Vec<usize> {
 }
 
 /// Moves a window and keeps it above normal windows.
-pub fn place_topmost(hwnd: usize, x: i32, y: i32, w: i32, h: i32) {
-    unsafe { SetWindowPos(hwnd as HWND, HWND_TOPMOST, x, y, w, h, SWP_NOACTIVATE) };
+/// Places another program's window topmost so what it shows covers (x, y, w, h), its top `cut`
+/// pixels (a title bar it draws itself) above `y` for a window of ours to cover them. Its
+/// invisible borders are left outside.
+pub fn place_topmost_cut(hwnd: usize, x: i32, y: i32, w: i32, h: i32, cut: i32) {
+    let (r, v) = (window_rect(hwnd), visible_rect(hwnd));
+    let (ml, mt, mr, mb) = (v.left - r.left, v.top - r.top, r.right - v.right, r.bottom - v.bottom);
+    unsafe { SetWindowPos(hwnd as HWND, HWND_TOPMOST, x - ml, y - cut - mt, w + ml + mr, h + cut + mt + mb, SWP_NOACTIVATE) };
 }
+
+/// Where a window shows on the screen, without the invisible borders Windows adds around it.
+pub fn visible_rect(hwnd: usize) -> RECT {
+    let mut v = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+    let ok = unsafe {
+        windows_sys::Win32::Graphics::Dwm::DwmGetWindowAttribute(
+            hwnd as HWND,
+            windows_sys::Win32::Graphics::Dwm::DWMWA_EXTENDED_FRAME_BOUNDS as u32,
+            &mut v as *mut RECT as *mut _,
+            std::mem::size_of::<RECT>() as u32,
+        )
+    } == 0;
+    if ok && v.right > v.left { v } else { window_rect(hwnd) }
+}
+
+/// Where any window is on the screen.
+pub fn window_rect(hwnd: usize) -> RECT {
+    let mut r = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+    unsafe { GetWindowRect(hwnd as HWND, &mut r) };
+    r
+}
+
+/// Whether window `a` is in front of window `b`.
+pub fn is_above(a: usize, b: usize) -> bool {
+    unsafe {
+        let mut h = GetWindow(b as HWND, GW_HWNDPREV);
+        for _ in 0..500 {
+            if h.is_null() {
+                return false;
+            }
+            if h as usize == a {
+                return true;
+            }
+            h = GetWindow(h, GW_HWNDPREV);
+        }
+        false
+    }
+}
+
 
 /// Shows (without taking focus) or hides a window.
 pub fn show_window(hwnd: usize, show: bool) {

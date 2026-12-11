@@ -232,6 +232,7 @@ mod cmd {
     pub const GAME_BLOCKS: u32 = 13;
     pub const GAME_SHOOTER: u32 = 14;
     pub const GAME_RUNNER: u32 = 15;
+    pub const MOVIE: u32 = 168;
     pub const THROW_BALL: u32 = 16;
     pub const GAMING: u32 = 17;
     pub const EX0: u32 = 50;
@@ -389,6 +390,8 @@ struct App {
     grab_block: bool,
     /// Pets playing laser: seconds left, where the dot is heading, seconds to the next turn.
     laser_game: Option<(f32, (f32, f32), f32)>,
+    /// The chat box is open for a video link (see `cmd::MOVIE`).
+    movie_ask: bool,
     flies: Option<Overlay>,
     game: Option<Session>,
     start: Instant,
@@ -838,6 +841,7 @@ impl App {
             grab_real: None,
             grab_block: false,
             laser_game: None,
+            movie_ask: false,
             flies: None,
             game: None,
             start: Instant::now(),
@@ -968,7 +972,10 @@ impl App {
         let toy_of = |p: &Props| p.ball.as_ref().map(|t| (t.x, t.y, t.grounded() && !t.held)).or(p.toy.as_ref().map(|t| (t.x, t.y, false)));
         let dot = self.props.laser.as_ref().and_then(|l| l.dot).map(|(x, y)| (x, y, false));
         let (toy_a, toy_b) = (dot.or(toy_of(&self.props)), toy_of(&f.props));
-        a.buddy = Some(pet::Buddy::of(b, toy_b));
+        // A pet waving at a pet of the room keeps that one as its buddy (see `greet_tick`).
+        if a.social() != Some(Social::Wave) {
+            a.buddy = Some(pet::Buddy::of(b, toy_b));
+        }
         b.buddy = Some(pet::Buddy::of(a, toy_a));
         // A pet that joined in bats the other one's toy about.
         let rng = &mut self.rng;
@@ -1687,11 +1694,16 @@ impl App {
         if self.speech.input_hwnd() == Some(ev.hwnd) {
             match self.speech.input_event(ev.kind) {
                 Some(InputAction::Send(text)) => {
-                    if !self.play_link(&text) && !self.lan_send(&text) {
+                    if self.play_link(&text) {
+                        self.movie_ask = false;
+                    } else if self.movie_ask {
+                        self.pet_says("Link chưa đúng rồi, dán link video YouTube hoặc TikTok nhé.".into());
+                    } else if !self.lan_send(&text) {
                         self.chat(text);
                     }
                 }
                 Some(InputAction::Close) => {
+                    self.movie_ask = false;
                     self.net.chat_to = None;
                     self.net.nick_for = None;
                 }
@@ -1820,7 +1832,14 @@ impl App {
         let (px, py) = (self.pet.x as i32, self.pet.y as i32 - 1);
         let Some(m) = self.world.monitor_at(px, py) else { return };
         let area = m.work;
-        let ground_y = self.pet.ground().map(|g| g.y as f32).unwrap_or(area.bottom as f32);
+        let mut ground_y = self.pet.ground().map(|g| g.y as f32).unwrap_or(area.bottom as f32);
+        if kind == GameKind::Badminton {
+            // The court is the floor of this monitor; the pet watches from the back of our half.
+            if let Some(f) = self.world.surfaces.iter().find(|s| s.hwnd == 0 && s.y == area.bottom).copied() {
+                self.pet.put_on(f, area.left as f32 + (area.right - area.left) as f32 * 0.1);
+                ground_y = f.y as f32;
+            }
+        }
         self.pet.start_activity(Activity::Game, &mut self.props, &mut self.mis);
         let who = self.lan_name(from);
         let k = self.win.dpi_scale();
@@ -2887,11 +2906,12 @@ impl App {
                 item(cmd::GROUP_CARE, Icon::Rows(bubble::ICON_CARE), true, 0xFFFF_4D6D),
                 if self.game.is_some() {
                     // A running minigame is stopped from the same bubble.
-                    item(cmd::TOY, Icon::Rows(games::ICON_BLOCKS), true, 0xFFFF_B703)
+                    item(cmd::TOY, Icon::Rows(bubble::ICON_PAD), true, 0xFFFF_B703)
                 } else {
                     item(cmd::GROUP_PLAY, Icon::Rows(props::BALL), true, 0xFFFF_7EB6)
                 },
                 item(cmd::TALK, Icon::Rows(bubble::ICON_TALK), true, 0xFF5A_A9E6),
+                item(cmd::MOVIE, Icon::Rows(bubble::ICON_MOVIE), true, 0xFFE6_3946),
                 item(cmd::GROUP_POSE, mini(Key::Sit), true, 0xFF7C_E38B),
                 item(cmd::GROUP_EMOTE, Icon::Rows(scene::emote_rows(Emote::Happy)), true, 0xFFFF_D25A),
                 item(cmd::GROUP_FRIEND, Icon::Rows(bubble::ICON_FRIENDS), true, 0xFF8E_6BD9),
@@ -2920,8 +2940,8 @@ impl App {
             }
             Some(cmd::GROUP_PLAY) if p.human => vec![
                 item(cmd::GROUP_EXERCISE, Icon::Rows(bubble::ICON_DUMBBELL), true, busy(Activity::Exercise, 0xFF7C_E38B)),
-                item(cmd::GAMING, Icon::Rows(bubble::ICON_PAD), true, busy(Activity::Gaming, 0xFFB7_7BE8)),
-                item(cmd::GROUP_GAMES, Icon::Rows(games::ICON_BLOCKS), true, 0xFFFF_7EB6),
+                item(cmd::GAMING, Icon::Rows(bubble::ICON_HANDHELD), true, busy(Activity::Gaming, 0xFFB7_7BE8)),
+                item(cmd::GROUP_GAMES, Icon::Rows(bubble::ICON_PAD), true, 0xFFFF_7EB6),
                 item(cmd::THROW_BALL, Icon::Rows(props::BALL), true, 0xFFF4_A259),
                 item(cmd::BEAUTY, Icon::Rows(bubble::ICON_MIRROR), true, busy(Activity::Beauty, 0xFFFF_7EB6)),
                 item(cmd::GROUP_TRICKS, Icon::Rows(bubble::ICON_HAND), true, 0xFFF4_A259),
@@ -3041,7 +3061,76 @@ impl App {
             Some(cmd::GROUP_FRIEND) => self.friend_bar(),
             _ => None,
         };
-        self.bubble = Some(BubbleMenu::open(items, stats, bar, center, (bw, bh), area, k));
+        let mut menu = BubbleMenu::open(items, stats, bar, center, (bw, bh), area, k);
+        menu.set_tips(|id| self.bubble_tip(id));
+        self.bubble = Some(menu);
+    }
+
+    /// Tooltip of a bubble or bar button: what clicking it does.
+    fn bubble_tip(&self, id: u32) -> String {
+        const EXERCISES: [&str; 8] = ["Tập yoga", "Chạy bộ", "Nhảy dây", "Nâng tạ", "Squat", "Giãn cơ", "Nhảy aerobic", "Đạp xe"];
+        let human = self.pet.human;
+        let s = match id {
+            cmd::GROUP_CARE => "Chăm sóc: cho ăn, tắm, dọn dẹp, đi ngủ",
+            cmd::TOY if self.game.is_some() => "Dừng trò chơi đang chơi",
+            cmd::TOY => "Chơi với đồ chơi",
+            cmd::GROUP_PLAY => "Vui chơi",
+            cmd::TALK => "Trò chuyện, gõ tin nhắn",
+            cmd::MOVIE => "Xem phim, dán link YouTube vào ô bên dưới",
+            cmd::GROUP_POSE => "Tư thế: ngồi, nằm, ngủ",
+            cmd::GROUP_EMOTE => "Biểu cảm",
+            cmd::GROUP_FRIEND => "Tương tác với pet của bạn trong phòng",
+            cmd::SHOP => "Cửa hàng",
+            cmd::SETTINGS => "Cài đặt",
+            cmd::FEED if human => return format!("Cho ăn, tốn {} xu", needs::FOOD_PRICE),
+            cmd::FEED => "Cho ăn",
+            cmd::BATH => "Tắm rửa",
+            cmd::BROOM => "Quét dọn",
+            cmd::SLEEP => "Đi ngủ",
+            cmd::PRAISE => "Khen pet",
+            cmd::WORK => "Làm việc kiếm xu, bấm lần nữa để nghỉ",
+            cmd::GROUP_EXERCISE => "Tập thể dục",
+            cmd::GAMING => "Pet tự chơi game trên máy cầm tay",
+            cmd::GROUP_GAMES => "Trò chơi: cầu lông, xếp gạch, bắn máy bay, chạy",
+            cmd::THROW_BALL => "Ném bóng cho pet nhặt",
+            cmd::BEAUTY => "Làm đẹp",
+            cmd::GROUP_TRICKS => "Trò nghịch và cử chỉ",
+            cmd::TOY_MOUSE => "Thả chuột đồ chơi",
+            cmd::LASER => "Chiếu đèn laser",
+            cmd::COVER => "Che màn hình bằng tay to",
+            cmd::GROUP_GESTURES => "Cử chỉ tay to",
+            cmd::FOOT => "Giơ chân to",
+            cmd::FLOWERS => "Tặng bó hoa",
+            cmd::THROW_POOP => "Ném phân lên màn hình",
+            cmd::PUNCH => "Đấm",
+            cmd::KICK => "Đá",
+            cmd::HI => "Chào",
+            cmd::FIST => "Nắm đấm",
+            cmd::POINT => "Chỉ tay",
+            cmd::SHUSH => "Suỵt",
+            cmd::FLEX => "Khoe cơ",
+            cmd::YOU => "Chỉ vào bạn",
+            cmd::FINGER_HEART => "Bắn tim",
+            cmd::OK_HAND => "OK",
+            cmd::THUMB_UP => "Like",
+            cmd::THUMB_DOWN => "Dislike",
+            cmd::BACK_HAND => "Vẫy mu bàn tay",
+            cmd::BUMP => "Đấm tới",
+            cmd::HEART_HANDS => "Tim hai tay",
+            cmd::PEACE => "Chữ V",
+            cmd::GAME_BADMINTON => "Cầu lông",
+            cmd::GAME_BLOCKS => "Xếp gạch",
+            cmd::GAME_SHOOTER => "Bắn máy bay",
+            cmd::GAME_RUNNER => "Chạy vượt chướng ngại",
+            cmd::SIT => "Ngồi",
+            cmd::LIE => "Nằm",
+            cmd::BACK => "Quay lại",
+            c @ cmd::EX0..=cmd::EX_LAST => EXERCISES.get((c - cmd::EX0) as usize).copied().unwrap_or(""),
+            c @ cmd::EMOTE0..=cmd::EMOTE_LAST => Emote::ALL.get((c - cmd::EMOTE0) as usize).map_or("", |e| e.name()),
+            c @ cmd::MODGEST0..=cmd::MODGEST_LAST => mods::current().gestures.get((c - cmd::MODGEST0) as usize).map_or("", |g| g.name),
+            _ => return self.net_tip(id),
+        };
+        s.to_string()
     }
 
     /// Runs a pet action chosen from the bubble menu or the tray menu.
@@ -3111,6 +3200,13 @@ impl App {
                 } else {
                     self.pet.start_beauty(props, mis);
                 }
+            }
+            cmd::MOVIE => {
+                self.movie_ask = true;
+                self.net.chat_to = None;
+                self.net.nick_for = None;
+                self.speech.open_input();
+                self.pet_says("Dán link video YouTube hoặc TikTok rồi bấm Enter, mình mở rạp phim cho!".into());
             }
             cmd::TALK if self.pet.human || self.net.lan.is_some() => {
                 if !self.speech.pet_talking() && self.net.lan.is_none() {

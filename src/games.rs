@@ -33,6 +33,8 @@ pub struct PetCmd {
     pub face: Option<f32>,
     /// The game draws the pet itself: hide the real one.
     pub hide: bool,
+    /// Stands at the target cheering (two users play the match).
+    pub cheer: bool,
 }
 
 /// The pet as the game sees it.
@@ -180,6 +182,19 @@ enum Side {
     Pet,
 }
 
+/// The other user of a two-player match, playing on the right half of our court.
+struct CourtRival {
+    id: u8,
+    seed: u64,
+    /// Their racket head, on our screen.
+    racket: Option<(f32, f32)>,
+    /// Seconds since we last heard from them.
+    heard: f32,
+    send_t: f32,
+    /// We serve the next rally.
+    serve: bool,
+}
+
 struct Badminton {
     net_x: f32,
     floor: f32,
@@ -205,9 +220,22 @@ struct Badminton {
     pet_racket: Option<(View, i32)>,
     /// Seconds left of the pet's swing.
     pet_swing: f32,
+    /// Physics scale: px per court unit. Two-player matches use the court's width, so both
+    /// screens fly the shuttle the same way whatever their size.
+    phys: f32,
+    rival: Option<CourtRival>,
+    /// Our open invitation to the room, while playing alone.
+    seed: u64,
+    out: Vec<Out>,
+    rival_racket: View,
 }
 
 const SWING_TIME: f32 = 0.3;
+/// Half court width (court units) of a two-player match.
+const COURT_HALF: f32 = 768.0;
+/// Seconds without a message before the other player counts as gone.
+const RIVAL_TIMEOUT: f32 = 8.0;
+const RACKET_SEND: f32 = 0.05;
 
 impl Badminton {
     fn new(area: RECT, k: f32) -> Self {
@@ -238,7 +266,224 @@ impl Badminton {
             racket: View::new(rw as i32 * ps * 2, rh as i32 * ps * 2, WinKind::Overlay),
             pet_racket: None,
             pet_swing: 0.0,
+            phys: k,
+            rival: None,
+            seed: 0,
+            out: Vec::new(),
+            rival_racket: View::new(rw as i32 * ps * 2, rh as i32 * ps * 2, WinKind::Overlay),
         }
+    }
+
+    /// Plays against the pet; with `can_duel`, the room is invited to take the pet's place.
+    fn solo(area: RECT, k: f32, can_duel: bool) -> Self {
+        let mut b = Badminton::new(area, k);
+        if can_duel {
+            b.seed = new_seed();
+            b.out.push(Out::Invite { kind: GameKind::Badminton, level: 1, seed: b.seed });
+        }
+        b
+    }
+
+    /// Joins member `id`'s match `seed`: they serve first.
+    fn joined(area: RECT, k: f32, seed: u64, id: u8) -> Self {
+        let mut b = Badminton::new(area, k);
+        b.seed = seed;
+        b.start_duel(id, false);
+        b
+    }
+
+    fn start_duel(&mut self, id: u8, serve: bool) {
+        self.phys = (self.net_x - self.left) / COURT_HALF;
+        self.set_net(120.0 * self.phys);
+        self.rival = Some(CourtRival { id, seed: self.seed, racket: None, heard: 0.0, send_t: 0.0, serve });
+        self.score = (0, 0);
+        self.in_play = false;
+        self.serve_t = 2.0;
+        if let Some((v, _)) = &mut self.pet_racket {
+            v.win.set_visible(false);
+            v.key = u64::MAX;
+        }
+    }
+
+    fn set_net(&mut self, h: f32) {
+        self.net_h = h;
+        self.net.win.resize((14.0 * self.k) as i32, h as i32);
+        self.net.key = u64::MAX;
+    }
+
+    /// Back to playing the pet (the other user left mid-match).
+    fn end_duel(&mut self) {
+        self.rival = None;
+        self.seed = 0;
+        self.phys = self.k;
+        self.set_net(120.0 * self.k);
+        self.score = (0, 0);
+        self.in_play = false;
+        self.serve_t = 1.5;
+        self.rival_racket.win.set_visible(false);
+        self.rival_racket.key = u64::MAX;
+    }
+
+    fn rival_joined(&mut self, id: u8, seed: u64) -> bool {
+        if self.rival.is_some() || seed == 0 || seed != self.seed {
+            return false;
+        }
+        self.start_duel(id, true);
+        true
+    }
+
+    fn rival_quit(&mut self, id: u8, seed: u64) {
+        if self.rival.as_ref().is_some_and(|r| r.id == id && r.seed == seed) {
+            self.end_duel();
+        }
+    }
+
+    fn leaving(&self) -> Option<Out> {
+        self.rival.as_ref().map(|r| Out::Quit { to: r.id, seed: r.seed })
+    }
+
+    /// Screen point of a court point `(u, v)` sent by the other player (their side is u < 0).
+    fn from_court(&self, u: f32, v: f32) -> (f32, f32) {
+        (self.net_x - u * self.phys, self.floor - v * self.phys)
+    }
+
+    fn to_court(&self, p: (f32, f32)) -> (f32, f32) {
+        ((p.0 - self.net_x) / self.phys, (self.floor - p.1) / self.phys)
+    }
+
+    fn send(&mut self, text: String) {
+        if let Some(r) = &self.rival {
+            self.out.push(Out::Court { to: r.id, seed: r.seed, text });
+        }
+    }
+
+    /// The shuttle left our racket: the other screen takes over the flight from here.
+    fn send_hit(&mut self) {
+        let (u, v) = self.to_court(self.pos);
+        let (vx, vy) = (self.vel.0 / self.phys, -self.vel.1 / self.phys);
+        self.send(format!("h|{u:.0}|{v:.0}|{vx:.0}|{vy:.0}"));
+    }
+
+    /// A point decided on our half: both screens take this score; the winner serves next.
+    fn judge(&mut self, winner: Side) {
+        self.point(winner);
+        let ours = winner == Side::User;
+        if let Some(r) = &mut self.rival {
+            r.serve = ours;
+        }
+        let (a, b) = self.score;
+        self.send(format!("p|{a}|{b}|{}", ours as u8));
+    }
+
+    /// Rally messages from the other player: `r|u|v` racket, `h|u|v|vx|vy` hit, `p|a|b|s` point
+    /// (their score, ours, whether they serve next).
+    fn court_msg(&mut self, from: u8, seed: u64, f: &[&str]) {
+        if !self.rival.as_ref().is_some_and(|r| r.id == from && r.seed == seed) {
+            return;
+        }
+        let n = |i: usize| f.get(i).and_then(|v| v.parse::<f32>().ok());
+        let at = match (n(1), n(2)) {
+            (Some(u), Some(v)) => self.from_court(u, v),
+            _ => return,
+        };
+        match f.first().copied() {
+            Some("r") => {
+                if let Some(r) = &mut self.rival {
+                    r.racket = Some(at);
+                }
+            }
+            Some("h") => {
+                let (Some(vx), Some(vy)) = (n(3), n(4)) else { return };
+                self.pos = at;
+                self.vel = (-vx * self.phys, -vy * self.phys);
+                self.in_play = true;
+                self.last_hitter = Side::Pet;
+            }
+            Some("p") => {
+                self.score = (n(2).unwrap_or(0.0) as u32, n(1).unwrap_or(0.0) as u32);
+                self.in_play = false;
+                self.serve_t = 1.5;
+                if let Some(r) = &mut self.rival {
+                    r.serve = f.get(3) != Some(&"1");
+                }
+            }
+            _ => {}
+        }
+        if let Some(r) = &mut self.rival {
+            r.heard = 0.0;
+        }
+    }
+
+    /// Two users: ours is the left half, theirs the right; the pet watches from the back and cheers.
+    fn update_duel(&mut self, dt: f32, cursor: (f32, f32), pet: &PetInfo, rng: &mut Rng) -> PetCmd {
+        let spot = (self.left + (self.net_x - self.left) * 0.1).max(self.left + pet.half_w + 10.0);
+        let cmd = PetCmd { target: Some(spot), face: Some(self.net_x), cheer: true, ..Default::default() };
+        let Some(r) = &mut self.rival else { return cmd };
+        r.heard += dt;
+        if r.heard > RIVAL_TIMEOUT {
+            self.end_duel();
+            return cmd;
+        }
+        r.send_t -= dt;
+        if r.send_t <= 0.0 {
+            r.send_t = RACKET_SEND;
+            let (u, v) = self.to_court(cursor);
+            self.send(format!("r|{u:.0}|{v:.0}"));
+        }
+        let serve = self.rival.as_ref().is_some_and(|r| r.serve);
+        let p = self.phys;
+        if !self.in_play {
+            if serve {
+                self.serve_t -= dt;
+                if self.serve_t <= 0.0 {
+                    self.pos = (self.net_x - (self.net_x - self.left) * 0.45, self.floor - 200.0 * p);
+                    self.vel = (rng.range(420.0, 560.0) * p, -rng.range(850.0, 1000.0) * p);
+                    self.in_play = true;
+                    self.last_hitter = Side::User;
+                    self.user_cd = 0.4;
+                    if let Some(r) = &mut self.rival {
+                        r.serve = false;
+                    }
+                    self.send_hit();
+                }
+            }
+            return cmd;
+        }
+        let prev = self.pos;
+        let (mut q, mut v) = (self.pos, self.vel);
+        self.step(&mut q, &mut v, dt);
+        (self.pos, self.vel) = (q, v);
+        let crossed = (prev.0 - self.net_x).signum() != (self.pos.0 - self.net_x).signum();
+        if crossed && self.pos.1 > self.floor - self.net_h {
+            self.pos.0 = self.net_x + (prev.0 - self.net_x).signum() * 4.0;
+            self.vel.0 = -self.vel.0 * 0.3;
+        }
+        // Only what happens on our half is judged here; the other screen judges its own.
+        let ours = self.pos.0 < self.net_x;
+        if self.pos.0 < self.left {
+            self.judge(if self.last_hitter == Side::User { Side::Pet } else { Side::User });
+            return cmd;
+        }
+        if self.pos.1 >= self.floor || self.pos.0 > self.right {
+            if ours {
+                self.judge(Side::Pet);
+            } else {
+                self.in_play = false;
+                self.serve_t = f32::MAX;
+            }
+            return cmd;
+        }
+        let rr = 34.0 * self.k;
+        let (dx, dy) = (self.pos.0 - cursor.0, self.pos.1 - cursor.1);
+        if ours && self.user_cd <= 0.0 && dx * dx + dy * dy < rr * rr {
+            let power = (self.cursor_vel.0.max(0.0) / self.k * 0.4).min(500.0);
+            let lift = ((-self.cursor_vel.1).max(0.0) / self.k * 0.3).min(350.0);
+            self.vel = ((380.0 + power) * p, -(780.0 + lift) * p);
+            self.last_hitter = Side::User;
+            self.user_cd = 0.4;
+            self.send_hit();
+        }
+        cmd
     }
 
     fn step(&self, p: &mut (f32, f32), v: &mut (f32, f32), dt: f32) {
@@ -279,6 +524,9 @@ impl Badminton {
         self.user_cd -= dt;
         self.pet_cd -= dt;
         self.pet_swing = (self.pet_swing - dt).max(0.0);
+        if self.rival.is_some() {
+            return self.update_duel(dt, cursor, pet, rng);
+        }
         let home = self.net_x + (self.right - self.net_x) * 0.4;
         let head = (pet.x, pet.y - pet.body_h * 0.8);
 
@@ -385,7 +633,17 @@ impl Badminton {
         self.shuttle.win.keep_on_top();
     }
 
+    /// Some(true) when the pet is happy: it won, or (two users) its user won.
     fn result(&self) -> Option<bool> {
+        if self.rival.is_some() {
+            return if self.score.0 >= 5 {
+                Some(true)
+            } else if self.score.1 >= 5 {
+                Some(false)
+            } else {
+                None
+            };
+        }
         if self.score.1 >= 5 {
             Some(true)
         } else if self.score.0 >= 5 {
@@ -441,8 +699,20 @@ impl Badminton {
             self.shuttle.win.set_visible(false);
             self.shuttle.key = u64::MAX;
         }
-        self.render_pet_racket(pet);
+        if self.rival.is_none() {
+            self.render_pet_racket(pet);
+        }
         let rw = self.racket.win.w;
+        let head_y = 3 * ps * 2 + ps;
+        match self.rival.as_ref().and_then(|r| r.racket) {
+            Some((x, y)) => {
+                self.rival_racket.show(1, x as i32 - rw / 2, y as i32 - head_y, |buf, w, h| blit_rows(buf, w, h, ICON_RACKET, 0, 0, ps * 2));
+            }
+            None => {
+                self.rival_racket.win.set_visible(false);
+                self.rival_racket.key = u64::MAX;
+            }
+        }
         // Racket head center sits on the cursor.
         let head_y = 3 * ps * 2 + ps;
         self.racket.show(1, cursor.0 as i32 - rw / 2, cursor.1 as i32 - head_y, |buf, w, h| {
@@ -963,6 +1233,12 @@ pub struct Session {
     quit: bool,
 }
 
+/// Match id for an invitation: unique enough among the computers of one room.
+fn new_seed() -> u64 {
+    let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(1, |d| d.as_nanos() as u64);
+    (t ^ (std::process::id() as u64) << 32).max(1)
+}
+
 /// Where an arcade cabinet `w` px wide stands: beside the pet, inside `area`.
 fn beside(pet: &PetInfo, area: RECT, w: f32) -> f32 {
     let side = if pet.facing >= 0.0 { 1.0 } else { -1.0 };
@@ -980,7 +1256,7 @@ impl Session {
     /// `can_duel`: the user is in a room with others to play against.
     pub fn start(kind: GameKind, area: RECT, pet: &PetInfo, ground_y: f32, k: f32, can_duel: bool) -> Self {
         let body = match kind {
-            GameKind::Badminton => Body::Court(Badminton::new(area, k)),
+            GameKind::Badminton => Body::Court(Badminton::solo(area, k, can_duel)),
             GameKind::Blocks | GameKind::Shooter | GameKind::Runner => {
                 let w = (COLS as f32 * 11.0 + 40.0) * k;
                 Body::Arcade(Box::new(arcade::Arcade::new(kind, area, beside(pet, area, w * 2.0), ground_y, k, can_duel)))
@@ -997,6 +1273,9 @@ impl Session {
     /// The match `seed` that member `rival` (`name`) invited us to.
     #[allow(clippy::too_many_arguments)]
     pub fn join(kind: GameKind, area: RECT, pet: &PetInfo, ground_y: f32, k: f32, level: u32, seed: u64, rival: u8, name: &str) -> Self {
+        if kind == GameKind::Badminton {
+            return Session { body: Body::Court(Badminton::joined(area, k, seed, rival)), result: None, banner: None, k, quit: false };
+        }
         let w = (COLS as f32 * 22.0 + 54.0) * k;
         let a = arcade::Arcade::joined(kind, area, beside(pet, area, w), ground_y, k, level, seed, rival, name);
         Session { body: Body::Arcade(Box::new(a)), result: None, banner: None, k, quit: false }
@@ -1011,17 +1290,34 @@ impl Session {
 
     /// Messages for the other player of a match.
     pub fn take_out(&mut self) -> Vec<Out> {
+        if let Body::Court(b) = &mut self.body {
+            return std::mem::take(&mut b.out);
+        }
         self.arcade().map(|a| a.take_out()).unwrap_or_default()
     }
 
     /// Tells the other player we left, when a match is on.
     pub fn leaving(&mut self) -> Option<Out> {
+        if let Body::Court(b) = &self.body {
+            return if self.result.is_none() { b.leaving() } else { None };
+        }
         self.arcade().and_then(|a| a.leaving())
     }
 
     pub fn rival_joined(&mut self, id: u8, name: &str, seed: u64) -> bool {
+        if let Body::Court(b) = &mut self.body {
+            return self.result.is_none() && b.rival_joined(id, seed);
+        }
         self.arcade().is_some_and(|a| a.rival_joined(id, name, seed))
     }
+
+    /// A badminton rally message from the other player.
+    pub fn court_msg(&mut self, from: u8, seed: u64, f: &[&str]) {
+        if let Body::Court(b) = &mut self.body {
+            b.court_msg(from, seed, f);
+        }
+    }
+
 
     pub fn rival_score(&mut self, id: u8, seed: u64, score: u32, done: bool) {
         if let Some(a) = self.arcade() {
@@ -1030,6 +1326,9 @@ impl Session {
     }
 
     pub fn rival_quit(&mut self, id: u8, seed: u64) {
+        if let Body::Court(b) = &mut self.body {
+            b.rival_quit(id, seed);
+        }
         if let Some(a) = self.arcade() {
             a.rival_quit(id, seed);
         }
@@ -1326,5 +1625,53 @@ mod court {
         println!("serves good {serves_landed_user_side}/20, pet returns {pet_returns}/20");
         assert!(serves_landed_user_side >= 15);
         assert!(pet_returns >= 10);
+    }
+}
+
+#[cfg(test)]
+mod duel {
+    use super::*;
+
+    /// Delivers what one court sent to the other.
+    fn relay(from: &mut Badminton, from_id: u8, to: &mut Badminton) {
+        for o in std::mem::take(&mut from.out) {
+            if let Out::Court { seed, text, .. } = o {
+                let f: Vec<&str> = text.split('|').collect();
+                to.court_msg(from_id, seed, &f);
+            }
+        }
+    }
+
+    #[test]
+    fn two_screens_share_rallies_and_score() {
+        let mut rng = Rng::seeded(3);
+        let mut a = Badminton::solo(RECT { left: 0, top: 0, right: 1920, bottom: 1040 }, 1.25, true);
+        let seed = match a.out.pop() {
+            Some(Out::Invite { seed, .. }) => seed,
+            _ => panic!("no invitation"),
+        };
+        let mut b = Badminton::joined(RECT { left: 0, top: 0, right: 1366, bottom: 728 }, 1.0, seed, 1);
+        assert!(a.rival_joined(2, seed));
+        let pa = PetInfo { x: 100.0, y: 1040.0, body_h: 68.0, half_w: 48.0, facing: 1.0 };
+        let pb = PetInfo { x: 100.0, y: 728.0, body_h: 60.0, half_w: 40.0, facing: 1.0 };
+        let mut crossed = false;
+        // Nobody swings: A's serve lands on B's half, B judges it and both see 1-0 for A.
+        for _ in 0..60 * 8 {
+            let cmd = a.update(1.0 / 60.0, (-500.0, -500.0), &pa, &mut rng);
+            assert!(cmd.cheer);
+            b.update(1.0 / 60.0, (-500.0, -500.0), &pb, &mut rng);
+            relay(&mut a, 1, &mut b);
+            relay(&mut b, 2, &mut a);
+            crossed |= b.in_play && b.pos.0 > b.net_x;
+            if a.score != (0, 0) {
+                break;
+            }
+        }
+        assert!(crossed, "the shuttle reached B's screen");
+        assert_eq!(a.score, (1, 0));
+        assert_eq!(b.score, (0, 1));
+        assert!(a.rival.as_ref().is_some_and(|r| r.serve), "the point winner serves");
+        a.rival_quit(2, seed);
+        assert!(a.rival.is_none(), "the pet plays again when the other user leaves");
     }
 }

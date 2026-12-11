@@ -69,6 +69,10 @@ const ORDER_KICK: lan::Order = 1112;
 const ORDER_PUNCH: lan::Order = 1113;
 /// Our pet hit the receiver's pet while it was visiting us: its owner's pet is upset.
 const ORDER_HURT: lan::Order = 1114;
+/// Our pet gives that member's user a bouquet, or holds out gesture `i`, on their screen: the
+/// order only tells them who it is from (the picture comes with the trick, see `send_stunt`).
+const ORDER_GIFT_FLOWERS: lan::Order = 1115;
+const ORDER_GIFT_GESTURE: lan::Order = 1400;
 /// Giant hand gestures: this plus the index into `Stunt::GESTURES`.
 const ORDER_GESTURE: lan::Order = 1300;
 /// Menu slots of the gestures (the free ones between the other actions), in `Stunt::GESTURES` order.
@@ -145,8 +149,12 @@ pub(crate) struct Net {
     pub canvas: Option<draw::Canvas>,
     /// The user closed the canvas: drawings from the room no longer open it.
     canvas_off: bool,
+    /// Our pet goes over to wave at this member's pet: who, give-up time, started.
+    pub greet: Option<(u8, f64, bool)>,
     /// A match another member asked us to: the note, who, the game, level and seed.
     duel: Option<(Invite, u8, GameKind, u32, u64)>,
+    /// Asks whether to go into the VIP room someone just opened.
+    vip_card: Option<Invite>,
     /// Rate limit for affection coming in over the network.
     heart_t: f64,
     /// Member ids at the last update, to tell who came and went.
@@ -315,7 +323,7 @@ impl App {
                 Ok(l) => self.net.lan = Some(l),
                 Err(e) => win::message(self.win.hwnd, &format!("Không mở được phòng: {e}")),
             },
-            room::Choice::Vip => self.quick_join(lan::VIP_PIN),
+            room::Choice::Vip => self.set_vip(true),
             room::Choice::Join { addr, pin } => {
                 self.net.room_pin = Some(pin.clone());
                 self.net.lan = Some(Lan::join(addr, &pin, self.lan_member(), wake));
@@ -349,6 +357,9 @@ impl App {
         }
         if self.net.duel.as_ref().is_some_and(|d| now > d.0.until) {
             self.net.duel = None;
+        }
+        if self.net.vip_card.as_ref().is_some_and(|c| now > c.until || self.net.lan.is_some()) {
+            self.net.vip_card = None;
         }
         if self.net.away.is_some_and(|(_, until)| now > until + 10.0) {
             self.come_home();
@@ -481,6 +492,11 @@ impl App {
                 let joined = members.iter().find(|(id, _)| *id != me && !self.net.seen.contains(id)).map(|m| m.1.clone());
                 let left = self.net.seen.iter().any(|id| !ids.contains(id));
                 let fresh: Vec<u8> = ids.iter().copied().filter(|id| *id != me && !self.net.seen.contains(id)).collect();
+                // Pets wave hello: ours at whoever came in, or, when we just came in, at the host's.
+                let hello = if first { members.iter().map(|m| m.0).filter(|id| *id != me).min() } else { fresh.first().copied() };
+                if let Some(id) = hello {
+                    self.net.greet = Some((id, now + 15.0, false));
+                }
                 if let Some(p) = &mut self.net.puzzle {
                     p.members(members.clone());
                     // Members who come later get the puzzle too, while it is not done.
@@ -631,6 +647,13 @@ impl App {
                 self.pet.want_stunt(Stunt::Flowers, &mut self.props, &mut self.mis);
                 self.show_says(format!("{who} gửi tặng bạn bó hoa nè!"));
             }
+            ORDER_GIFT_FLOWERS => {
+                self.show_emote(Emote::Love);
+                self.show_says(format!("Pet của {who} tặng bạn bó hoa nè!"));
+            }
+            o if (ORDER_GIFT_GESTURE..ORDER_GIFT_GESTURE + GESTURE_LABELS.len() as u16).contains(&o) => {
+                self.show_says(format!("Pet của {who} gửi bạn: {}", GESTURE_LABELS[(o - ORDER_GIFT_GESTURE) as usize].to_lowercase()));
+            }
             ORDER_PET => {
                 self.pet.set_happy(2.0);
                 self.show_emote(Emote::Love);
@@ -691,17 +714,23 @@ impl App {
                 let kind = match f.get(1) {
                     Some(&"s") => GameKind::Shooter,
                     Some(&"b") => GameKind::Blocks,
+                    Some(&"c") => GameKind::Badminton,
                     _ => return,
                 };
                 let (Some(level), Some(seed)) = (num(2), num(3)) else { return };
                 let level = (level as u32).clamp(1, games::LEVELS);
-                let name = if kind == GameKind::Shooter { "Bắn máy bay" } else { "Xếp hình" };
+                let name = match kind {
+                    GameKind::Shooter => "Bắn máy bay",
+                    GameKind::Badminton => "Cầu lông",
+                    _ => "Xếp hình",
+                };
                 let area = self.world.monitor_at(self.pet.x as i32, self.pet.y as i32 - 1).map_or(self.world.virt, |m| m.work);
                 let head = (self.pet.x, self.pet.y - self.pet.body_h());
                 let now = self.now();
-                let card = Invite::card(&format!("{who} rủ đấu {name}"), &format!("Bàn {level}. Bấm dấu tích để vào trận."), 0x6B6377, head, area, self.win.dpi_scale(), now + 30.0);
+                let detail = if kind == GameKind::Badminton { "Bấm dấu tích để vào sân đánh với nhau.".to_string() } else { format!("Bàn {level}. Bấm dấu tích để vào trận.") };
+                let card = Invite::card(&format!("{who} rủ đấu {name}"), &detail, 0x6B6377, head, area, self.win.dpi_scale(), now + 30.0);
                 self.net.duel = Some((card, from, kind, level, seed));
-                self.tray.notify("Có người rủ đấu game", &format!("{who} rủ đấu {name}, bàn {level}."));
+                self.tray.notify("Có người rủ đấu game", &format!("{who} rủ đấu {name}."));
                 self.show_emote(Emote::Surprised);
             }
             ("duel_ok", Some(seed)) => {
@@ -722,6 +751,11 @@ impl App {
                     g.rival_score(from, seed, score as u32, f.get(3) == Some(&"1"));
                 }
             }
+            ("bm", Some(seed)) => {
+                if let Some(g) = &mut self.game {
+                    g.court_msg(from, seed, &f[2..]);
+                }
+            }
             ("duel_q", Some(seed)) => {
                 if let Some(g) = &mut self.game {
                     g.rival_quit(from, seed);
@@ -737,11 +771,16 @@ impl App {
         for o in outs {
             match o {
                 games::Out::Invite { kind, level, seed } => {
-                    let k = if kind == GameKind::Shooter { "s" } else { "b" };
+                    let k = match kind {
+                        GameKind::Shooter => "s",
+                        GameKind::Badminton => "c",
+                        _ => "b",
+                    };
                     lan.game(0, &format!("duel|{k}|{level}|{seed}"));
                 }
                 games::Out::Score { to, seed, score, done } => lan.game(to, &format!("duel_s|{seed}|{score}|{}", done as u8)),
                 games::Out::Quit { to, seed } => lan.game(to, &format!("duel_q|{seed}")),
+                games::Out::Court { to, seed, text } => lan.game(to, &format!("bm|{seed}|{text}")),
             }
         }
     }
@@ -975,7 +1014,38 @@ impl App {
         true
     }
 
-    /// Bubbles for the picked pet: pet, heart, feed, bath, bed, ball, steer, pranks, visit, chat.
+    /// Tooltips of the room bar buttons and of the bubbles acting on another member's pet.
+    pub(crate) fn net_tip(&self, id: u32) -> String {
+        match id {
+            LAN_QUICK => return "Vào nhanh phòng đang mở".into(),
+            LAN_CREATE => return "Tạo phòng mới".into(),
+            LAN_LEAVE => return "Rời phòng".into(),
+            LAN_STEER if self.pet.manual => return "Đang tự điều khiển pet, bấm để pet tự đi lại".into(),
+            LAN_STEER => return "Tự điều khiển pet bằng phím mũi tên".into(),
+            _ => {}
+        }
+        let Some(lan) = &self.net.lan else { return String::new() };
+        if !(LAN0..LAN0 + PER * 256).contains(&id) {
+            return String::new();
+        }
+        let who = lan.name_of(((id - LAN0) / PER) as u8);
+        let control = |c: u32| A_CONTROL + REMOTE.iter().position(|r| r.0 == c).unwrap_or(0) as u32;
+        match (id - LAN0) % PER {
+            A_PET => format!("Vuốt ve pet của {who}"),
+            A_HEART => format!("Thả tim cho {who}"),
+            a if a == control(cmd::FEED) => format!("Cho pet của {who} ăn"),
+            a if a == control(cmd::BATH) => format!("Tắm cho pet của {who}"),
+            a if a == control(cmd::SLEEP) => format!("Cho pet của {who} đi ngủ"),
+            a if a == control(cmd::THROW_BALL) => format!("Ném bóng cho pet của {who}"),
+            A_STEER => format!("Điều khiển pet của {who}"),
+            a if (A_PRANK..A_PRANK + PRANK_LABELS.len() as u32).contains(&a) => format!("{} - pet sang trêu {who}", PRANK_LABELS[(a - A_PRANK) as usize]),
+            A_FLOWERS => format!("Tặng hoa cho {who}"),
+            A_CHAT => format!("Nhắn tin cho {who}"),
+            _ => String::new(),
+        }
+    }
+
+    /// Bubbles for the picked pet: pet, heart, feed, bath, bed, ball, steer, pranks, flowers, chat.
     pub(crate) fn friend_items(&self) -> Vec<bubble::BubbleItem> {
         let base = LAN0 + self.net.target as u32 * PER;
         let item = |a: u32, icon: &'static [&'static str], color: u32| bubble::BubbleItem { id: base + a, icon: Icon::Rows(icon), enabled: true, color };
@@ -994,7 +1064,6 @@ impl App {
             item(A_PRANK + 3, bubble::ICON_HAND, 0xFFF4_A259),
             item(A_PRANK + 4, props::POOP, 0xFFC8_9A5E),
             item(A_FLOWERS, bubble::ICON_FLOWER, 0xFFFF_8FAB),
-            item(A_VISIT, bubble::ICON_JOIN, 0xFF3F_9E52),
             item(A_CHAT, bubble::ICON_TALK, 0xFF5A_A9E6),
         ]
     }
@@ -1085,7 +1154,9 @@ impl App {
             return;
         }
         let now = self.now();
-        self.net.vip_t = now + VIP_LISTEN + self.rng.range(0.0, VIP_JITTER) as f64;
+        // A VIP room already heard is joined right away; else listen a moment before opening it here.
+        let heard = self.net.finder.as_ref().is_some_and(|(f, _)| f.rooms().iter().any(|r| r.vip));
+        self.net.vip_t = if heard { now } else { now + VIP_LISTEN + self.rng.range(0.0, VIP_JITTER) as f64 };
         if self.net.lan.is_none() {
             self.pet_says("Đang tìm phòng VIP...".into());
         }
@@ -1161,9 +1232,12 @@ impl App {
         }
         let open = self.net.finder.as_ref().is_some_and(|(f, _)| f.rooms().iter().any(|r| r.vip));
         if open && !self.net.vip_heard {
-            let text = format!("Có người vừa mở phòng VIP. Vào Chơi qua mạng LAN và nhập mã {} để vào.", lan::VIP_PIN);
-            self.tray.notify("Phòng VIP đã mở", &text);
-            self.show_says(format!("Phòng VIP vừa mở, mã {} nè!", lan::VIP_PIN));
+            self.tray.notify("Phòng VIP đã mở", "Có người vừa vào phòng VIP. Bấm dấu tích trên thẻ cạnh pet để vào cùng.");
+            let area = self.world.monitor_at(self.pet.x as i32, self.pet.y as i32 - 1).map_or(self.world.virt, |m| m.work);
+            let head = (self.pet.x, self.pet.y - self.pet.body_h());
+            let until = self.now() + 60.0;
+            self.net.vip_card = Some(Invite::card("Phòng VIP vừa mở", "Bạn có muốn vào phòng VIP không? Bấm dấu tích để vào.", 0xB8860B, head, area, self.win.dpi_scale(), until));
+            self.show_emote(Emote::Surprised);
         }
         self.net.vip_heard = open;
     }
@@ -1261,7 +1335,8 @@ impl App {
         }
         v.push(Item::Sep);
         let emotes = |m: u32| -> Vec<Item<'static>> {
-            Emote::ALL.iter().enumerate().map(|(i, e)| Item::Cmd(LAN0 + m * PER + A_EMOTE + i as u32, e.name(), false)).collect()
+            // The heart has its own item ("Thả tim").
+            Emote::ALL.iter().enumerate().filter(|(_, e)| **e != Emote::Heart).map(|(i, e)| Item::Cmd(LAN0 + m * PER + A_EMOTE + i as u32, e.name(), false)).collect()
         };
         for m in lan.members.iter().filter(|m| m.id != lan.me) {
             let id = m.id as u32;
@@ -1280,10 +1355,6 @@ impl App {
                 Item::Sub("Điều khiển", REMOTE.iter().enumerate().map(|(i, (_, t))| Item::Cmd(base + A_CONTROL + i as u32, t, false)).collect()),
                 Item::Sub("Oẳn tù tì", RPS.iter().enumerate().map(|(i, t)| Item::Cmd(base + A_RPS + i as u32, t, false)).collect()),
             ]);
-            // A pet already shown here in step needs no visit.
-            if !self.net.sync.mirrors.contains_key(&m.id) {
-                sub.push(Item::Cmd(base + A_VISIT, "Sang chơi với pet này", false));
-            }
             if lan.hosting {
                 sub.extend([Item::Sep, Item::Cmd(base + A_KICK, "Mời ra khỏi phòng", false)]);
             }
@@ -1299,13 +1370,6 @@ impl App {
         jigsaw.extend(PUZZLE_LABELS.iter().enumerate().map(|(i, t)| Item::Cmd(LAN_PUZZLE + i as u32, t, false)));
         v.extend([Item::Sep, Item::Sub("Ghép hình cả phòng", jigsaw), Item::Cmd(LAN_DRAW, "Vẽ lên màn hình", self.net.canvas.is_some())]);
 
-        if self.net.away.is_some() {
-            v.push(Item::Cmd(LAN_HOME, "Gọi pet về", false));
-        }
-        if lan.hosting && lan.members.len() > 1 {
-            let kick = lan.members.iter().filter(|m| m.id != lan.me).map(|m| Item::Cmd(LAN0 + m.id as u32 * PER + A_KICK, &m.name, false)).collect();
-            v.push(Item::Sub("Mời ra khỏi phòng", kick));
-        }
         v.extend([Item::Sep, Item::Cmd(LAN_LEAVE, if lan.hosting { "Đóng phòng" } else { "Rời phòng" }, false)]);
         v
     }
@@ -1373,10 +1437,13 @@ impl App {
                 self.speech.open_input();
                 self.pet_says(format!("Gõ tin nhắn gửi {who} nhé."));
             }
-            A_PET => lan.order(to, ORDER_PET),
+            A_PET => {
+                lan.order(to, ORDER_PET);
+                self.show_says(format!("Đã vuốt ve pet của {who}"));
+            }
             A_HEART => {
                 lan.order(to, ORDER_HEART);
-                self.show_emote(Emote::Heart);
+                self.show_says(format!("Đã thả tim cho {who}"));
             }
             A_VISIT => {
                 if self.net.away.is_some() {
@@ -1397,22 +1464,22 @@ impl App {
                 self.net.remote_pad = Some((to, pad, 0.0));
                 self.pet_says(format!("Tay cầm cho pet của {who} rơi xuống rồi, nút giữa hoặc thùng rác để cất."));
             }
+            // Shown by our pet's figure on that member's screen only: here just a notice.
             a if A_GESTURES.contains(&a) => {
                 let i = A_GESTURES.iter().position(|&g| g == a).unwrap_or(0);
-                lan.order(to, ORDER_GESTURE + i as u16);
-                self.show_emote(Emote::Cool);
-                self.pet_says(format!("Đã bảo pet của {who}: {}!", GESTURE_LABELS[i].to_lowercase()));
+                lan.order(to, ORDER_GIFT_GESTURE + i as u16);
+                self.send_gift(to, Stunt::GESTURES[i]);
+                self.show_says(format!("Đã gửi {who}: {}", GESTURE_LABELS[i].to_lowercase()));
             }
             A_FLOWERS => {
-                lan.order(to, ORDER_FLOWERS);
-                self.show_emote(Emote::Love);
-                self.pet_says(format!("Đã gửi hoa tặng {who}!"));
+                lan.order(to, ORDER_GIFT_FLOWERS);
+                self.send_gift(to, Stunt::Flowers);
+                self.show_says(format!("Đã tặng {who} bó hoa"));
             }
             a if (A_PRANK..A_PRANK + PRANKS.len() as u32).contains(&a) => {
                 let i = (a - A_PRANK) as usize;
-                lan.order(to, ORDER_PRANK + i as u16);
-                self.show_emote(Emote::Cool);
-                self.pet_says(format!("Đã xúi pet của {who} {}!", PRANKS[i]));
+                self.send_prank(to, i as u8);
+                self.show_says(format!("Pet đã sang {} {who}", PRANKS[i]));
             }
             A_KICK => {
                 lan.kick(to);
@@ -1631,6 +1698,19 @@ impl App {
                         self.join_duel(from, game, level, seed);
                     }
                     Some(false) => self.net.duel = None,
+                    None => {}
+                }
+            }
+            return true;
+        }
+        if let Some(card) = self.net.vip_card.as_ref().filter(|c| c.hwnd() == hwnd) {
+            if kind == EvKind::LUp {
+                match card.click(c) {
+                    Some(true) => {
+                        self.net.vip_card = None;
+                        self.set_vip(true);
+                    }
+                    Some(false) => self.net.vip_card = None,
                     None => {}
                 }
             }
