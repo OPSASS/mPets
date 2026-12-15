@@ -1,0 +1,188 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MPets - Thú cưng nhỏ trên màn hình Windows</title>
+<meta name="description" content="MPets: thú cưng nhỏ sống ngay trên màn hình Windows. Đi lại trên các cửa sổ, ăn, ngủ, chơi đùa và chơi cùng bạn bè qua mạng. Miễn phí, rất nhẹ.">
+<link rel="icon" href="/favicon.ico">
+<style>
+  :root {
+    --ink: #2b2433;
+    --paper: #fff8ec;
+    --cream: #ffefd6;
+    --orange: #f4a259;
+    --orange-deep: #e07a2e;
+    --pink: #f7a8b8;
+    --sky: #8ecae6;
+    --green: #3f9e52;
+    --soft: #6b6275;
+    --px: 4px;
+  }
+  * { box-sizing: border-box; }
+  html { background: var(--cream); }
+  body {
+    margin: 0;
+    color: var(--ink);
+    font: 16px/1.6 "Segoe UI", system-ui, -apple-system, sans-serif;
+    background:
+      linear-gradient(90deg, rgba(43,36,51,.04) 1px, transparent 1px) 0 0 / 16px 16px,
+      linear-gradient(rgba(43,36,51,.04) 1px, transparent 1px) 0 0 / 16px 16px,
+      var(--cream);
+    min-height: 100vh;
+  }
+  .wrap { max-width: 960px; margin: 0 auto; padding: 32px 20px 48px; }
+  .win {
+    background: var(--paper);
+    border: var(--px) solid var(--ink);
+    box-shadow: 8px 8px 0 var(--ink);
+    margin-bottom: 36px;
+  }
+  .bar {
+    display: flex; align-items: center; gap: 10px;
+    background: var(--orange);
+    border-bottom: var(--px) solid var(--ink);
+    padding: 6px 12px;
+    font-weight: 800; letter-spacing: .5px; color: #fff;
+    text-shadow: 2px 2px 0 var(--ink);
+  }
+  .bar .dots { margin-left: auto; display: flex; gap: 6px; }
+  .bar .dots i { width: 14px; height: 14px; border: 3px solid var(--ink); background: var(--paper); display: block; }
+  .bar .dots i:first-child { background: var(--pink); }
+  .body { padding: 28px; }
+  .hero { display: grid; grid-template-columns: 200px 1fr; gap: 28px; align-items: center; }
+  .hero img { width: 200px; height: 200px; image-rendering: pixelated; animation: hop 1.6s steps(2) infinite; }
+  @keyframes hop { 50% { transform: translateY(-8px); } }
+  h1 { font-size: 44px; line-height: 1.1; margin: 0 0 8px; letter-spacing: -1px; }
+  h1 span { color: var(--orange-deep); }
+  .lead { font-size: 18px; margin: 0 0 22px; color: var(--soft); }
+  .btn {
+    display: inline-flex; align-items: center; gap: 12px;
+    background: var(--green); color: #fff; text-decoration: none;
+    font-weight: 800; font-size: 20px;
+    padding: 14px 26px;
+    border: var(--px) solid var(--ink);
+    box-shadow: 6px 6px 0 var(--ink);
+    transition: transform .08s, box-shadow .08s;
+  }
+  .btn:hover { transform: translate(2px, 2px); box-shadow: 4px 4px 0 var(--ink); }
+  .btn:active { transform: translate(6px, 6px); box-shadow: 0 0 0 var(--ink); }
+  .btn[aria-disabled="true"] { background: var(--soft); pointer-events: none; }
+  .btn svg { width: 26px; height: 26px; }
+  .meta { margin-top: 14px; font-size: 14px; color: var(--soft); }
+  .meta b { color: var(--ink); }
+  .notes { margin-top: 10px; font-size: 15px; background: var(--cream); border: 3px dashed var(--ink); padding: 8px 12px; display: none; white-space: pre-line; }
+  h2 { font-size: 26px; margin: 0 0 18px; }
+  .grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 18px; }
+  .card { border: 3px solid var(--ink); background: #fff; padding: 16px; box-shadow: 4px 4px 0 var(--ink); }
+  .card h3 { margin: 0 0 6px; font-size: 18px; }
+  .card p { margin: 0; font-size: 15px; color: var(--soft); }
+  .tag { display: inline-block; width: 28px; height: 28px; border: 3px solid var(--ink); margin-bottom: 10px; }
+  ol.steps { margin: 0; padding-left: 22px; }
+  ol.steps li { margin-bottom: 8px; }
+  .tip { margin-top: 16px; font-size: 15px; background: #fff; border: 3px solid var(--ink); padding: 10px 14px; border-left: 12px solid var(--sky); }
+  .author { display: flex; gap: 20px; align-items: center; flex-wrap: wrap; }
+  .avatar { width: 72px; height: 72px; border: var(--px) solid var(--ink); background: var(--orange); display: grid; place-items: center; font-weight: 900; font-size: 26px; color: #fff; text-shadow: 2px 2px 0 var(--ink); }
+  .author a { color: var(--orange-deep); font-weight: 700; }
+  code { font: 13px/1.4 Consolas, monospace; background: var(--cream); padding: 2px 6px; border: 2px solid var(--ink); word-break: break-all; }
+  footer { text-align: center; font-size: 13px; color: var(--soft); }
+  @media (max-width: 720px) {
+    .hero { grid-template-columns: 1fr; text-align: center; }
+    .hero img { margin: 0 auto; width: 140px; height: 140px; }
+    h1 { font-size: 34px; }
+    .grid { grid-template-columns: 1fr; }
+  }
+  @media (prefers-reduced-motion: reduce) { .hero img { animation: none; } }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <section class="win">
+    <div class="bar">MPets<span class="dots"><i></i><i></i></span></div>
+    <div class="body hero">
+      <img src="/logo.png" alt="Logo MPets, chú mèo cam pixel" width="200" height="200">
+      <div>
+        <h1>Thú cưng trên <span>màn hình</span> của&nbsp;bạn</h1>
+        <p class="lead">Miễn phí, siêu nhẹ, không cần cài.</p>
+        <a class="btn" id="download" href="#" aria-disabled="true">
+          <svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M0 2.2 6.5 1.3v6.2H0zm7.3-1L16 0v7.5H7.3zM0 8.3h6.5v6.3L0 13.7zm7.3 0H16V16l-8.7-1.2z"/></svg>
+          <span id="label">Đang lấy bản mới nhất</span>
+        </a>
+        <div class="meta" id="meta">Windows 10, 11.</div>
+        <div class="notes" id="notes"></div>
+      </div>
+    </div>
+  </section>
+
+  <section class="win">
+    <div class="bar">Tính năng</div>
+    <div class="body">
+      <div class="grid">
+        <div class="card"><span class="tag" style="background:var(--orange)"></span><h3>Tự sinh hoạt</h3><p>Đi dạo, ăn, ngủ, làm nũng.</p></div>
+        <div class="card"><span class="tag" style="background:var(--pink)"></span><h3>Nhiều loại pet</h3><p>Mèo, chó, thỏ, người, 2D hoặc 3D.</p></div>
+        <div class="card"><span class="tag" style="background:var(--sky)"></span><h3>Chơi cùng bạn bè</h3><p>Qua mạng LAN hoặc Internet.</p></div>
+        <div class="card"><span class="tag" style="background:var(--green)"></span><h3>Trò chuyện</h3><p>Gõ ngay cạnh pet.</p></div>
+        <div class="card"><span class="tag" style="background:#c9a7eb"></span><h3>Trò chơi nhỏ</h3><p>Cầu lông, xếp hình, bắn máy bay.</p></div>
+        <div class="card"><span class="tag" style="background:#ffd166"></span><h3>Tạo từ ảnh</h3><p>Biến ảnh của bạn thành nhân vật.</p></div>
+      </div>
+    </div>
+  </section>
+
+  <section class="win">
+    <div class="bar">Cài đặt</div>
+    <div class="body">
+      <ol class="steps">
+        <li>Tải <b>mpets.exe</b>, đặt vào thư mục Tài liệu.</li>
+        <li>Mở lên là dùng ngay.</li>
+        <li><b>Chuột phải vào pet</b> để mở menu.</li>
+      </ol>
+      <div class="tip">Windows cảnh báo? Bấm <b>More info</b> rồi <b>Run anyway</b>.</div>
+      <p class="meta" id="sha"></p>
+    </div>
+  </section>
+
+  <section class="win">
+    <div class="bar">Người tạo</div>
+    <div class="body author">
+      <div class="avatar" aria-hidden="true">M</div>
+      <div>
+        <h2 style="margin:0">MinhPN</h2>
+        <p style="margin:4px 0 0"><a href="https://github.com/OPSASS" rel="noopener">github.com/OPSASS</a></p>
+      </div>
+    </div>
+  </section>
+
+  <footer>© 2026 MinhPN. Miễn phí, không bán lại.</footer>
+</div>
+
+<script>
+  const fmtSize = (n) => (n / 1048576).toFixed(1) + " MB";
+  const fmtDate = (s) => new Date(s).toLocaleDateString("vi-VN", { day: "numeric", month: "numeric", year: "numeric" });
+  fetch("/update/latest.json", { cache: "no-store" })
+    .then((r) => (r.ok ? r.json() : Promise.reject(r.status)))
+    .then((m) => {
+      const a = document.getElementById("download");
+      a.href = "/update/" + encodeURIComponent(m.file);
+      a.setAttribute("download", "mpets.exe");
+      a.removeAttribute("aria-disabled");
+      document.getElementById("label").textContent = "Tải cho Windows v" + m.version;
+      document.getElementById("meta").innerHTML =
+        "Windows 10, 11. <b>" + fmtSize(+m.size) + "</b>" + (m.date ? ", " + fmtDate(m.date) : "") + ".";
+      if (m.notes) {
+        const n = document.getElementById("notes");
+        n.textContent = "Mới: " + m.notes;
+        n.style.display = "block";
+      }
+      const sha = document.getElementById("sha");
+      sha.append("SHA-256: ");
+      const c = document.createElement("code");
+      c.textContent = m.sha256;
+      sha.append(c);
+    })
+    .catch(() => {
+      document.getElementById("label").textContent = "Chưa có bản để tải";
+    });
+</script>
+</body>
+</html>

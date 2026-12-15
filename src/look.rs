@@ -132,6 +132,19 @@ impl Look {
         g
     }
 
+    /// Like `rows`, seen from behind: hair over the whole head down to the nape.
+    pub fn back_rows(&self) -> Vec<Vec<u8>> {
+        let mut g = self.open_rows(false);
+        for row in g.iter_mut().take(9).skip(3) {
+            let Some(lo) = row.iter().position(|&b| b != b'.') else { continue };
+            let hi = row.iter().rposition(|&b| b != b'.').unwrap_or(lo);
+            for c in row.iter_mut().take(hi).skip(lo + 1) {
+                *c = b'h';
+            }
+        }
+        g
+    }
+
     fn open_rows(&self, blush: bool) -> Vec<Vec<u8>> {
         let mut g: Vec<Vec<u8>> = BASE.iter().map(|r| r.as_bytes().to_vec()).collect();
         let put = |g: &mut Vec<Vec<u8>>, row: usize, col: usize, s: &str| {

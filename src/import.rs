@@ -70,8 +70,9 @@ fn prompt(three_d: bool, human: bool, real: bool) -> String {
 /// Asks an AI image tool to redraw a figure's pose sheet (attached) as the user's own character.
 fn sheet_prompt(base: Base) -> String {
     let who = base.english();
+    let (n, rows) = (crate::character::KEY_COUNT, crate::character::SHEET_ROWS.len());
     format!(
-        "I attached a pixel-art sprite sheet of a {who} in 72 poses, laid out in a grid of 12 columns and 6 rows. Redraw this whole sheet as my own {who} character. If I attached another photo, make the character look like it. Keep exactly the same grid of 12 columns and 6 rows in the same order, and keep the same pose, size, facing direction and place in every cell, each figure standing on the bottom of its cell. Pixel-art game sprite style with a dark outline and the same proportions as the sheet. Every pose separate, with white space around it. Plain pure white background, no grid lines, no text, no numbers, no shadows."
+        "I attached a pixel-art sprite sheet of a {who} in {n} poses, laid out in {rows} rows, one movement per row, its poses going left to right after an empty space on the left. Redraw this whole sheet as my own {who} character. If I attached another photo, make the character look like it. Keep exactly the same rows and the same number of poses in each row, in the same order and place, and keep the same pose, size and facing direction in every cell, each figure standing on the bottom of its cell. Pixel-art game sprite style with a dark outline and the same proportions as the sheet. Every pose separate, with white space around it. Plain pure white background, no grid lines, no text, no numbers, no shadows."
     )
 }
 
@@ -88,7 +89,7 @@ fn save_sample(base: Base) -> Result<std::path::PathBuf, String> {
 const STEP1: &str = "1. Chép câu lệnh (prompt) cho AI:";
 const STEP1_SHEET: &str = "1. Tải ảnh mẫu dáng và chép câu lệnh cho AI:";
 const STEP2_SHEET: &str = "2. Mở trang tạo ảnh, đính kèm ảnh mẫu vừa tải (thêm ảnh thật nếu muốn giống), dán câu lệnh (Ctrl+V) rồi gửi.";
-const NOTE_SHEET: &str = "AI vẽ lại 72 dáng theo ảnh mẫu, giữ 12 cột x 6 hàng trên nền trắng. Ô nào vẽ hỏng thì tô trắng, MPets dùng dáng gốc cho ô đó.";
+const NOTE_SHEET: &str = "AI vẽ lại 85 dáng theo ảnh mẫu, giữ đúng các hàng, mỗi hàng một tư thế, trên nền trắng. Ô nào vẽ hỏng thì tô trắng, MPets dùng dáng gốc cho ô đó.";
 const STEP2: &str = "2. Mở trang tạo ảnh, dán câu lệnh (Ctrl+V) rồi gửi. Gửi kèm ảnh thật để giống hơn.";
 const STEP3: &str = "3. AI vẽ xong: bấm vào ảnh rồi nút Tải xuống (hoặc chuột phải → Lưu ảnh) để lưu về máy.";
 const NOTE_2D: &str = "Ảnh cần 1 nhân vật đứng nghiêng, nền trắng. Dáng chuẩn: tay buông hở khỏi thân, hai chân hơi dang, mắt mở, không cầm đồ.";

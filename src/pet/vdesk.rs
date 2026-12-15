@@ -415,7 +415,7 @@ impl<'a> V<'a> {
         if p.visible() {
             let (w, h) = self.rig.ch.window_size();
             let mut buf = vec![0u32; w * h];
-            let parts: Vec<(Glyph, i32, i32)> = p.particles.iter().map(|q| (q.glyph, q.x.round() as i32, q.y.round() as i32)).collect();
+            let parts = p.parts();
             self.rig.ch.compose(&mut buf, w, h, p.key(), self.rig.ch.view_of(p.yaw), &parts, p.needs.look_dirt());
             let sink = p.sink_px(s).round() as i32;
             let rows = if sink > 0 { h - (sink as usize).min(h) } else { h };

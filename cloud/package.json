@@ -1,0 +1,18 @@
+{
+  "name": "mpets-rooms",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy && cd pages && wrangler pages deploy --branch main --commit-dirty=true --force",
+    "check": "tsc --noEmit",
+    "test": "node test/rooms.test.mjs",
+    "keygen": "node scripts/release.mjs keygen",
+    "release": "node scripts/release.mjs"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^5.20261211.1",
+    "typescript": "^5.9.0",
+    "wrangler": "^4.173.0"
+  }
+}

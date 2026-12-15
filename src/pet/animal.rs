@@ -6,7 +6,8 @@ const SPLASHY: Seq = &[(Key::Paw, 0.15), (Key::Alert, 0.15), (Key::Paw, 0.15), (
 const RELUCTANT: Seq = &[(Key::Sad, 1.5), (Key::SitBlink, 0.6), (Key::Sad, 1.0)];
 const CIRCLE: Seq = &[(Key::Walk0, 0.15), (Key::Walk1, 0.15), (Key::Walk2, 0.15), (Key::Walk3, 0.15)];
 const SETTLE: Seq = &[(Key::Loaf, 0.6), (Key::LoafBlink, 0.4), (Key::Curl, 0.4)];
-const ASK: Seq = &[(Key::Wave0, 0.3), (Key::Wave1, 0.3), (Key::Wave0, 0.3), (Key::Sit, 1.2)];
+const ASK: Seq = &[(Key::Beg, 0.8), (Key::Wave0, 0.3), (Key::Beg, 0.8), (Key::Sit, 0.9)];
+const ASK_HUMAN: Seq = &[(Key::Beg, 0.8), (Key::Wave0, 0.3), (Key::Beg, 0.8), (Key::Stand, 0.9)];
 const PAT: Seq = &[(Key::Paw, 0.25), (Key::Stand, 0.2), (Key::Happy, 0.4)];
 const SCRATCH_UI: Seq = &[
     (Key::Paw, 0.15),
@@ -474,7 +475,7 @@ impl Pet {
                         self.say(Topic::InvitePlay);
                         self.spawn(Glyph::Question, -2.0, -8.0, 0.0, -2.0, 1.8);
                         self.interact_t = 3.0;
-                        self.play(ASK, false, 0.0);
+                        self.play(if self.human { ASK_HUMAN } else { ASK }, false, 0.0);
                         self.phase = PH_MAIN;
                         self.phase_t = 5.0;
                     } else {

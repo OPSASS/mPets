@@ -27,6 +27,10 @@ const LAN_VIP: u32 = 862;
 /// per-member block is taken).
 const NICK0: u32 = 850;
 const LAN_HOME: u32 = 863;
+/// Opens a room on the Internet room server.
+const LAN_CLOUD: u32 = 864;
+/// Opens a public Internet room: no PIN, listed for everyone.
+const LAN_PUBLIC: u32 = 865;
 pub(crate) const LAN_CREATE: u32 = 866;
 pub(crate) const LAN_QUICK: u32 = 867;
 const LAN_MENU: u32 = 868;
@@ -318,7 +322,7 @@ impl App {
 
     /// Opens the room window, then hosts or joins.
     pub(crate) fn lan_connect(&mut self) {
-        let Some(choice) = room::run() else { return };
+        let Some(choice) = room::run(lan::cloud_server(&self.cfg.rooms)) else { return };
         let wake = self.win.hwnd as usize;
         match choice {
             room::Choice::Host => match Lan::host(self.lan_member(), wake) {
@@ -326,6 +330,7 @@ impl App {
                 Err(e) => win::message(self.win.hwnd, &format!("Không mở được phòng: {e}")),
             },
             room::Choice::Vip => self.set_vip(true),
+            room::Choice::Cloud { code } => self.cloud_join(&code, ""),
             room::Choice::Join { addr, pin } => {
                 self.net.room_pin = Some(pin.clone());
                 self.net.lan = Some(Lan::join(addr, &pin, self.lan_member(), wake));
@@ -436,7 +441,7 @@ impl App {
 
     fn lan_event(&mut self, e: Event, now: f64) {
         let Some(lan) = &self.net.lan else { return };
-        let (pin, room, me) = (lan.pin.clone(), lan.room_name(), lan.me);
+        let (pin, room, me, cloud) = (lan.pin.clone(), lan.room_name(), lan.me, lan.cloud.clone());
         let members: Vec<(u8, String)> = lan.members.iter().map(|m| (m.id, m.name.clone())).collect();
         match e {
             Event::Ready { .. } => {
@@ -454,6 +459,12 @@ impl App {
                     self.pet_says(format!("Đã mở phòng VIP, mã {}.", lan::VIP_PIN));
                 } else if vip_room {
                     self.pet_says("Đã vào phòng VIP!".into());
+                } else if let (Some(""), Some(_)) = (pin.as_deref(), &cloud) {
+                    self.pet_says("Đã mở phòng công khai! Ai cũng thấy và vào được.".into());
+                    self.tray.notify("Phòng công khai đã mở", "Phòng hiện trong danh sách Chơi qua mạng của mọi người, không cần PIN.");
+                } else if let (Some(pin), Some(code)) = (&pin, &cloud) {
+                    self.pet_says(format!("Đã mở phòng Internet! Mã phòng {code}, PIN {pin}"));
+                    self.tray.notify("Phòng Internet đã mở", &format!("Bạn bè ở đâu cũng vào được: nhập \"{code} {pin}\" vào ô mã PIN cạnh pet."));
                 } else if let Some(pin) = pin {
                     self.net.ip = self.net.lan.as_ref().and_then(|l| {
                         let ip = lan::local_ip()?;
@@ -465,7 +476,7 @@ impl App {
                     self.pet_says(format!("Đã vào phòng của {room}!"));
                     let manual = win::ask(
                         self.win.hwnd,
-                        &format!("Đã vào phòng của {room}.\n\nBạn muốn tự điều khiển pet không?\nCó: pet đứng yên, chỉ làm theo lệnh của bạn.\nKhông: pet tự di chuyển như thường.\n\nĐổi lại được trong menu Chơi qua mạng LAN."),
+                        &format!("Đã vào phòng của {room}.\n\nBạn muốn tự điều khiển pet không?\nCó: pet đứng yên, chỉ làm theo lệnh của bạn.\nKhông: pet tự di chuyển như thường.\n\nĐổi lại được trong menu Chơi qua mạng."),
                     );
                     self.set_manual(manual);
                 }
@@ -921,7 +932,11 @@ impl App {
             Some(lan) => {
                 // The PIN box keeps showing the room's PIN; clicking it opens the room menu.
                 let pin = lan.pin.clone().or_else(|| self.net.room_pin.clone()).unwrap_or_default();
-                let info = format!("PIN {pin}  {}/{}", lan.members.len(), lan::MAX_PETS);
+                let info = match &lan.cloud {
+                    Some(code) if pin.is_empty() => format!("{code}  {}/{}", lan.members.len(), lan::MAX_PETS),
+                    Some(code) => format!("{code} {pin}  {}/{}", lan.members.len(), lan::MAX_PETS),
+                    None => format!("PIN {pin}  {}/{}", lan.members.len(), lan::MAX_PETS),
+                };
                 Bar { hint: None, info, tap: Some(LAN_MENU), buttons: vec![steer, (LAN_LEAVE, bubble::ICON_LEAVE, 0xFFFF_4D6D)] }
             }
         }
@@ -1246,6 +1261,11 @@ impl App {
             .map(|r| r.addr)
             .collect();
         rooms.sort();
+        // A second copy on this computer (see `second_copy`) joins the first one's room here.
+        if crate::second_copy() {
+            let local = std::net::SocketAddr::new(std::net::Ipv4Addr::LOCALHOST.into(), lan::ROOM_PORT);
+            rooms = if self.net.vip_skip.iter().any(|(a, _)| *a == local) { Vec::new() } else { vec![local] };
+        }
         self.net.vip_t = now + 3.0;
         match &self.net.lan {
             None => {
@@ -1303,6 +1323,34 @@ impl App {
         pin == Some(lan::VIP_PIN)
     }
 
+    /// The Internet room server, or a word from the pet that there is none.
+    fn cloud_server(&mut self) -> Option<String> {
+        let s = lan::cloud_server(&self.cfg.rooms);
+        if s.is_none() {
+            self.pet_says("Chưa có máy chủ phòng Internet. Thêm dòng rooms=<địa chỉ> vào file cài đặt.".into());
+        }
+        s
+    }
+
+    /// Opens a room on the Internet room server with a new room code, and a PIN unless it is public.
+    fn cloud_create(&mut self, public: bool) {
+        if self.net.lan.is_some() {
+            return;
+        }
+        let Some(server) = self.cloud_server() else { return };
+        let (code, pin) = (lan::new_code(), if public { String::new() } else { lan::new_pin() });
+        self.net.lan = Some(Lan::cloud(&server, &code, &pin, true, self.lan_member(), self.win.hwnd as usize));
+        self.pet_says("Đang mở phòng Internet...".into());
+    }
+
+    /// Joins the Internet room `code` with its PIN.
+    fn cloud_join(&mut self, code: &str, pin: &str) {
+        let Some(server) = self.cloud_server() else { return };
+        self.net.room_pin = Some(pin.to_string());
+        self.net.lan = Some(Lan::cloud(&server, code, pin, false, self.lan_member(), self.win.hwnd as usize));
+        self.pet_says("Đang vào phòng Internet...".into());
+    }
+
     fn lan_create(&mut self) {
         if self.net.lan.is_some() {
             return;
@@ -1314,17 +1362,26 @@ impl App {
     }
 
     /// Joins from the pet menu: "123456" tries the rooms found on the network, "192.168.1.5 123456"
-    /// goes straight to that computer.
+    /// goes straight to that computer, "k7m2qx 123456" joins that Internet room.
     pub(crate) fn quick_join(&mut self, text: &str) {
         if self.net.lan.is_some() {
             return;
         }
         let parts: Vec<&str> = text.split_whitespace().collect();
+        // A room code alone: a public Internet room, which has no PIN.
+        if let [only] = parts[..] {
+            if let Some(code) = lan::read_code(only) {
+                return self.cloud_join(&code, "");
+            }
+        }
         let pin = parts.iter().rev().find(|p| p.len() == 6 && p.chars().all(|c| c.is_ascii_digit()));
         let Some(pin) = pin.map(|p| p.to_string()) else {
             self.pet_says("Nhập mã PIN 6 số của phòng nhé.".into());
             return;
         };
+        if let Some(code) = parts.iter().find_map(|p| lan::read_code(p)) {
+            return self.cloud_join(&code, &pin);
+        }
         self.net.room_pin = Some(pin.clone());
         if let Some(addr) = parts.iter().find_map(|p| lan::parse_addr(p)) {
             self.net.lan = Some(Lan::join(addr, &pin, self.lan_member(), self.win.hwnd as usize));
@@ -1332,7 +1389,7 @@ impl App {
             return;
         }
         if parts.len() > 1 {
-            self.pet_says("IP phải thuộc mạng nội bộ, vd 192.168.1.5".into());
+            self.pet_says("Nhập IP mạng nội bộ hoặc mã phòng Internet kèm PIN, vd 192.168.1.5 123456".into());
             return;
         }
         if self.net.finder.is_none() {
@@ -1369,8 +1426,10 @@ impl App {
     pub(crate) fn lan_items(&self) -> Vec<Item<'_>> {
         let Some(lan) = &self.net.lan else {
             return vec![
-                Item::Info("Chơi cùng pet trên các máy chung mạng".into()),
+                Item::Info("Chơi cùng pet qua mạng LAN hoặc Internet".into()),
                 Item::Cmd(LAN_ROOM, "Tạo phòng hoặc vào phòng", false),
+                Item::Cmd(LAN_CLOUD, "Tạo phòng Internet", false),
+                Item::Cmd(LAN_PUBLIC, "Tạo phòng công khai", false),
                 Item::Cmd(LAN_VIP, if self.net.vip { "Đang tìm phòng VIP" } else { "Vào phòng VIP" }, self.net.vip),
             ];
         };
@@ -1378,11 +1437,20 @@ impl App {
             return vec![Item::Info("Đang vào phòng".into()), Item::Cmd(LAN_LEAVE, "Hủy", false)];
         }
         let vip = self.in_vip_room();
-        let title = if vip { format!("Phòng VIP, {}/{} pet", lan.members.len(), lan::MAX_PETS) } else { format!("Phòng của {}, {}/{} pet", lan.room_name(), lan.members.len(), lan::MAX_PETS) };
+        let open = lan.cloud.is_some() && lan.pin.as_deref().or(self.net.room_pin.as_deref()) == Some("");
+        let title = match &lan.cloud {
+            _ if vip => format!("Phòng VIP, {}/{} pet", lan.members.len(), lan::MAX_PETS),
+            Some(_) if open => format!("Phòng công khai của {}, {}/{} pet", lan.room_name(), lan.members.len(), lan::MAX_PETS),
+            Some(_) => format!("Phòng Internet của {}, {}/{} pet", lan.room_name(), lan.members.len(), lan::MAX_PETS),
+            None => format!("Phòng của {}, {}/{} pet", lan.room_name(), lan.members.len(), lan::MAX_PETS),
+        };
         let mut v = vec![Item::Info(title)];
-        if let Some(pin) = &lan.pin {
+        if let Some(code) = &lan.cloud {
+            v.push(Item::Info(format!("Mã phòng: {code}")));
+        }
+        if let Some(pin) = lan.pin.as_ref().filter(|p| !p.is_empty()) {
             v.push(Item::Info(format!("Mã PIN: {pin}")));
-            if let Some(ip) = lan::local_ip() {
+            if let Some(ip) = lan::local_ip().filter(|_| lan.cloud.is_none()) {
                 let addr = if lan.port == lan::ROOM_PORT { ip.to_string() } else { format!("{ip}:{}", lan.port) };
                 v.push(Item::Info(format!("IP máy này: {addr}")));
             }
@@ -1447,6 +1515,8 @@ impl App {
             LAN_VIP => return self.set_vip(true),
             LAN_HOME => return self.come_home(),
             LAN_STEER => return self.set_manual(!self.pet.manual),
+            LAN_CLOUD => return self.cloud_create(false),
+            LAN_PUBLIC => return self.cloud_create(true),
             LAN_CREATE => return self.lan_create(),
             LAN_PUZZLE_SHOW => {
                 if let Some(p) = &mut self.net.puzzle {

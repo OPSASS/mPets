@@ -561,7 +561,9 @@ impl Sound {
             return;
         }
         let Some(s) = voice(self.who, s) else { return };
-        let gap = if s == Sfx::Step { 0.35 } else { 0.15 };
+        // Struck instruments sound on every hit, however fast the user plays them.
+        let struck = matches!(s, Sfx::Knock | Sfx::Bowl);
+        let gap = if s == Sfx::Step { 0.35 } else if struck { 0.02 } else { 0.15 };
         if self.last[s as usize].is_some_and(|t| t.elapsed() < Duration::from_secs_f32(gap)) {
             return;
         }
@@ -587,8 +589,15 @@ impl Sound {
         let rate = (base * (1.0 + (self.rng.f32() * 2.0 - 1.0) * wobble)) as f64;
         let gain = if s == Sfx::Step { 0.35 } else { 1.0 } * (0.9 + self.rng.f32() * 0.1);
         self.with_mix(|m| {
-            // A voice does not start again over itself: no meows or barks stacked on each other.
-            if !object && m.voices.iter().any(|v| v.sfx == Some(s)) {
+            if struck {
+                // The last hit dies away quickly under the new one: a knock is cut short (crisp
+                // when played fast), a bell keeps ringing a moment.
+                let secs = if s == Sfx::Knock { 0.02 } else { 0.4 };
+                for v in m.voices.iter_mut().filter(|v| v.sfx == Some(s) && v.fade >= 0.0) {
+                    v.fade = -1.0 / (secs * RATE as f32);
+                }
+            } else if !object && m.voices.iter().any(|v| v.sfx == Some(s)) {
+                // A voice does not start again over itself: no meows or barks stacked on each other.
                 return;
             }
             // Never more than a handful at once: drop the oldest one-shot.

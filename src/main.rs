@@ -41,6 +41,7 @@ mod voice;
 mod win;
 mod voxel;
 mod world;
+mod ws;
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -342,6 +343,11 @@ mod cmd {
     pub const UPDATE_CHECK: u32 = 130;
     pub const UPDATE_AUTO: u32 = 131;
     pub const UPDATE_INSTALL: u32 = 132;
+    pub const RUN: u32 = 180;
+    pub const SPRAWL: u32 = 181;
+    pub const PLEAD: u32 = 182;
+    pub const TURN_BACK: u32 = 183;
+    pub const CORNER: u32 = 184;
     pub const EMOTE0: u32 = 280;
     pub const EMOTE_LAST: u32 = 292;
     pub const LAN0: u32 = 300;
@@ -768,7 +774,9 @@ impl App {
             cfg.created = true;
             cfg.save();
         }
-        win::set_autostart(cfg.autostart);
+        if !second_copy() {
+            win::set_autostart(cfg.autostart);
+        }
         let cfg = cfg;
         let win = PetWindow::create(WinKind::Pet);
         let world = World::new(win.hwnd as usize);
@@ -2767,12 +2775,7 @@ impl App {
                 key: self.local_key(self.pet.key()),
                 view: self.ch.view_of(self.pet.yaw),
                 dirt: self.pet.needs.look_dirt(),
-                parts: self
-                    .pet
-                    .particles
-                    .iter()
-                    .map(|p| (p.glyph, p.x.round() as i32, p.y.round() as i32))
-                    .collect(),
+                parts: self.pet.parts(),
                 sink,
             };
             let pos = (self.pet.x.round() as i32 - self.win.w / 2, self.pet.y.round() as i32 - self.win.h + sink);
@@ -2805,7 +2808,7 @@ impl App {
                     key: f.pet.key(),
                     view: f.ch.view_of(f.pet.yaw),
                     dirt: 0,
-                    parts: f.pet.particles.iter().map(|p| (p.glyph, p.x.round() as i32, p.y.round() as i32)).collect(),
+                    parts: f.pet.parts(),
                     sink: 0,
                 };
                 let pos = (f.pet.x.round() as i32 - f.win.w / 2, f.pet.y.round() as i32 - f.win.h);
@@ -2992,6 +2995,7 @@ impl App {
             Icon::Pixels(w, h, px)
         };
         let busy = |a: Activity, color: u32| if p.activity == a { 0xFFFF_B703 } else { color };
+        let room = self.net.lan.is_some();
         let back = || item(cmd::BACK, Icon::Rows(bubble::ICON_BACK), true, 0xFF9A_A0A6);
         match group {
             None => vec![
@@ -3048,11 +3052,12 @@ impl App {
                 item(cmd::GROUP_TRICKS, Icon::Rows(bubble::ICON_PAW), true, 0xFFF4_A259),
                 back(),
             ],
+            // Giant hand tricks only work in a room.
             Some(cmd::GROUP_TRICKS) => vec![
-                item(cmd::COVER, Icon::Rows(if p.human { bubble::ICON_HAND } else { bubble::ICON_PAW }), true, 0xFFF4_A259),
-                item(cmd::GROUP_GESTURES, Icon::Rows(bubble::ICON_PEACE), true, 0xFF7C_E38B),
-                item(cmd::FOOT, Icon::Rows(bubble::ICON_FOOT), true, 0xFFFF_B703),
-                item(cmd::FLOWERS, Icon::Rows(bubble::ICON_FLOWER), true, 0xFFFF_8FAB),
+                item(cmd::COVER, Icon::Rows(if p.human { bubble::ICON_HAND } else { bubble::ICON_PAW }), room, 0xFFF4_A259),
+                item(cmd::GROUP_GESTURES, Icon::Rows(bubble::ICON_PEACE), room, 0xFF7C_E38B),
+                item(cmd::FOOT, Icon::Rows(bubble::ICON_FOOT), room, 0xFFFF_B703),
+                item(cmd::FLOWERS, Icon::Rows(bubble::ICON_FLOWER), room, 0xFFFF_8FAB),
                 item(cmd::THROW_POOP, Icon::Rows(props::POOP), true, 0xFFC8_9A5E),
                 item(cmd::PUNCH, Icon::Rows(bubble::ICON_FIST), true, 0xFFE0_5A47),
                 item(cmd::KICK, Icon::Rows(bubble::ICON_FOOT), true, 0xFF8A_6FD1),
@@ -3126,6 +3131,11 @@ impl App {
             Some(_) => vec![
                 item(cmd::SIT, mini(Key::Sit), true, 0xFF7C_E38B),
                 item(cmd::LIE, mini(Key::Lie), true, 0xFF7C_E38B),
+                item(cmd::SPRAWL, mini(Key::Sprawl), true, 0xFF7C_E38B),
+                item(cmd::RUN, mini(Key::Run0), true, 0xFFFF_B703),
+                item(cmd::PLEAD, mini(Key::Beg), true, 0xFFFF_7EB6),
+                item(cmd::TURN_BACK, mini(Key::Back), true, 0xFF5A_A9E6),
+                item(cmd::CORNER, mini(Key::Dangle0), true, 0xFF2E_B8A6),
                 item(cmd::SLEEP, mini(Key::Sleep), true, 0xFF9A_7BD0),
                 back(),
             ],
@@ -3175,6 +3185,9 @@ impl App {
     fn bubble_tip(&self, id: u32) -> String {
         const EXERCISES: [&str; 8] = ["Tập yoga", "Chạy bộ", "Nhảy dây", "Nâng tạ", "Squat", "Giãn cơ", "Nhảy aerobic", "Đạp xe"];
         let human = self.pet.human;
+        if matches!(id, cmd::COVER | cmd::GROUP_GESTURES | cmd::FOOT | cmd::FLOWERS) && self.net.lan.is_none() {
+            return "Tay to chỉ dùng được khi đã vào phòng".into();
+        }
         let s = match id {
             cmd::GROUP_CARE => "Chăm sóc: cho ăn, tắm, dọn dẹp, đi ngủ",
             cmd::TOY if self.game.is_some() => "Dừng trò chơi đang chơi",
@@ -3182,7 +3195,7 @@ impl App {
             cmd::GROUP_PLAY => "Vui chơi",
             cmd::TALK => "Trò chuyện, gõ tin nhắn",
             cmd::MOVIE => "Xem phim, dán link YouTube vào ô bên dưới",
-            cmd::GROUP_POSE => "Tư thế: ngồi, nằm, ngủ",
+            cmd::GROUP_POSE => "Tư thế: ngồi, nằm, chạy, quay lưng, ngủ",
             cmd::GROUP_CALM => "Thư giãn: cầu nguyện, ngồi thiền, gõ mõ, ngắm bình minh, ngắm biển, đu quay noel",
             c @ cmd::CALM0..=cmd::CALM_LAST => {
                 let Some(kind) = calm::CalmKind::from_code((c - cmd::CALM0) as u8) else { return String::new() };
@@ -3240,6 +3253,11 @@ impl App {
             cmd::GAME_RUNNER => "Chạy vượt chướng ngại",
             cmd::SIT => "Ngồi",
             cmd::LIE => "Nằm",
+            cmd::SPRAWL => "Nằm dài",
+            cmd::RUN => "Chạy",
+            cmd::PLEAD => "Năn nỉ",
+            cmd::TURN_BACK => "Quay lưng",
+            cmd::CORNER => "Ngồi góc",
             cmd::BACK => "Quay lại",
             c @ cmd::EX0..=cmd::EX_LAST => EXERCISES.get((c - cmd::EX0) as usize).copied().unwrap_or(""),
             c @ cmd::EMOTE0..=cmd::EMOTE_LAST => Emote::ALL.get((c - cmd::EMOTE0) as usize).map_or("", |e| e.name()),
@@ -3401,6 +3419,11 @@ impl App {
             cmd::BACK => self.show_bubble_level(None),
             cmd::SIT => self.pet.command_pose(Mode::Sit, props, mis),
             cmd::LIE => self.pet.command_pose(Mode::Lie, props, mis),
+            cmd::SPRAWL => self.pet.command_hold(Key::Sprawl, props, mis),
+            cmd::PLEAD => self.pet.command_hold(Key::Beg, props, mis),
+            cmd::TURN_BACK => self.pet.command_hold(Key::Back, props, mis),
+            cmd::RUN => self.pet.command_run(props, mis),
+            cmd::CORNER => self.pet.command_corner(props, mis),
             cmd::SETTINGS => self.settings_menu(),
             cmd::SHOP => self.open_tab(tabs::Tab::Shop),
             c @ cmd::LAN0..=net::LAN_LAST => self.lan_command(c),
@@ -3547,7 +3570,7 @@ impl App {
     }
 
     fn settings_menu(&mut self) {
-        let mut items = vec![Item::Sub("Chơi qua mạng LAN", self.lan_items()), Item::Sep];
+        let mut items = vec![Item::Sub("Chơi qua mạng", self.lan_items()), Item::Sep];
         items.extend(self.settings_items());
         let id = win::popup_menu(self.win.hwnd, &items);
         if (cmd::LAN0..=net::LAN_LAST).contains(&id) {
@@ -3592,7 +3615,7 @@ impl App {
             items.push(Item::Sub("Cử chỉ mod", gestures));
         }
         items.extend([
-            Item::Sub("Chơi qua mạng LAN", self.lan_items()),
+            Item::Sub("Chơi qua mạng", self.lan_items()),
             Item::Sep,
             Item::Sub("Cài đặt", self.settings_items()),
             Item::Cmd(cmd::ABOUT, "Giới thiệu", false),
@@ -3649,7 +3672,9 @@ impl App {
             }
             cmd::AUTOSTART => {
                 self.cfg.autostart = !self.cfg.autostart;
-                win::set_autostart(self.cfg.autostart);
+                if !second_copy() {
+                    win::set_autostart(self.cfg.autostart);
+                }
                 self.save();
             }
             c @ cmd::TALK0..=cmd::TALK_LAST => {
@@ -3871,6 +3896,11 @@ impl App {
                 if user && st != pet::Stunt::Throw {
                     self.end_sent_stunt();
                 }
+            } else if st != pet::Stunt::Throw && !(user && self.net.lan.is_some()) {
+                // Giant hands only come out in a room, when the user asks for them.
+                if user {
+                    self.pet_says("Vào phòng rồi mới dùng tay to được!".into());
+                }
             } else if st == pet::Stunt::Throw && self.splats.len() >= MAX_SPLATS {
                 if user {
                     self.pet_says("Hết phân để ném rồi!".into());
@@ -3968,7 +3998,7 @@ impl App {
             return;
         }
         self.update_t = 24.0 * 3600.0;
-        if self.cfg.update_check && self.updater.found.is_none() {
+        if self.cfg.update_check && self.updater.found.is_none() && !second_copy() {
             self.update_manual = false;
             self.updater.check(self.win.hwnd as usize);
         }
@@ -3981,7 +4011,8 @@ impl App {
         let manual = std::mem::take(&mut self.update_manual);
         match msg {
             update::Msg::Found(r) => {
-                let text = format!("Phiên bản {} đã sẵn sàng. Chuột phải pet → Cài đặt → Cập nhật để cài.", r.version);
+                let what = if r.notes.is_empty() { String::new() } else { format!("{}\n", r.notes) };
+                let text = format!("Phiên bản {} đã sẵn sàng. {what}Chuột phải pet → Cài đặt → Cập nhật để cài.", r.version);
                 self.tray.notify("MPets có bản mới", &text);
                 if self.pet.human {
                     self.pet_says(format!("Có phiên bản mới {} rồi nè! Vào Cài đặt → Cập nhật nha.", r.version));
@@ -4128,6 +4159,12 @@ impl App {
     }
 }
 
+/// A second copy for testing LAN rooms on one computer (`MPETS_SECOND` set, with its own
+/// `APPDATA`): runs beside the first one and leaves autostart and updates to it.
+pub(crate) fn second_copy() -> bool {
+    std::env::var_os("MPETS_SECOND").is_some()
+}
+
 /// Writes what went wrong to `crash.log` before the app closes on a panic (release builds abort
 /// without a word otherwise), keeping the last few reports.
 fn log_panics() {
@@ -4149,7 +4186,7 @@ fn main() {
     }
     // Right after an update the old version may still be closing.
     let updated = std::env::args().any(|a| a == update::UPDATED_FLAG);
-    if !win::single_instance(if updated { 15 } else { 0 }) {
+    if !second_copy() && !win::single_instance(if updated { 15 } else { 0 }) {
         return;
     }
     update::cleanup();

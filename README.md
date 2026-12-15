@@ -4,7 +4,7 @@ Thú cưng nhỏ sống ngay trên màn hình Windows của bạn. Pet đi lại
 
 ## Tải và cài đặt
 
-Tải `mpets.exe` mới nhất ở trang [Releases](https://github.com/OPSASS/mPets/releases) rồi mở lên là dùng, không cần cài đặt. Nên đặt file trong thư mục của bạn (ví dụ Tài liệu) để app tự cập nhật được.
+Tải `mpets.exe` mới nhất ở [trang tải MPets](https://mpets.pages.dev/) rồi mở lên là dùng, không cần cài đặt. Nên đặt file trong thư mục của bạn (ví dụ Tài liệu) để app tự cập nhật được.
 
 Lần đầu mở, bạn tạo pet của mình: đặt tên, chọn loại, ngoại hình, tính cách và cách pet xưng hô với bạn. Đổi lại bất cứ lúc nào ở **Cài đặt → Hồ sơ pet**.
 

@@ -98,6 +98,8 @@ pub struct Config {
     pub roam: bool,
     /// Nicknames our user gave other computers' pets: (the pet's own name, nickname).
     pub nicknames: Vec<(String, String)>,
+    /// The Internet room server (`rooms=`, e.g. https://mpets-rooms.example.workers.dev); empty uses the built-in one.
+    pub rooms: String,
     /// How often the pet starts a conversation: 0 never, 1 rarely, 2 normal, 3 often.
     pub talk: u32,
     /// How busy the pet keeps itself: 0 calm, 1 normal, 2 lively.
@@ -174,6 +176,7 @@ impl Default for Config {
             bonus_day: 0,
             roam: true,
             nicknames: Vec::new(),
+            rooms: String::new(),
             talk: 2,
             autonomy: 1,
             sadness: 2,
@@ -237,6 +240,7 @@ impl Config {
                 "wear" => cfg.wear = Wear::parse(v),
                 "bonus_day" => cfg.bonus_day = v.parse().unwrap_or(0),
                 "roam" => cfg.roam = v == "1",
+                "rooms" => cfg.rooms = clean(v),
                 "nicks" => {
                     cfg.nicknames = v.split('|').filter_map(|p| p.split_once('=')).map(|(a, b)| (a.to_string(), b.to_string())).collect()
                 }
@@ -303,6 +307,7 @@ impl Config {
             format!("wear={}", self.wear.to_text()),
             format!("bonus_day={}", self.bonus_day),
             format!("roam={}", self.roam as u8),
+            format!("rooms={}", clean(&self.rooms)),
             format!("nicks={}", self.nicknames.iter().map(|(a, b)| format!("{a}={b}")).collect::<Vec<_>>().join("|")),
             format!("talk={}", self.talk),
             format!("autonomy={}", self.autonomy),

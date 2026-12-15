@@ -287,7 +287,7 @@ fn handle(mut stream: TcpStream, token: &str, tx: &Sender<Msg>, hwnd: usize, tem
             let id = (1..).map(|n| format!("{kind}{n}")).find(|id| !taken(id)).unwrap_or_default();
             let file = format!("{folder}/{id}.png");
             let img = match kind {
-                "character" => base.template(),
+                "character" => base.labeled_template(),
                 "gesture" => crate::mods::atlas::gesture_template(),
                 _ => RgbaImage::new(48, 48),
             };
@@ -373,5 +373,17 @@ mod tests {
         assert!(head.starts_with("HTTP/1.1 404"));
         let (head, _) = call(&srv.url, "POST", "/api/save?set=items&part=png", Some(&token), b"not a png");
         assert!(head.starts_with("HTTP/1.1 400"));
+    }
+
+    /// The page's copy of the sheet rows (labels and key numbers), as `character::SHEET_ROWS`.
+    #[test]
+    fn the_page_knows_the_sheet_rows() {
+        use crate::character::{LABEL_CELLS, SHEET_COLS, SHEET_ROWS};
+        let rows: Vec<String> = SHEET_ROWS
+            .iter()
+            .map(|(label, ks)| format!("[\"{label}\", [{}]]", ks.iter().map(|&k| (k as u8).to_string()).collect::<Vec<_>>().join(", ")))
+            .collect();
+        let line = format!("const SHEET_ROWS = [{}], SHEET_COLS = {SHEET_COLS}, LABEL_CELLS = {LABEL_CELLS};", rows.join(", "));
+        assert!(PAGE.contains(&line), "editor.html should have:\n{line}");
     }
 }

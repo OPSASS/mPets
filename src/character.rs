@@ -47,7 +47,7 @@ impl FrameSet {
     }
     fn set(&mut self, k: Key, f: Frame) {
         // Feet must touch the ground; only bobbing frames are lifted on purpose.
-        let f = if matches!(k, Key::Walk0 | Key::Walk2 | Key::Pad1) { f } else { trim_bottom(f) };
+        let f = if matches!(k, Key::Walk0 | Key::Walk2 | Key::Pad1 | Key::Run1) { f } else { trim_bottom(f) };
         self.map[k as usize] = self.list.len() as u8;
         self.list.push(f);
     }
@@ -158,8 +158,35 @@ pub enum Key {
     /// Standing on one leg, the other held out toward the screen as a giant foot (taken off the
     /// frame like the reaching arm).
     Leg,
+    /// Running flat out: stretched long, then legs gathered under the body.
+    Run0,
+    Run1,
+    /// Sprawled flat on the ground, legs stretched out front and back.
+    Sprawl,
+    /// Up on the hind legs with the front paws held together (people: hands clasped, pleading).
+    Beg,
+    /// Seen from behind, standing and sitting. 3D figures show these by turning away.
+    Back,
+    BackSit,
+    /// Seated and swinging the legs (on a swing, on the edge of a ledge), one step each.
+    Dangle0,
+    Dangle1,
+    /// Halfway down into a sit (between `Stand` and `Sit`).
+    SitDown,
+    /// Relaxed sits on the floor: one knee drawn up with an arm resting on it, leaning back on
+    /// the hands with the legs stretched out, and the legs folded to one side.
+    SitKnee,
+    SitBack,
+    SitSide,
+    /// Kneeling upright on both knees, shins flat behind (animals: a bow, chest down to the
+    /// front paws). 3D figures turn side-on for it.
+    Kneel,
 }
-pub const KEY_COUNT: usize = 72;
+pub const KEY_COUNT: usize = 85;
+/// Ways of sitting the pet takes turns with (see `Pet::sit_style`).
+pub const SIT_STYLES: [Key; 5] = [Key::Sit, Key::SitKnee, Key::SitBack, Key::SitSide, Key::Kneel];
+/// Keys in pose sheets drawn before the running, sprawling and begging poses were added.
+const OLD_KEY_COUNT: usize = 72;
 pub const ROLL: [Key; 4] = [Key::Roll0, Key::Roll1, Key::Roll2, Key::Roll3];
 
 impl Key {
@@ -169,6 +196,8 @@ impl Key {
     }
 }
 pub const WALK: [Key; 4] = [Key::Walk0, Key::Walk1, Key::Walk2, Key::Walk3];
+pub const RUN: [Key; 2] = [Key::Run0, Key::Run1];
+pub const DANGLE: [Key; 2] = [Key::Dangle0, Key::Dangle1];
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Glyph {
@@ -424,17 +453,18 @@ impl Character {
         let model = sp.model(wear);
         let pose = sp.pose();
         let mut fs = FrameSet::new();
-        let mut done: Vec<(voxel::Pose, Key)> = Vec::new();
+        let mut done: Vec<(voxel::Pose, f32, Key)> = Vec::new();
         for i in 0..KEY_COUNT as u8 {
             let k: Key = unsafe { std::mem::transmute(i) };
             let p = pose(k);
-            if let Some(&(_, src)) = done.iter().find(|(q, _)| *q == p) {
+            let yaw = if matches!(k, Key::Back | Key::BackSit) { -std::f32::consts::FRAC_PI_2 } else { 0.0 };
+            if let Some(&(_, _, src)) = done.iter().find(|(q, y, _)| *q == p && *y == yaw) {
                 fs.alias(k, src);
                 continue;
             }
-            let shot = model.render_at(&p, 0.0, 0.0);
+            let shot = model.render_at(&p, yaw, 0.0);
             fs.set(k, Frame { w: shot.w, h: shot.h, px: shot.px });
-            done.push((p, k));
+            done.push((p, yaw, k));
         }
         Character::finish(fs, CAT_SCALE[size.min(2)] + sp.zoom(), sp.head())
     }
@@ -491,8 +521,9 @@ impl Character {
         &self.frames[i as usize]
     }
 
-    /// Every pose of a flat figure in one picture (see `SHEET_COLS`), at one pixel per pixel
-    /// of its art, each standing on the bottom of its cell, centered. None for 3D figures.
+    /// Every pose of a flat figure in one picture laid out as `SHEET_ROWS` (one movement per
+    /// row, its label cells left empty), at one pixel per pixel of its art, each standing on the
+    /// bottom of its cell, centered. None for 3D figures.
     pub fn sheet(&self) -> Option<RgbaImage> {
         if self.turns() {
             return None;
@@ -500,11 +531,12 @@ impl Character {
         let keys = all_keys();
         let cw = keys.iter().map(|&k| self.drawn(k).w).max().unwrap_or(1) + 4;
         let ch = keys.iter().map(|&k| self.drawn(k).h).max().unwrap_or(1) + 4;
-        let rows = KEY_COUNT.div_ceil(SHEET_COLS);
-        let mut img = RgbaImage::new((cw * SHEET_COLS) as u32, (ch * rows) as u32);
-        for (i, &k) in keys.iter().enumerate() {
+        let (cols, rows) = SheetLayout::Rows.size();
+        let mut img = RgbaImage::new((cw * cols) as u32, (ch * rows) as u32);
+        for &k in &keys {
             let f = self.drawn(k);
-            let (x0, y0) = ((i % SHEET_COLS) * cw + (cw - f.w) / 2, (i / SHEET_COLS) * ch + ch - f.h);
+            let (col, row) = SheetLayout::Rows.cell(k).expect("every pose has a row");
+            let (x0, y0) = (col * cw + (cw - f.w) / 2, row * ch + ch - f.h);
             for y in 0..f.h {
                 for x in 0..f.w {
                     img.put_pixel((x0 + x) as u32, (y0 + y) as u32, image::Rgba(crate::mods::art::unpremultiply(f.px[y * f.w + x])));
@@ -520,15 +552,20 @@ impl Character {
         if self.turns() {
             return self;
         }
-        let rows = KEY_COUNT.div_ceil(SHEET_COLS);
-        let (cw, ch) = (img.width() as usize / SHEET_COLS, img.height() as usize / rows);
+        let layout = SheetLayout::of(img.width(), img.height());
+        let (cols, rows) = layout.size();
+        let (cw, ch) = (img.width() as usize / cols, img.height() as usize / rows);
         if cw == 0 || ch == 0 {
             return self;
         }
         let mut fs = FrameSet::new();
         let mut seen: Vec<(Key, Frame)> = Vec::new();
-        for (i, k) in all_keys().into_iter().enumerate() {
-            let (cx, cy) = ((i % SHEET_COLS) * cw, (i / SHEET_COLS) * ch);
+        for k in all_keys() {
+            let Some((col, row)) = layout.cell(k) else {
+                fs.set(k, self.drawn(k).clone());
+                continue;
+            };
+            let (cx, cy) = (col * cw, row * ch);
             let cell = Frame { w: cw, h: ch, px: (0..cw * ch).map(|j| crate::mods::art::premultiply(img.get_pixel((cx + j % cw) as u32, (cy + j / cw) as u32).0)).collect() };
             let f = trim_sides(cell).unwrap_or_else(|| self.drawn(k).clone());
             if let Some((src, _)) = seen.iter().find(|(_, g)| g.w == f.w && g.h == f.h && g.px == f.px) {
@@ -741,8 +778,11 @@ impl Character {
         let ax = ow as f32 / 2.0 + (self.head.0 - 0.5) * sw * dir;
         let ay = oh as f32 - (1.0 - self.head.1) * sh;
         let ps = self.ps as i32;
+        // Held things follow the hand down when the pose is lower than standing (seated).
+        let drop = (sh - (rh * s) as f32).max(0.0) as i32;
         for &(g, gx, gy) in parts {
-            blit_rows(out, ow, oh, glyph(g), ax as i32 + gx * ps, ay as i32 + gy * ps, ps);
+            let dy = if matches!(g, Glyph::Comb | Glyph::Cup | Glyph::Lipstick) { drop } else { 0 };
+            blit_rows(out, ow, oh, glyph(g), ax as i32 + gx * ps, ay as i32 + gy * ps + dy, ps);
         }
     }
 
@@ -908,6 +948,15 @@ pub fn palette(ch: u8) -> u32 {
 }
 
 /// Glyph pixel rows, relative to the top-left corner.
+/// Small things the pet holds in a hand by its head, and the pose whose hand holds each.
+pub fn holds(key: Key, g: Glyph) -> bool {
+    match g {
+        Glyph::Comb => key == Key::Comb,
+        Glyph::Cup | Glyph::Lipstick => key == Key::Spoon,
+        _ => true,
+    }
+}
+
 fn glyph(g: Glyph) -> &'static [&'static str] {
     match g {
         Glyph::Heart => &[".KK.KK.", "KRRKRRK", "KRRRRRK", ".KRRRK.", "..KRK..", "...K..."],
@@ -1098,6 +1147,62 @@ const CAT_LIE: [&str; 17] = [
     "..KKKKKKKKKKKKKKKKKKKKKK",
 ];
 
+/// Cat sprawled flat on its belly, chin down, legs stretched out front and back.
+const CAT_SPRAWL: [&str; 10] = [
+    "....................K.....K...",
+    "...................KPK...KPK..",
+    "...................KOOKKKOOK..",
+    "....KKKKKKKKKKKKKKKKOOOOOOOK..",
+    "...KOOoOOoOOoOOoOOOKOKOOOKOK..",
+    ".KKOOOOOOOOOOOOOOOOKKOKOKOKK..",
+    "KOOOOOOOOOOOOOOOOOOKOWWPWWOK..",
+    ".KKOOOOWWWWWWOOOOOOOKWWWWWK...",
+    "KWWOOOOOOOOOOOOOOOOOOKKKKKOWWK",
+    "KKKKKKKKKKKKKKKKKKKKKKKKKKKKKK",
+];
+
+/// Cat seen from behind, standing, tail up at its side.
+const CAT_BACK: [&str; 17] = [
+    "...............",
+    "...............",
+    "..K.......K....",
+    ".KPK.....KPK...",
+    ".KOOKKKKKOOK.K.",
+    ".KOOOOOOOOOKKOK",
+    ".KOoOOOOOoOKKOK",
+    ".KOOoOoOoOOKKOK",
+    "..KOOOOOOOK.KOK",
+    ".KKOOOOOOOKKKOK",
+    ".KOOoOOOoOOKKOK",
+    ".KOOOoOoOOOKOK.",
+    ".KOOOOOOOOOOK..",
+    ".KOOOOOOOOOK...",
+    ".KOOKKKKKOOK...",
+    ".KWWK...KWWK...",
+    ".KKKK...KKKK...",
+];
+
+/// Cat seen from behind, sitting.
+const CAT_BACK_SIT: [&str; 17] = [
+    "...............",
+    "...............",
+    "...K.......K...",
+    "..KPK.....KPK..",
+    "..KOOKKKKKOOK..",
+    "..KOOOOOOOOOK..",
+    "..KOoOOOOOoOK..",
+    "..KOOoOoOoOOK..",
+    "...KOOOOOOOK...",
+    "..KKOOOOOOOKK..",
+    ".KOOOoOOOoOOOK.",
+    ".KOOOOoOoOOOOK.",
+    "KOOOOOOOOOOOOOK",
+    "KOOOOOOOOOOOOOK",
+    "KOOOOOOOOOOOOOK",
+    "KWWOOOOOOOOOWWK",
+    "KKKKKKKKKKKKKKK",
+];
+
 #[derive(Clone, Copy)]
 enum Body {
     Std(Legs),
@@ -1217,6 +1322,74 @@ fn cat_crawl(b: bool) -> Frame {
         low.push(v);
     }
     grid_frame(&low)
+}
+
+/// Galloping: `gathered` false is stretched out (front paws forward, hind paws back), true has
+/// the legs bunched up under the belly.
+fn cat_run(gathered: bool) -> Frame {
+    let mut g = cat_grid(Body::Std(Legs::Stand), Eyes::Open, false, 0);
+    let rows: [&str; 4] = if gathered {
+        [
+            "...KOOKKKKKKKKOOOK......",
+            ".......KOOKKOOOK........",
+            "......KWWKKWWWK.........",
+            "......KKKKKKKKK.........",
+        ]
+    } else {
+        [
+            "..KOOOKKKKKKKKKOOOOK....",
+            ".KOOK...........KOOOK...",
+            "KWWK.............KWWWK..",
+            "KKKK..............KKKKK.",
+        ]
+    };
+    for (i, r) in rows.iter().enumerate() {
+        put(&mut g, 13 + i, 0, r);
+    }
+    // The tail streams out behind instead of standing up.
+    for row in g.iter_mut().take(10).skip(5) {
+        row[..3].fill(b'.');
+    }
+    put(&mut g, 8, 0, "KKK");
+    put(&mut g, 9, 0, "KOO");
+    put(&mut g, 10, 0, "KKK");
+    grid_frame(&g)
+}
+
+/// Sitting up on the hind legs, front paws lifted and held together under the chin.
+fn cat_beg() -> Frame {
+    let mut g = cat_grid(Body::Sit, Eyes::Happy, false, 0);
+    for (r, row) in [
+        "............KKK",
+        "...........KOOoO",
+        "...........KOOoOOKKKKKK.",
+        "...........KOOoOOKWWWK..",
+        "...........KOoOOOKWWK...",
+        "...........KOOoOOOKK....",
+        ".KK........KOOOOOOK.....",
+        "KOOK......KOWWOOOOK.....",
+        ".KKKKKKKKKKKKKKKKKK.....",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let row = if row.len() < CAT_W && r >= 2 { format!("{row:.<24}") } else { row.to_string() };
+        put(&mut g, 8 + r, 0, &row);
+    }
+    grid_frame(&g)
+}
+
+/// Sitting and flicking the tail up and down (`up`), as a cat swings its legs on a seat.
+fn cat_dangle(up: bool) -> Frame {
+    let mut g = cat_grid(Body::Sit, Eyes::Happy, false, 0);
+    if up {
+        put(&mut g, 11, 0, ".KK.....");
+        put(&mut g, 12, 0, "KOOK....");
+        put(&mut g, 13, 0, ".KOOK...");
+        put(&mut g, 14, 0, "..KOOK..");
+        put(&mut g, 15, 0, "...KKKKK");
+    }
+    grid_frame(&g)
 }
 
 /// Lowers the head (eating, stalking): shifts the 9-row head area starting at `top` down by `dy` rows.
@@ -1354,6 +1527,19 @@ impl Character {
         fs.set(Key::Punch, cat_frame_ex(Body::SitPaw, Angry, false, 0));
         fs.set(Key::Kick, skew(&cat_frame(Spread, Angry, true), -2));
         fs.alias(Key::Reach, Key::Paw);
+        fs.set(Key::Run0, cat_run(false));
+        fs.set(Key::Run1, cat_run(true));
+        fs.set(Key::Sprawl, rows_frame(&CAT_SPRAWL));
+        fs.set(Key::Beg, cat_beg());
+        fs.set(Key::Back, rows_frame(&CAT_BACK));
+        fs.set(Key::BackSit, rows_frame(&CAT_BACK_SIT));
+        fs.set(Key::Dangle0, cat_dangle(true));
+        fs.set(Key::Dangle1, cat_dangle(false));
+        fs.alias(Key::SitDown, Key::Crouch);
+        fs.alias(Key::SitKnee, Key::Dangle1);
+        fs.alias(Key::SitBack, Key::Lie);
+        fs.alias(Key::SitSide, Key::Loaf);
+        fs.alias(Key::Kneel, Key::Stretch);
         Character::finish(fs, CAT_SCALE[size.min(2)], (19.5 / 24.0, 2.0 / 17.0))
     }
 
@@ -1403,10 +1589,23 @@ impl Character {
         let scale = (SIZE_PX[size.min(2)] as f32 / rows.len() as f32).round().max(1.0) as usize;
         let shut = frame(&look.rows_with(false, true));
         let mut ch = Character::animate_with(frame(&rows), scale, Some(frame(&look.rows(true))), Some(shut), true, None);
+        ch.set_back(frame(&look.back_rows()));
         if look.hat == 6 {
             ch.add_party_cone();
         }
         ch
+    }
+
+    /// Uses a drawing of the figure from behind for the back poses, sitting squashed as `Sit` is.
+    fn set_back(&mut self, back: Frame) {
+        let (w, h) = (back.w, back.h);
+        let sit = trim_bottom(if h as f32 > w as f32 * 1.3 { seated(&back) } else { resize_nn(&back, w + w / 25, h * 88 / 100) });
+        for (k, f) in [(Key::Back, trim_bottom(back)), (Key::BackSit, sit)] {
+            self.max_w = self.max_w.max(f.w);
+            self.max_h = self.max_h.max(f.h);
+            self.map[k as usize] = self.frames.len() as u8;
+            self.frames.push(f);
+        }
     }
 
     /// Stands the party hat's cone on its brim in every frame. The brim is part of the body
@@ -1474,8 +1673,22 @@ impl Character {
         fs.set(Key::Alert, resize_nn(&base, w * 92 / 100, h * 110 / 100));
         fs.set(Key::Air, resize_nn(&base, w * 94 / 100, h * 108 / 100));
         fs.set(Key::Drag, rotate(&base, 12.0));
-        let sit = resize_nn(&base, w + w / 25, h * 88 / 100);
-        fs.set(Key::SitBlink, resize_nn(&shut, w + w / 25, h * 87 / 100));
+        // Upright figures sit cross-legged; animals (wide images) are squashed down onto their haunches.
+        let sit = if tall { seated(&base) } else { resize_nn(&base, w + w / 25, h * 88 / 100) };
+        fs.set(Key::SitBlink, if tall { seated(&shut) } else { resize_nn(&shut, w + w / 25, h * 87 / 100) });
+        fs.set(Key::SitDown, if tall { squat(&base) } else { resize_nn(&base, w + w / 50, h * 94 / 100) });
+        if tall {
+            fs.set(Key::SitKnee, knee_up(&base));
+            fs.set(Key::SitBack, lean_back(&base));
+            fs.set(Key::SitSide, side_sit(&base));
+            fs.set(Key::Kneel, kneel(&base));
+        } else {
+            // Animals bow: chest down toward the front paws, rear up.
+            fs.set(Key::Kneel, rotate(&resize_nn(&base, w, h * 88 / 100), 14.0));
+            fs.set(Key::SitKnee, rotate(&resize_nn(&base, w, h * 90 / 100), -10.0));
+            fs.set(Key::SitBack, rotate(&resize_nn(&base, w + w / 20, h * 85 / 100), -18.0));
+            fs.set(Key::SitSide, resize_nn(&base, w + w / 6, h * 72 / 100));
+        }
         fs.set(Key::Paw, rotate(&sit, -6.0));
         fs.set(Key::Sit, sit);
         let lie = if tall { rotate90(&base) } else { resize_nn(&base, w + w / 4, h * 62 / 100) };
@@ -1510,6 +1723,16 @@ impl Character {
         fs.alias(Key::Pee, Key::Crouch);
         fs.set(Key::Punch, skew(&base, -swing - 1));
         fs.set(Key::Kick, legs(&base, swing * 2));
+        let lean = (swing / 2).max(1);
+        fs.set(Key::Run0, skew(&legs(&base, swing * 2), lean));
+        fs.set(Key::Run1, bob(&skew(&legs(&base, -swing), lean), unit * 2));
+        fs.set(Key::Sprawl, if tall { rotate90(&base) } else { resize_nn(&base, w + w / 3, h * 55 / 100) });
+        // Upright figures stretch up tall; animals rear up onto their hind legs.
+        fs.set(Key::Beg, if tall { stretch_v(&base, 104) } else { rotate(&resize_nn(&base, w * 90 / 100, h * 104 / 100), -24.0) });
+        // One photo shows no back: the back poses stay the front ones.
+        fs.alias(Key::BackSit, Key::Sit);
+        fs.set(Key::Dangle0, if tall { perched(&base, -1) } else { legs(&sat, swing) });
+        fs.set(Key::Dangle1, if tall { perched(&base, 1) } else { legs(&sat, -swing) });
 
         let posable = rigged.is_some() || limbs.iter().any(Option::is_some);
         let pose = |f: &Frame, l: (f32, f32), rr: (f32, f32)| match &rigged {
@@ -1535,8 +1758,8 @@ impl Character {
                 fs.set(Key::ArmsUp, arms((170.0, 178.0), (170.0, 178.0)));
                 fs.set(Key::ArmsOut, arms((90.0, 90.0), (90.0, 90.0)));
                 fs.set(Key::Squat, squat(&arms((-60.0, -80.0), (-60.0, -80.0))));
-                fs.set(Key::Pad0, arms((-10.0, -120.0), (-10.0, -120.0)));
-                fs.set(Key::Pad1, bob(&arms((-10.0, -128.0), (-10.0, -112.0)), unit));
+                fs.set(Key::Pad0, seated(&arms((-10.0, -120.0), (-10.0, -120.0))));
+                fs.set(Key::Pad1, bob(&seated(&arms((-10.0, -128.0), (-10.0, -112.0))), unit));
                 fs.set(Key::Lift, arms((70.0, 170.0), (70.0, 170.0)));
                 fs.set(Key::Tree, legs(&arms((170.0, 185.0), (170.0, 175.0)), -swing));
                 fs.set(Key::Tired, skew(&stretch_v(&arms((-30.0, -15.0), (-30.0, -15.0)), 93), 1));
@@ -1555,6 +1778,13 @@ impl Character {
                 fs.set(Key::Punch, arms((-30.0, -150.0), (90.0, 90.0)));
                 fs.set(Key::Kick, legs(&arms((60.0, 60.0), (60.0, 60.0)), swing * 2));
                 fs.set(Key::Reach, arms(down, (130.0, 130.0)));
+                fs.set(Key::Run0, skew(&legs(&arms((-25.0, -95.0), (-10.0, -60.0)), swing * 2), lean));
+                fs.set(Key::Run1, bob(&skew(&legs(&arms((-10.0, -60.0), (-25.0, -95.0)), -swing), lean), unit * 2));
+                fs.set(Key::Sprawl, rotate90(&arms((90.0, 90.0), (90.0, 90.0))));
+                fs.set(Key::Beg, pose(shy_base, (-15.0, -125.0), (-15.0, -125.0)));
+                fs.set(Key::SitKnee, knee_up(&arms(down, (-30.0, -100.0))));
+                fs.set(Key::SitBack, lean_back(&arms((22.0, 18.0), (22.0, 18.0))));
+                fs.set(Key::Kneel, kneel(&arms((-20.0, -60.0), (-20.0, -60.0))));
             }
             false => {
                 fs.set(Key::Yawn, resize_nn(&base, w * 92 / 100, h * 108 / 100));
@@ -1692,10 +1922,113 @@ fn pixelate(img: &RgbaImage, target: usize) -> Frame {
     trim_bottom(f)
 }
 
-/// Poses per row in a sheet of poses (see `Character::sheet`), in the order of `Key`.
-pub const SHEET_COLS: usize = 12;
+/// The rows of a pose sheet (see `Character::sheet`): a label, then the poses of one movement
+/// from left to right. Every key is in exactly one row.
+pub const SHEET_ROWS: &[(&str, &[Key])] = &[
+    ("Đứng", &[Key::Stand, Key::Blink, Key::Tail, Key::Nod, Key::Tilt]),
+    ("Đi", &[Key::Walk0, Key::Walk1, Key::Walk2, Key::Walk3]),
+    ("Chạy", &[Key::Run0, Key::Run1]),
+    ("Bò", &[Key::Crawl0, Key::Crawl1]),
+    ("Leo", &[Key::Climb0, Key::Climb1]),
+    ("Bay, bị nhấc", &[Key::Air, Key::Drag]),
+    ("Ngồi", &[Key::SitDown, Key::Sit, Key::SitBlink, Key::SitSway0, Key::SitSway1]),
+    ("Ngồi thư giãn", &[Key::SitKnee, Key::SitBack, Key::SitSide]),
+    ("Quỳ gối", &[Key::Kneel]),
+    ("Đung đưa", &[Key::Dangle0, Key::Dangle1]),
+    ("Nằm", &[Key::Lie, Key::LieBlink, Key::Sprawl, Key::BellyUp]),
+    ("Cuộn tròn, ngủ", &[Key::Loaf, Key::LoafBlink, Key::Sleep, Key::Curl, Key::CurlBreath]),
+    ("Lăn", &[Key::Roll0, Key::Roll1, Key::Roll2, Key::Roll3]),
+    ("Quay lưng", &[Key::Back, Key::BackSit]),
+    ("Vui", &[Key::Happy, Key::Alert, Key::ArmsUp, Key::ArmsOut, Key::Pose, Key::Selfie]),
+    ("Buồn, giận", &[Key::Sad, Key::Tired, Key::ChinRest, Key::Angry]),
+    ("Khóc, ngại", &[Key::Cry0, Key::Cry1, Key::Shy, Key::RubEyes]),
+    ("Vẫy tay", &[Key::Wave0, Key::Wave1, Key::Paw, Key::Reach]),
+    ("Năn nỉ", &[Key::Beg]),
+    ("Ăn", &[Key::Eat0, Key::Eat1, Key::Spoon, Key::Lick]),
+    ("Ngáp, vươn vai", &[Key::Yawn, Key::Stretch]),
+    ("Chải, tắm, lắc", &[Key::Comb, Key::Scrub0, Key::Scrub1, Key::Shake0, Key::Shake1]),
+    ("Gõ phím, chơi game", &[Key::Type0, Key::Type1, Key::Pad0, Key::Pad1]),
+    ("Tập thể dục", &[Key::Lift, Key::Tree, Key::Squat, Key::Crouch]),
+    ("Đấm, đá", &[Key::Punch, Key::Kick, Key::Leg]),
+    ("Đi vệ sinh", &[Key::Pee]),
+];
+/// Cells at the start of each sheet row kept for its label.
+pub const LABEL_CELLS: usize = 2;
+/// Cells across a sheet: the label, then room for the longest row.
+pub const SHEET_COLS: usize = LABEL_CELLS + 6;
+/// Columns of the old pose sheets, which held the first `OLD_KEY_COUNT` keys in `Key` order.
+const OLD_SHEET_COLS: usize = 12;
 
-fn all_keys() -> Vec<Key> {
+/// How a pose sheet picture is laid out.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum SheetLayout {
+    /// One movement per row, as `SHEET_ROWS`.
+    Rows,
+    /// The old grid of 12 columns holding the first keys in `Key` order.
+    Grid,
+}
+
+impl SheetLayout {
+    /// Cells across and down.
+    pub fn size(self) -> (usize, usize) {
+        match self {
+            SheetLayout::Rows => (SHEET_COLS, SHEET_ROWS.len()),
+            SheetLayout::Grid => (OLD_SHEET_COLS, OLD_KEY_COUNT.div_ceil(OLD_SHEET_COLS)),
+        }
+    }
+
+    /// Cell (column, row) of pose `k`, None when this layout has no cell for it.
+    pub fn cell(self, k: Key) -> Option<(usize, usize)> {
+        match self {
+            SheetLayout::Rows => SHEET_ROWS.iter().enumerate().find_map(|(r, (_, ks))| ks.iter().position(|&x| x == k).map(|c| (LABEL_CELLS + c, r))),
+            SheetLayout::Grid => ((k as usize) < OLD_KEY_COUNT).then(|| (k as usize % OLD_SHEET_COLS, k as usize / OLD_SHEET_COLS)),
+        }
+    }
+
+    /// The layout of a sheet `w` x `h` px: one that splits it into whole cells, and of those
+    /// the one whose cells come out closest to square (the two layouts differ about fourfold).
+    pub fn of(w: u32, h: u32) -> Self {
+        let fit = |l: SheetLayout| {
+            let (c, r) = l.size();
+            let whole = w as usize % c == 0 && h as usize % r == 0;
+            let aspect = ((h as f32 / r as f32) / (w as f32 / c as f32).max(1.0)).max(1e-3).ln().abs();
+            (!whole, aspect)
+        };
+        let (a, b) = (fit(SheetLayout::Rows), fit(SheetLayout::Grid));
+        if b.0 < a.0 || (b.0 == a.0 && b.1 < a.1) { SheetLayout::Grid } else { SheetLayout::Rows }
+    }
+}
+
+/// Writes each row's label (see `SHEET_ROWS`) into the label cells of a sheet laid out by
+/// `Character::sheet`, for people drawing over it. Sheets read back skip these cells.
+pub fn label_sheet(img: &mut RgbaImage) {
+    let (cols, rows) = SheetLayout::Rows.size();
+    let (cw, ch) = (img.width() as i32 / cols as i32, img.height() as i32 / rows as i32);
+    let lw = cw * LABEL_CELLS as i32 - 3;
+    if lw < 8 || ch < 6 {
+        return;
+    }
+    let mut dib = crate::win::Dib::new(lw, ch);
+    let font = crate::win::pixel_font(9, false);
+    for (r, (label, _)) in SHEET_ROWS.iter().enumerate() {
+        dib.buffer().fill(0);
+        let (_, th) = crate::win::measure_text(dib.dc(), font, label, lw);
+        let top = ((ch - th) / 2).max(0);
+        crate::win::draw_text(dib.dc(), font, label, windows_sys::Win32::Foundation::RECT { left: 0, top, right: lw, bottom: ch }, 0x2B2233);
+        let buf = dib.buffer();
+        for y in 0..ch {
+            for x in 0..lw {
+                // Unsmoothed text: a pixel is either untouched (0) or the ink.
+                if buf[(y * lw + x) as usize] & 0xFF_FFFF != 0 {
+                    img.put_pixel((x + 2) as u32, (r as i32 * ch + y) as u32, image::Rgba([0x2B, 0x22, 0x33, 255]));
+                }
+            }
+        }
+    }
+    crate::win::delete_font(font);
+}
+
+pub fn all_keys() -> Vec<Key> {
     (0..KEY_COUNT as u8).map(|i| unsafe { std::mem::transmute::<u8, Key>(i) }).collect()
 }
 
@@ -2352,6 +2685,256 @@ fn skew(f: &Frame, k: i32) -> Frame {
     o
 }
 
+/// Where the legs of an upright figure start (frame row) and the x between them.
+fn hips(f: &Frame) -> (usize, i32) {
+    find_crotch(f).map_or((f.h * 62 / 100, f.w as i32 / 2), |(y, x)| (y.max(1) as usize, x))
+}
+
+/// The most common opaque color among `rows` of `f`, other than `skip`.
+fn main_color(f: &Frame, rows: std::ops::Range<usize>, skip: u32) -> Option<u32> {
+    let mut count: Vec<(u32, usize)> = Vec::new();
+    for y in rows.filter(|&y| y < f.h) {
+        for &c in &f.px[y * f.w..(y + 1) * f.w] {
+            if c >> 24 < 0x80 || c == skip {
+                continue;
+            }
+            match count.iter_mut().find(|e| e.0 == c) {
+                Some(e) => e.1 += 1,
+                None => count.push((c, 1)),
+            }
+        }
+    }
+    count.into_iter().max_by_key(|e| e.1).map(|e| e.0)
+}
+
+/// Front view of an upright figure sitting cross-legged on the floor: the legs below the hips
+/// become a wide, low lap in the trousers' color with a shoe at each end; the body above
+/// stays as it is.
+fn seated(f: &Frame) -> Frame {
+    let (split, _) = hips(f);
+    let Some((l, r)) = (0..split).rev().find_map(|y| row_span(f, y)) else { return f.clone() };
+    let legs = f.h - split;
+    let outline = f.get(l, split as i32 - 1);
+    let pants = main_color(f, split..split + legs * 2 / 3, outline).unwrap_or(outline);
+    let shoe = main_color(f, f.h.saturating_sub(2)..f.h, outline).unwrap_or(outline);
+    let hip_w = (r - l + 1) as usize;
+    let lap_h = (legs * 40 / 100).max(4);
+    let lap_w = (hip_w * 17 / 10).max(hip_w + 4);
+    let w = f.w.max(lap_w + 2);
+    let dx = (w - f.w) / 2;
+    let mut o = Frame::new(w, split + lap_h);
+    for y in 0..split {
+        o.px[y * w + dx..y * w + dx + f.w].copy_from_slice(&f.px[y * f.w..(y + 1) * f.w]);
+    }
+    let cx = (l + r) as f32 / 2.0 + dx as f32;
+    let shoe_w = (hip_w / 5).max(2) as i32;
+    for y in 0..lap_h {
+        // Widens from the hips to the knees over the first third, rounded at the bottom.
+        let grow = (y as f32 / (lap_h as f32 / 3.0)).min(1.0);
+        let mut half = hip_w as f32 / 2.0 + (lap_w - hip_w) as f32 / 2.0 * grow;
+        if y + 1 == lap_h {
+            half -= 1.0;
+        }
+        let (x0, x1) = ((cx - half).round() as i32, (cx + half).round() as i32);
+        for x in x0..=x1 {
+            let edge = x == x0 || x == x1 || y + 1 == lap_h;
+            let near_end = (x - x0 < shoe_w + 1 || x1 - x < shoe_w + 1) && y + 3 >= lap_h;
+            let c = if edge { outline } else if near_end { shoe } else { pants };
+            o.set(x, (split + y) as i32, c);
+        }
+    }
+    // The crossed shins: a fold line across the middle of the lap.
+    let fold = split + lap_h * 55 / 100;
+    for x in (cx - lap_w as f32 / 4.0).round() as i32..=(cx + lap_w as f32 / 4.0).round() as i32 {
+        o.set(x, fold as i32, outline);
+    }
+    o
+}
+
+/// Colors of an upright figure's lower body: outline, trousers and shoes, with the hips row,
+/// the hips span (frame x) and the leg length.
+struct LegPaint {
+    outline: u32,
+    pants: u32,
+    shoe: u32,
+    split: usize,
+    hips: (i32, i32),
+    legs: usize,
+}
+
+fn leg_paint(f: &Frame) -> Option<LegPaint> {
+    let (split, _) = hips(f);
+    let (l, _) = (0..split).rev().find_map(|y| row_span(f, y))?;
+    let legs = f.h - split;
+    let outline = f.get(l, split as i32 - 1);
+    let pants = main_color(f, split..split + legs * 2 / 3, outline).unwrap_or(outline);
+    let shoe = main_color(f, f.h.saturating_sub(2)..f.h, outline).unwrap_or(outline);
+    let hips = row_span(f, split).unwrap_or((l, l + 1));
+    Some(LegPaint { outline, pants, shoe, split, hips, legs })
+}
+
+/// A box in the trousers' color with an outline (`rows` and `cols` inclusive), its last `shoe`
+/// rows in the shoes' color: a leg seen end-on or upright.
+fn leg_box(o: &mut Frame, p: &LegPaint, cols: (i32, i32), rows: (i32, i32), shoe: i32) {
+    for y in rows.0..=rows.1 {
+        for x in cols.0..=cols.1 {
+            // Rounded top corners.
+            if y == rows.0 && (x == cols.0 || x == cols.1) {
+                continue;
+            }
+            let edge = x == cols.0 || x == cols.1 || y == rows.0 || y == rows.1;
+            let c = if edge { p.outline } else if y > rows.1 - 1 - shoe { p.shoe } else { p.pants };
+            o.set(x, y, c);
+        }
+    }
+}
+
+/// Front view sitting on the floor with the right-hand knee drawn up toward the chest: the lap
+/// of `seated` with an upright shin and knee standing in front of that side of the body.
+fn knee_up(f: &Frame) -> Frame {
+    let mut o = seated(f);
+    let Some(p) = leg_paint(f) else { return o };
+    let dx = (o.w as i32 - f.w as i32) / 2;
+    let (l, r) = (p.hips.0 + dx, p.hips.1 + dx);
+    let leg_w = ((r - l + 1) / 2).max(3);
+    let bottom = o.h as i32 - 1;
+    let top = p.split as i32 - (p.legs as i32 * 35 / 100);
+    leg_box(&mut o, &p, (r - leg_w + 1, r + 1), (top, bottom), 2);
+    o
+}
+
+/// Front view leaning back on the hands, legs stretched out toward the viewer: the legs drawn
+/// short (seen end-on) ending in the shoes, the arms set out to the sides as the caller posed.
+fn lean_back(f: &Frame) -> Frame {
+    let Some(p) = leg_paint(f) else { return f.clone() };
+    let body = resize_nn(&Frame { w: f.w, h: p.split, px: f.px[..p.split * f.w].to_vec() }, f.w, p.split * 94 / 100);
+    let low = (p.legs * 28 / 100).max(4);
+    let mut o = Frame::new(f.w, body.h + low);
+    o.px[..body.h * f.w].copy_from_slice(&body.px);
+    let (l, r) = p.hips;
+    let mid = (l + r) / 2;
+    let top = body.h as i32;
+    let bottom = o.h as i32 - 1;
+    // The soles face the viewer at the ends of the legs: a shoe-colored row near the bottom.
+    leg_box(&mut o, &p, (l, mid), (top - 1, bottom), 1);
+    leg_box(&mut o, &p, (mid, r), (top - 1, bottom), 1);
+    o
+}
+
+/// Front view with both legs folded to the right-hand side: a lap reaching out on that side
+/// only, shoes at its end, the body leaning a little the other way.
+fn side_sit(f: &Frame) -> Frame {
+    let Some(p) = leg_paint(f) else { return f.clone() };
+    let lap_h = (p.legs * 40 / 100).max(5);
+    let (l, r) = p.hips;
+    let reach = ((r - l + 1) * 35 / 100).max(2);
+    let w = (f.w as i32 + 2 * reach + 2) as usize;
+    let dx = (w as i32 - f.w as i32) / 2;
+    let body = skew(&Frame { w: f.w, h: p.split, px: f.px[..p.split * f.w].to_vec() }, -1);
+    let mut o = Frame::new(w, p.split + lap_h);
+    let bx = dx - (body.w as i32 - f.w as i32) / 2;
+    for y in 0..body.h {
+        for x in 0..body.w {
+            let c = body.px[y * body.w + x];
+            if c != 0 {
+                o.set(x as i32 + bx, y as i32, c);
+            }
+        }
+    }
+    let top = p.split as i32;
+    let bottom = o.h as i32 - 1;
+    // Thighs across under the body, then the shins tucked back along the floor.
+    leg_box(&mut o, &p, (l + dx, r + dx + reach), (top, bottom), 0);
+    let shoe_w = ((r - l + 1) / 4).max(2);
+    for y in bottom - 2..bottom {
+        for x in r + dx + reach - shoe_w..r + dx + reach {
+            o.set(x, y, p.shoe);
+        }
+    }
+    o
+}
+
+/// Kneeling upright, seen a little from the side: the thighs straight down to the knees on the
+/// floor, the shins and shoes reaching back behind them, the body above turned slightly.
+fn kneel(f: &Frame) -> Frame {
+    let Some(p) = leg_paint(f) else { return f.clone() };
+    let thigh = (p.legs * 55 / 100).max(3);
+    let (l, r) = p.hips;
+    let shin = ((r - l + 1) * 9 / 10).max(4);
+    let body = skew(&Frame { w: f.w, h: p.split + thigh, px: f.px[..(p.split + thigh) * f.w].to_vec() }, 1);
+    let pad = shin as usize + 1;
+    let mut o = Frame::new(body.w + pad, body.h + 1);
+    for y in 0..body.h {
+        for x in 0..body.w {
+            let c = body.px[y * body.w + x];
+            if c != 0 {
+                o.set((x + pad) as i32, y as i32, c);
+            }
+        }
+    }
+    // The near shin seen from the side: a low bar along the floor behind the knees, ending in
+    // the shoe's sole.
+    let bottom = o.h as i32 - 1;
+    let knee_x = l + pad as i32 + 1;
+    for y in bottom - 2..=bottom {
+        for x in knee_x - shin..=knee_x {
+            let edge = y == bottom - 2 || y == bottom || x == knee_x - shin;
+            let c = if edge { p.outline } else if x < knee_x - shin + 3 { p.shoe } else { p.pants };
+            o.set(x, y, c);
+        }
+    }
+    // Knees resting on the floor: the legs' bottom edge closed off.
+    for x in l + pad as i32..=r + pad as i32 + 1 {
+        if o.get(x, bottom - 1) != 0 {
+            o.set(x, bottom, p.outline);
+        }
+    }
+    o
+}
+
+/// Front view of an upright figure sitting on an edge with the legs hanging: the thighs come
+/// toward the viewer as a short band in the trousers' color, the shins hang down from it.
+/// `step` swings one shin forward (drawn shorter): -1 the left one, 1 the right one.
+fn perched(f: &Frame, step: i32) -> Frame {
+    let (split, mid) = hips(f);
+    let Some((l, r)) = (0..split).rev().find_map(|y| row_span(f, y)) else { return f.clone() };
+    let legs = f.h - split;
+    let outline = f.get(l, split as i32 - 1);
+    let pants = main_color(f, split..split + legs * 2 / 3, outline).unwrap_or(outline);
+    let knee = split + legs * 45 / 100;
+    let shin = f.h - knee;
+    let band = (legs * 22 / 100).max(3);
+    // Measured on the legs: the row above the hips may have the hands beside it.
+    let (ll, lr) = row_span(f, split).unwrap_or((l, r));
+    let half = ((lr - ll) / 2 + 1).max(2);
+    let w = f.w.max(2 * half as usize + 3);
+    let dx = ((w - f.w) / 2) as i32;
+    let mut o = Frame::new(w, split + band + shin);
+    for y in 0..split {
+        for x in 0..f.w {
+            o.px[y * w + x + dx as usize] = f.px[y * f.w + x];
+        }
+    }
+    let cx = (ll + lr) / 2 + dx;
+    for y in 0..band {
+        for x in cx - half..=cx + half {
+            let edge = x == cx - half || x == cx + half || y + 1 == band;
+            o.set(x, (split + y) as i32, if edge { outline } else { pants });
+        }
+    }
+    for x in 0..f.w {
+        let side = if (x as i32) < mid { -1 } else { 1 };
+        let len = if step == side { shin * 3 / 4 } else { shin }.max(1);
+        for y in 0..len {
+            let c = f.px[(knee + y * shin / len) * f.w + x];
+            if c != 0 {
+                o.set(x as i32 + dx, (split + band + y) as i32, c);
+            }
+        }
+    }
+    o
+}
+
 /// Knees bent: the legs are squashed and spread, the upper body is unchanged.
 fn squat(f: &Frame) -> Frame {
     let hip = f.h * 60 / 100;
@@ -2937,6 +3520,57 @@ mod tests {
                     ch.compose(&mut buf, w, h, k, 1, &[(Glyph::Heart, -3, -8)], (k as u8) % 4);
                 }
                 assert!(buf.iter().any(|&c| c != 0));
+            }
+        }
+    }
+
+    #[test]
+    fn every_pose_has_one_cell_in_the_sheet_rows() {
+        for k in all_keys() {
+            let n = SHEET_ROWS.iter().map(|(_, ks)| ks.iter().filter(|&&x| x == k).count()).sum::<usize>();
+            assert_eq!(n, 1, "{k:?}");
+        }
+        assert!(SHEET_ROWS.iter().all(|(_, ks)| ks.len() <= SHEET_COLS - LABEL_CELLS));
+    }
+
+    /// The same poses laid out in the old 12-column grid of the first 72 keys.
+    fn old_grid(ch: &Character) -> RgbaImage {
+        let keys: Vec<Key> = all_keys().into_iter().take(OLD_KEY_COUNT).collect();
+        let cw = keys.iter().map(|&k| ch.drawn(k).w).max().unwrap() + 4;
+        let chh = keys.iter().map(|&k| ch.drawn(k).h).max().unwrap() + 4;
+        let mut img = RgbaImage::new((cw * 12) as u32, (chh * 6) as u32);
+        for (i, &k) in keys.iter().enumerate() {
+            let f = ch.drawn(k);
+            let (x0, y0) = ((i % 12) * cw + (cw - f.w) / 2, (i / 12) * chh + chh - f.h);
+            for y in 0..f.h {
+                for x in 0..f.w {
+                    img.put_pixel((x0 + x) as u32, (y0 + y) as u32, image::Rgba(crate::mods::art::unpremultiply(f.px[y * f.w + x])));
+                }
+            }
+        }
+        img
+    }
+
+    #[test]
+    fn sheets_old_and_new_are_told_apart_and_read_back() {
+        for base in crate::mods::Base::ALL {
+            let new = base.template();
+            let labeled = base.labeled_template();
+            assert_eq!(SheetLayout::of(new.width(), new.height()), SheetLayout::Rows, "{base:?}");
+            let make = || match base {
+                crate::mods::Base::Person { female } => Character::person(1, &Look::for_gender(female)),
+                crate::mods::Base::Animal(sp) => Character::animal_2d(sp, 1, Wear::default()),
+            };
+            let ch = make();
+            let old = old_grid(&ch);
+            assert_eq!(SheetLayout::of(old.width(), old.height()), SheetLayout::Grid, "{base:?}");
+            let from_new = make().with_sheet(&new);
+            let from_labeled = make().with_sheet(&labeled);
+            let from_old = make().with_sheet(&old);
+            for k in all_keys() {
+                assert_eq!(from_labeled.drawn(k).px, from_new.drawn(k).px, "{base:?} {k:?}: labels are not read as poses");
+                let want = if (k as usize) < OLD_KEY_COUNT { from_new.drawn(k) } else { ch.drawn(k) };
+                assert_eq!(from_old.drawn(k).px, want.px, "{base:?} {k:?}");
             }
         }
     }

@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use image::RgbaImage;
 
 use super::art::{snake, unpremultiply, ATLAS, ATLAS_LAYOUT};
-use crate::character::{Character, Key, KEY_COUNT, SHEET_COLS};
+use crate::character::{label_sheet, Character, Key, SHEET_ROWS};
 use crate::giant::{self, Gesture, Show};
 
 fn root() -> PathBuf {
@@ -96,12 +96,13 @@ fn export_templates() {
         figures.push((snake(&format!("{sp:?}")), Character::animal_2d(sp, 1, Wear::default())));
     }
     for (name, ch) in &figures {
-        ch.sheet().unwrap().save(pets.join(format!("{name}.png"))).unwrap();
+        let mut sheet = ch.sheet().unwrap();
+        label_sheet(&mut sheet);
+        sheet.save(pets.join(format!("{name}.png"))).unwrap();
     }
-    let mut keys = String::new();
-    for i in 0..KEY_COUNT {
-        let k: Key = unsafe { std::mem::transmute(i as u8) };
-        let _ = writeln!(keys, "{:>2}  row {} col {:>2}  {k:?}", i, i / SHEET_COLS + 1, i % SHEET_COLS + 1);
+    let mut keys = String::from("# Mỗi hàng một tư thế. Hai ô đầu hàng là nhãn, các dáng xếp từ trái sang.\n");
+    for (i, (label, ks)) in SHEET_ROWS.iter().enumerate() {
+        let _ = writeln!(keys, "row {:>2}  {label}: {}", i + 1, ks.iter().map(|k| format!("{k:?}")).collect::<Vec<_>>().join(", "));
     }
     std::fs::write(pets.join("poses.txt"), keys).unwrap();
     let items = dir.join("items");

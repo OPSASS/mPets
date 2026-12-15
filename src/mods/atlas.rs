@@ -45,7 +45,7 @@ pub fn hand_pictures(s: f32) -> Vec<(String, RgbaImage)> {
 pub fn cells(set: &str) -> Vec<(String, RgbaImage)> {
     match set {
         "hands" => hand_pictures(256.0 / 1.5).into_iter().map(|(n, img)| (n.trim_start_matches("hands/").to_string(), img)).collect(),
-        "pets" => Base::ALL.iter().map(|b| (format!("{}.png", b.file()), b.template())).collect(),
+        "pets" => Base::ALL.iter().map(|b| (format!("{}.png", b.file()), b.labeled_template())).collect(),
         "items" => crate::props::named_art().into_iter().map(|(n, rows)| (format!("{n}.png"), rows_picture(rows, 4))).collect(),
         _ => Vec::new(),
     }

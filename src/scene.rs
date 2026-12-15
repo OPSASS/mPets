@@ -429,12 +429,13 @@ arts!(boombox, 2, |i| {
     c.done()
 });
 
+// The handlebar is at the hands of a person sitting on the bike (Pad0), not at standing height.
 art!(bike_front, || {
-    let mut c = Canvas::new(18, 14);
+    let mut c = Canvas::new(18, 9);
     c.rect(0, 2, 18, 3, b'g').rect(0, 1, 2, 4, b'K').rect(16, 1, 18, 4, b'K');
-    c.rect(8, 3, 10, 6, b'g');
-    c.rect(7, 6, 11, 13, b'K').rect(8, 7, 10, 12, b'k');
-    c.rect(1, 13, 17, 14, b'g');
+    c.rect(8, 3, 10, 4, b'g');
+    c.rect(7, 4, 11, 8, b'K').rect(8, 5, 10, 7, b'k');
+    c.rect(1, 8, 17, 9, b'g');
     c.done()
 });
 
@@ -1212,7 +1213,8 @@ pub enum Gear {
     Rope(usize),
     /// Barbell held at `up` dots above the feet.
     Barbell(i32),
-    Gamepad(i32),
+    /// Gamepad at `x` dots beside the pet's middle and `up` dots above the feet.
+    Gamepad(i32, i32),
     /// Shopping bags carried at the side the pet faces.
     Bags(i32),
     /// Dream bubble: content, frame, direction the head faces.
@@ -1230,8 +1232,8 @@ impl Gear {
             Gear::Barbell(up) => {
                 c.add(barbell(), 0, -up);
             }
-            Gear::Gamepad(up) => {
-                c.add(gamepad(), 0, -up);
+            Gear::Gamepad(x, up) => {
+                c.add(gamepad(), x, -up);
             }
             Gear::Bags(dir) => {
                 c.add(bags(), dir * (half_w - 1), -(h * 28 / 100));
@@ -1292,7 +1294,7 @@ mod preview {
             ("tub_open", SceneKind::Tub, &person, Key::Scrub1, None, 0.0, 0.0),
             ("dining", SceneKind::Dining, &person, Key::Spoon, None, 0.0, 0.0),
             ("bed", SceneKind::Bed, &person, Key::Sleep, None, 0.0, 1.0),
-            ("console", SceneKind::Console, &person, Key::Pad0, Some(Gear::Gamepad(9)), 0.0, 0.0),
+            ("console", SceneKind::Console, &person, Key::Pad0, Some(Gear::Gamepad(0, 6)), 0.0, 0.0),
             ("vanity", SceneKind::Vanity, &woman, Key::Comb, None, 0.0, 0.0),
             ("rope", SceneKind::Gym(Exercise::Rope), &person, Key::Air, Some(Gear::Rope(0)), 0.0, 0.0),
             ("rope1", SceneKind::Gym(Exercise::Rope), &person, Key::Air, Some(Gear::Rope(1)), 0.0, 0.0),
@@ -1314,7 +1316,7 @@ mod preview {
             ("tub3d", SceneKind::Tub, &person3d, Key::Scrub0, None, 0.0, 0.0),
             ("dining3d", SceneKind::Dining, &person3d, Key::Spoon, None, 0.0, 0.0),
             ("bed3d", SceneKind::Bed, &person3d, Key::Sleep, None, 0.0, 1.0),
-            ("console3d", SceneKind::Console, &person3d, Key::Pad0, Some(Gear::Gamepad(9)), 0.0, 0.0),
+            ("console3d", SceneKind::Console, &person3d, Key::Pad0, Some(Gear::Gamepad(0, 6)), 0.0, 0.0),
             ("weights3d", SceneKind::Gym(Exercise::Weights), &person3d, Key::ArmsUp, Some(Gear::Barbell(21)), 0.0, 0.0),
             ("bike3d", SceneKind::Gym(Exercise::Bike), &person3d, Key::Pad0, None, 0.0, 0.0),
             ("petbed3d", SceneKind::PetBed, &cat3d, Key::Curl, Some(Gear::Dream(0, 1, 1)), 0.0, 0.0),

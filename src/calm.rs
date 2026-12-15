@@ -64,16 +64,20 @@ impl CalmKind {
     /// Poses the pets are drawn in (`Calm::seat` takes one picture per pose, in this order).
     pub fn keys(self) -> &'static [Key] {
         match self {
-            CalmKind::Pray | CalmKind::Meditate => &[Key::SitBlink],
-            CalmKind::Knock => &[Key::Type0, Key::Type1],
-            CalmKind::Sunrise | CalmKind::Sea | CalmKind::Swing => &[Key::Sit, Key::SitBlink],
+            CalmKind::Pray => &[Key::Kneel],
+            CalmKind::Meditate => &[Key::SitBlink],
+            CalmKind::Knock => &[Key::Pad0, Key::Pad1],
+            // Each pet watches the view its own way, its back to us or sat back relaxed.
+            CalmKind::Sunrise => &[Key::Back, Key::BackSit, Key::SitKnee],
+            CalmKind::Sea => &[Key::Back, Key::BackSit, Key::SitBack],
+            CalmKind::Swing => &[Key::Dangle0, Key::Dangle1],
         }
     }
 
     /// What clicking the scene does, shown over it.
     fn hint(self) -> Option<&'static str> {
         match self {
-            CalmKind::Knock => Some("Bấm vào mõ để gõ"),
+            CalmKind::Knock => Some("Bấm mõ hoặc chuông để gõ"),
             CalmKind::Swing => Some("Bấm để đẩy xích đu"),
             _ => None,
         }
@@ -91,6 +95,10 @@ struct Seat {
     heard: f32,
     /// Seconds since the last knock on its wooden fish.
     knock: f32,
+    /// What it plays in front of it: `MO_TOOL` or `BELL_TOOL` (0 before the first knock).
+    tool: u8,
+    /// How far the wooden fish and the bell have slid from their places to the middle (0..1).
+    slide: [f32; 2],
     /// Swing height (radians) and its phase.
     amp: f32,
     phase: f32,
@@ -121,6 +129,18 @@ const SOFT: f32 = 9.0;
 pub const PET_PX: f32 = 66.0;
 
 const MO: &[&str] = &["..KKKKK...", ".KeeeeeK..", "KeeKKeeeKK", "KeeeeeeeeK", ".KKKKKKKK."];
+/// A singing bowl on its red cushion, struck now and then between the wooden fish knocks.
+const BELL: &[&str] = &[
+    "..KKKKKKKK..",
+    ".KyyyyyyyyK.",
+    ".KyYYyyyyyK.",
+    ".KyYyyyyyyK.",
+    "..KyyyyyyK..",
+    "...KKKKKK...",
+    ".KKrrrrrrKK.",
+    "KrrrrrrrrrrK",
+    ".KKKKKKKKKK.",
+];
 const MALLET: &[&str] = &["KK", "KK", ".b", ".b", ".b"];
 const HANDS: &[&str] = &[".KK.", "KFFK", "KFFK", "KFFK", ".KK."];
 
@@ -137,6 +157,8 @@ pub struct Calm {
     k: f32,
     /// Size of a scene cell in px; the scene is drawn in cells, then scaled up.
     ps: i32,
+    /// Screen position of the scene window's top left corner.
+    origin: (i32, i32),
     cw: i32,
     ch: i32,
     cells: Vec<u32>,
@@ -179,6 +201,7 @@ impl Calm {
             area,
             k,
             ps,
+            origin: (0, 0),
             cw,
             ch,
             cells: vec![0; (cw * ch) as usize],
@@ -203,7 +226,7 @@ impl Calm {
             return;
         }
         let i = self.seats.len() as f32;
-        self.seats.push(Seat { id, frames: Vec::new(), heard: 0.0, knock: 9.0, amp: 0.45, phase: i * 1.3 });
+        self.seats.push(Seat { id, frames: Vec::new(), heard: 0.0, knock: 9.0, tool: 0, slide: [0.0; 2], amp: 0.45, phase: i * 1.3 });
         self.seats.sort_by_key(|s| s.id);
     }
 
@@ -252,17 +275,36 @@ impl Calm {
                 }
             }
             "out" => self.seats.retain(|s| s.id != from),
-            "k" => self.knock(from),
+            "k" => self.knock(from, MO_TOOL),
+            "b" => self.knock(from, BELL_TOOL),
             "p" => self.push(from),
             _ => {}
         }
     }
 
-    fn knock(&mut self, id: u8) {
+    /// Member `id` strikes `tool`, which comes to the middle in front of it if it was not there.
+    fn knock(&mut self, id: u8, tool: u8) {
         if let Some(s) = self.seats.iter_mut().find(|s| s.id == id) {
             s.knock = 0.0;
-            self.sounds.push(Sfx::Knock);
+            s.tool = tool;
+            self.sounds.push(if tool == BELL_TOOL { Sfx::Bowl } else { Sfx::Knock });
         }
+    }
+
+    /// The instrument of our pet under window point `p`, if any.
+    fn tool_at(&self, p: (f32, f32)) -> Option<u8> {
+        let i = self.seats.iter().position(|s| s.id == self.me)?;
+        let s = &self.seats[i];
+        let (sw, _, _) = s.frames.first()?;
+        let (gy, xs) = self.spots();
+        let feet = (gy * self.ps) as f32;
+        let cell = (2.0 * self.k).round().max(1.0) as i32;
+        let pad = 2.0 * cell as f32;
+        let spots = tool_spots(xs[i], *sw as f32, i, cell, s.slide);
+        let hit = |(x, w, h): (f32, f32, f32)| (p.0 - x).abs() <= w / 2.0 + pad && p.1 >= feet - h - pad && p.1 <= feet + pad;
+        // The one in front is on top, so it wins where they overlap.
+        let order = if s.tool == BELL_TOOL { [(1, BELL_TOOL), (0, MO_TOOL)] } else { [(0, MO_TOOL), (1, BELL_TOOL)] };
+        order.into_iter().find(|&(j, _)| hit(spots[j])).map(|(_, t)| t)
     }
 
     fn push(&mut self, id: u8) {
@@ -272,12 +314,15 @@ impl Calm {
         }
     }
 
-    /// A click on the scene: our pet knocks its wooden fish or gets pushed, on every screen.
-    fn act(&mut self) {
+    /// A click on the scene at window point `at`: our pet strikes the wooden fish or the bell
+    /// (the one clicked, else the one in front of it) or gets pushed, on every screen.
+    fn act(&mut self, at: Option<(f32, f32)>) {
         match self.kind {
             CalmKind::Knock => {
-                self.knock(self.me);
-                self.out.push(format!("calm_k|{}", self.seed));
+                let mine = self.seats.iter().find(|s| s.id == self.me).map_or(0, |s| s.tool);
+                let tool = at.and_then(|p| self.tool_at(p)).unwrap_or(if mine == 0 { MO_TOOL } else { mine });
+                self.knock(self.me, tool);
+                self.out.push(format!("calm_{}|{}", if tool == BELL_TOOL { "b" } else { "k" }, self.seed));
             }
             CalmKind::Swing => {
                 self.push(self.me);
@@ -290,7 +335,7 @@ impl Calm {
     pub fn event(&mut self, hwnd: usize, kind: EvKind, c: (f32, f32)) -> CalmUi {
         if hwnd == self.win.hwnd as usize {
             if kind == EvKind::LDown {
-                self.act();
+                self.act(Some((c.0 - self.origin.0 as f32, c.1 - self.origin.1 as f32)));
             }
             return CalmUi::None;
         }
@@ -327,6 +372,10 @@ impl Calm {
                 s.heard += dt;
             }
             s.knock += dt;
+            for (j, t) in [MO_TOOL, BELL_TOOL].into_iter().enumerate() {
+                let goal = (s.tool == t) as u8 as f32;
+                s.slide[j] += (goal - s.slide[j]).clamp(-dt * 4.0, dt * 4.0);
+            }
             s.amp = (s.amp - dt * 0.02).max(0.3);
         }
         self.seats.retain(|s| s.id == me || s.heard < GONE);
@@ -400,7 +449,8 @@ impl Calm {
                 let (x0, sp) = self.swing_frame();
                 ((x0 + sp * n as i32 + 10) * self.ps) as f32
             }
-            CalmKind::Pray | CalmKind::Knock => 2.0 * (82.0 + (n / 2.0).ceil() * 112.0) * k,
+            CalmKind::Pray => 2.0 * (82.0 + (n / 2.0).ceil() * 112.0) * k,
+            CalmKind::Knock => 2.0 * (96.0 + (n / 2.0).ceil() * 136.0) * k,
             CalmKind::Meditate => (n * 104.0 + 230.0) * k,
             CalmKind::Sunrise => (n * 42.0 + 50.0) / 0.38 * k,
             CalmKind::Sea => (n * 42.0 + 50.0) / 0.42 * k,
@@ -477,6 +527,7 @@ impl Calm {
         self.cells = cells;
         self.draw_pets();
         let x = if self.left { self.area.left } else { self.area.right - w };
+        self.origin = (x, self.area.bottom - h);
         self.win.present(x, self.area.bottom - h);
     }
 
@@ -490,14 +541,15 @@ impl Calm {
             CalmKind::Sea => (self.ch - 3, 0.42, 84.0),
             CalmKind::Swing => (self.ch - 6, 0.0, 0.0),
             CalmKind::Meditate => (self.ch - 6, 0.5, 104.0),
-            CalmKind::Pray | CalmKind::Knock => (self.ch - 7, 0.5, 112.0),
+            CalmKind::Pray => (self.ch - 7, 0.5, 112.0),
+            CalmKind::Knock => (self.ch - 7, 0.5, 136.0),
         };
         if self.kind == CalmKind::Swing {
             return (gy, (0..n).map(|i| self.swing_x(i)).collect());
         }
         if matches!(self.kind, CalmKind::Pray | CalmKind::Knock) {
             // Kneeling either side of the altar, which stays in view in the middle.
-            let hole = 82.0 * k;
+            let hole = if self.kind == CalmKind::Knock { 96.0 } else { 82.0 } * k;
             let xs = (0..n)
                 .map(|i| {
                     let j = (i / 2) as f32;
@@ -519,6 +571,24 @@ impl Calm {
         ((x0 + sp / 2 + i as i32 * sp) * self.ps) as f32
     }
 
+    /// Swing rope length (cells): the seat hangs this far above the ground line, room for the legs.
+    fn rope_len(&self, gy: i32) -> f32 {
+        (gy - 12) as f32
+    }
+
+    /// Half the distance (px) between the ropes of swing `i`: on its pet's hands, or just past a
+    /// lying animal.
+    fn rope_half(&self, i: usize) -> f32 {
+        let ps = self.ps as f32;
+        match self.seats[i].frames.first() {
+            None => 3.0 * ps,
+            Some((sw, sh, px)) => match grips(*sw, *sh, px) {
+                Some([(l, _, _), (r, _, _)]) => ((r - l) as f32 / 2.0 + 0.5 * ps).max(2.0 * ps),
+                None => *sw as f32 / 2.0 + 0.5 * ps,
+            },
+        }
+    }
+
     fn swing_angle(&self, i: usize) -> f32 {
         let s = &self.seats[i];
         s.amp * (1.7 * self.t + s.phase).sin()
@@ -535,11 +605,12 @@ impl Calm {
                     return (0.0, 0.0);
                 }
                 let a = self.swing_angle(i);
-                let len = (gy - 9) as f32 * ps;
+                let len = self.rope_len(gy) * ps;
                 (len * a.sin(), 6.0 * ps + len * a.cos() - ground)
             })
             .collect();
-        let seats: Vec<(usize, u32, f32, f32)> = self.seats.iter().enumerate().map(|(i, s)| (s.frames.len(), i as u32, s.knock, s.amp)).collect();
+        let ropes: Vec<(f32, f32)> = (0..self.seats.len()).map(|i| if kind == CalmKind::Swing { (self.swing_angle(i), self.rope_half(i)) } else { (0.0, 0.0) }).collect();
+        let seats: Vec<(f32, u8, [f32; 2])> = self.seats.iter().map(|s| (s.knock, s.tool, s.slide)).collect();
         let frames: Vec<Option<Sprite>> = self
             .seats
             .iter()
@@ -550,7 +621,9 @@ impl Calm {
                 }
                 let f = match kind {
                     CalmKind::Knock => (s.knock < 0.15) as usize,
-                    CalmKind::Sunrise | CalmKind::Sea | CalmKind::Swing => (((t * 0.37 + i as f32 * 0.6).sin() > 0.93) as usize).min(s.frames.len() - 1),
+                    // Legs out on the way forward, tucked in on the way back.
+                    CalmKind::Swing => ((1.7 * t + s.phase).cos() < 0.0) as usize,
+                    CalmKind::Sunrise | CalmKind::Sea => i % s.frames.len(),
                     _ => 0,
                 };
                 s.frames.get(f).cloned()
@@ -561,28 +634,69 @@ impl Calm {
             let Some((sw, sh, px)) = f else { continue };
             let (dx, dy) = swing[i];
             let cx = xs[i] + dx;
-            let feet = ground + dy;
+            // On the swing the thighs rest on the plank and the shins hang below it.
+            let feet = ground + dy + if kind == CalmKind::Swing { *sh as f32 * 0.25 } else { 0.0 };
             if kind == CalmKind::Meditate {
                 // A soft light breathing around the pet.
                 let pulse = 0.6 + 0.4 * (t * 1.2 + i as f32).sin();
                 glow(buf, w, h, cx, feet - *sh as f32 * 0.45, *sh as f32 * 0.75, 0xFFFF_E9A8, 0.28 * pulse);
             }
-            blit(buf, w, h, px, *sw, *sh, (cx - *sw as f32 / 2.0) as i32, (feet - *sh as f32) as i32);
+            // The seat row of a swinging pet, which tilts with its swing around that point.
+            let hip = (*sw as f32 / 2.0, *sh as f32 * 0.75);
+            if kind == CalmKind::Swing {
+                blit_turned(buf, w, h, px, *sw, *sh, hip, (cx, ground + dy), -ropes[i].0);
+            } else {
+                blit(buf, w, h, px, *sw, *sh, (cx - *sw as f32 / 2.0) as i32, (feet - *sh as f32) as i32);
+            }
             let cell = (2.0 * k).round().max(1.0) as i32;
             match kind {
+                CalmKind::Swing => {
+                    // Drawn in the pet's own tilted frame, the seat point at the origin: the plank
+                    // in front of the thighs, and each hand closed round its rope.
+                    let (a, half) = ropes[i];
+                    let at = (cx, ground + dy);
+                    let c0 = cell as f32;
+                    let p = half + ps;
+                    fill_turned(buf, w, h, (-p, p, -c0 * 0.5, c0), at, -a, 0xFF8B_5A2B);
+                    let Some(g) = grips(*sw, *sh, px) else { continue };
+                    for (s, (gx, gy, c)) in [(-1.0, g[0]), (1.0, g[1])] {
+                        let (hx, hy) = (gx as f32 - hip.0, gy as f32 - hip.1);
+                        let rx = s * half;
+                        let x0 = (rx - c0).min(hx + s * c0 * 0.5);
+                        let x1 = (rx + c0).max(hx + s * c0 * 0.5);
+                        fill_turned(buf, w, h, (x0, x1, hy - c0 * 1.5, hy + c0 * 0.5), at, -a, c);
+                    }
+                }
                 CalmKind::Pray => {
                     let (hw, hh) = rows_px(HANDS, cell);
                     rows(buf, w, h, HANDS, cell, (cx - hw as f32 / 2.0) as i32, (feet - *sh as f32 * 0.45 - hh as f32 / 2.0) as i32);
                 }
                 CalmKind::Knock => {
+                    let (knock, tool, slide) = seats[i];
+                    let bell = tool == BELL_TOOL;
+                    let [(mx, mw, mh), (bx, bw, bh)] = tool_spots(cx, *sw as f32, i, cell, slide);
+                    let hop = if knock < 0.12 { cell as f32 } else { 0.0 };
+                    let mo = |buf: &mut [u32]| rows(buf, w, h, MO, cell, (mx - mw / 2.0) as i32, (feet - mh + if bell { 0.0 } else { hop }) as i32);
+                    let ring = |buf: &mut [u32]| {
+                        if bell && knock < 1.2 {
+                            glow(buf, w, h, bx, feet - bh * 0.7, bw * (0.6 + knock * 0.5), 0xFFFF_E9A8, 0.35 * (1.0 - knock / 1.2));
+                        }
+                        rows(buf, w, h, BELL, cell, (bx - bw / 2.0) as i32, (feet - bh) as i32);
+                    };
+                    // The one played sits in front, over the other on its way back.
+                    if bell {
+                        mo(buf);
+                        ring(buf);
+                    } else {
+                        ring(buf);
+                        mo(buf);
+                    }
+                    // The mallet strikes near the rim on the outer side, clear of the face.
                     let side = if i % 2 == 0 { 1.0 } else { -1.0 };
-                    let mx = cx + side * *sw as f32 * 0.42;
-                    let (mw, mh) = rows_px(MO, cell);
-                    let hop = if seats[i].2 < 0.12 { cell as f32 } else { 0.0 };
-                    rows(buf, w, h, MO, cell, (mx - mw as f32 / 2.0) as i32, (feet - mh as f32 + hop) as i32);
-                    let up = if seats[i].2 < 0.15 { 0.0 } else { 6.0 * cell as f32 };
+                    let (x, top) = if bell { (bx + side * bw * 0.3, feet - bh) } else { (mx + side * mw * 0.3, feet - mh) };
+                    let up = if knock < 0.15 { 0.0 } else { 3.0 * cell as f32 };
                     let (_, lh) = rows_px(MALLET, cell);
-                    rows(buf, w, h, MALLET, cell, (mx - cell as f32) as i32, (feet - mh as f32 - lh as f32 - up + cell as f32) as i32);
+                    rows(buf, w, h, MALLET, cell, (x - cell as f32) as i32, (top - lh as f32 - up + cell as f32) as i32);
                 }
                 _ => {}
             }
@@ -828,12 +942,19 @@ impl Calm {
         for i in 0..self.seats.len() {
             let a = self.swing_angle(i);
             let pivot = ((x0 + sp / 2 + i as i32 * sp) as f32, 6.0);
-            let len = (gy - 9) as f32;
-            let seat = (pivot.0 + len * a.sin(), pivot.1 + len * a.cos());
-            for s in [-3.0, 3.0] {
-                self.line((pivot.0 + s, pivot.1), (seat.0 + s * a.cos(), seat.1 - s * a.sin()), 0xFFC8_9A5E);
+            // One rigid pendulum from a hook on the beam: hook, spreader bar, two parallel ropes
+            // and the plank all turn together, so the ropes stay along the rider's sides.
+            let len = self.rope_len(gy);
+            let half = self.rope_half(i) / self.ps as f32;
+            let (down, right) = ((a.sin(), a.cos()), (a.cos(), -a.sin()));
+            let at = |d: f32, r: f32| (pivot.0 + d * down.0 + r * right.0, pivot.1 + d * down.1 + r * right.1);
+            let hook = half * 1.2;
+            self.line(pivot, at(hook, 0.0), 0xFF4A_4F55);
+            self.line(at(hook, -half - 0.5), at(hook, half + 0.5), wood);
+            for r in [-half, half] {
+                self.line(at(hook, r), at(len, r), 0xFFC8_9A5E);
             }
-            self.line((seat.0 - 4.0 * a.cos(), seat.1 + 4.0 * a.sin()), (seat.0 + 4.0 * a.cos(), seat.1 - 4.0 * a.sin()), wood);
+            self.line(at(len, -half - 1.0), at(len, half + 1.0), wood);
         }
         for i in 0..110u32 {
             let x = (hash(i) % self.cw as u32) as f32 + (self.t * 0.8 + i as f32).sin() * 2.0;
@@ -1030,6 +1151,97 @@ fn over(d: &mut u32, s: u32) {
     *d = ch(24) | ch(16) | ch(8) | ch(0);
 }
 
+/// The hands of an upright sitting pet picture: the outermost opaque pixel on each side above
+/// the lap, with the first light color just inside it (the dark outline is skipped). None for a
+/// picture wider than tall, an animal lying down.
+fn grips(sw: usize, sh: usize, px: &[u32]) -> Option<[(i32, i32, u32); 2]> {
+    if sw * 10 > sh * 9 {
+        return None;
+    }
+    let lap = sh * 72 / 100;
+    let solid = |x: usize, y: usize| px[y * sw + x] >> 24 >= 0x80;
+    let used = |x: &usize| (0..lap).any(|y| solid(*x, y));
+    let side = |x: Option<usize>, step: i32| {
+        let x = x?;
+        let y = (0..lap).rev().find(|&y| solid(x, y))?;
+        let light = |c: u32| ((c >> 16 & 0xFF) + (c >> 8 & 0xFF) + (c & 0xFF)) > 240;
+        let c = (0..4)
+            .flat_map(|d| [y, y.saturating_sub(1)].map(|yy| ((x as i32 - step * d).clamp(0, sw as i32 - 1) as usize, yy)))
+            .map(|(xx, yy)| px[yy * sw + xx])
+            .find(|&c| c >> 24 >= 0x80 && light(c))
+            .unwrap_or(0xFFF1_C27D);
+        Some((x as i32, y as i32, c | 0xFF00_0000))
+    };
+    Some([side((0..sw).find(used), -1)?, side((0..sw).rev().find(used), 1)?])
+}
+
+const MO_TOOL: u8 = 1;
+const BELL_TOOL: u8 = 2;
+
+/// Where the wooden fish and the bell of seat `i` stand (center x, width, height in px): the
+/// fish on the outer side, the bell on the altar side, each sliding to the middle of the lap by
+/// its `slide`.
+fn tool_spots(cx: f32, sw: f32, i: usize, cell: i32, slide: [f32; 2]) -> [(f32, f32, f32); 2] {
+    let side = if i % 2 == 0 { 1.0 } else { -1.0 };
+    let reach = sw / 2.0 + cell as f32;
+    let ease = |t: f32| t * t * (3.0 - 2.0 * t);
+    let at = |r: &[&str], s: f32, t: f32| {
+        let (w, h) = rows_px(r, cell);
+        let home = cx + s * (reach + w as f32 / 2.0);
+        (home + (cx - home) * ease(t), w as f32, h as f32)
+    };
+    [at(MO, side, slide[0]), at(BELL, -side, slide[1])]
+}
+
+/// `p` turned by `a` radians (y points down, so a positive angle turns clockwise on screen).
+fn turn(p: (f32, f32), a: f32) -> (f32, f32) {
+    let (s, c) = a.sin_cos();
+    (p.0 * c - p.1 * s, p.0 * s + p.1 * c)
+}
+
+/// Screen box (x0, y0, x1, y1) holding the local box `r` (x0, x1, y0, y1) turned by `a` around `at`.
+fn turned_box(r: (f32, f32, f32, f32), at: (f32, f32), a: f32, w: usize, h: usize) -> (i32, i32, i32, i32) {
+    let pts = [(r.0, r.2), (r.1, r.2), (r.0, r.3), (r.1, r.3)].map(|p| turn(p, a));
+    let lo = |f: fn(&(f32, f32)) -> f32| pts.iter().map(f).fold(f32::MAX, f32::min);
+    let hi = |f: fn(&(f32, f32)) -> f32| pts.iter().map(f).fold(f32::MIN, f32::max);
+    (
+        ((at.0 + lo(|p| p.0)).floor() as i32).max(0),
+        ((at.1 + lo(|p| p.1)).floor() as i32).max(0),
+        ((at.0 + hi(|p| p.0)).ceil() as i32).min(w as i32 - 1),
+        ((at.1 + hi(|p| p.1)).ceil() as i32).min(h as i32 - 1),
+    )
+}
+
+/// Draws a picture turned by `a` around its point `pivot`, which lands on `at` (nearest pixel).
+#[allow(clippy::too_many_arguments)]
+fn blit_turned(buf: &mut [u32], w: usize, h: usize, px: &[u32], sw: usize, sh: usize, pivot: (f32, f32), at: (f32, f32), a: f32) {
+    let (x0, y0, x1, y1) = turned_box((-pivot.0, sw as f32 - pivot.0, -pivot.1, sh as f32 - pivot.1), at, a, w, h);
+    for y in y0..=y1 {
+        for x in x0..=x1 {
+            let (lx, ly) = turn((x as f32 + 0.5 - at.0, y as f32 + 0.5 - at.1), -a);
+            let (sx, sy) = ((lx + pivot.0).floor() as i32, (ly + pivot.1).floor() as i32);
+            if sx >= 0 && sy >= 0 && (sx as usize) < sw && (sy as usize) < sh {
+                over(&mut buf[y as usize * w + x as usize], px[sy as usize * sw + sx as usize]);
+            }
+        }
+    }
+}
+
+/// An outlined block over the local box `r` (x0, x1, y0, y1), turned by `a` around `at`.
+fn fill_turned(buf: &mut [u32], w: usize, h: usize, r: (f32, f32, f32, f32), at: (f32, f32), a: f32, c: u32) {
+    let (x0, y0, x1, y1) = turned_box(r, at, a, w, h);
+    for y in y0..=y1 {
+        for x in x0..=x1 {
+            let (lx, ly) = turn((x as f32 + 0.5 - at.0, y as f32 + 0.5 - at.1), -a);
+            if lx < r.0 || lx > r.1 || ly < r.2 || ly > r.3 {
+                continue;
+            }
+            let edge = lx - r.0 < 1.0 || r.1 - lx < 1.0 || ly - r.2 < 1.0 || r.3 - ly < 1.0;
+            buf[y as usize * w + x as usize] = if edge { 0xFF2B_2233 } else { c };
+        }
+    }
+}
+
 fn blit(buf: &mut [u32], w: usize, h: usize, px: &[u32], sw: usize, sh: usize, x: i32, y: i32) {
     for sy in 0..sh {
         let dy = y + sy as i32;
@@ -1111,6 +1323,31 @@ mod tests {
     }
 
     #[test]
+    fn a_click_brings_the_wooden_fish_or_the_bell_to_the_middle() {
+        let area = RECT { left: 0, top: 0, right: 800, bottom: 600 };
+        let mut c = Calm::new(CalmKind::Knock, area, 1.0, 7, 1, vec![(30, 40, vec![0xFFFF_FFFF; 1200]); 2], false);
+        c.sounds.clear();
+        let (gy, xs) = c.spots();
+        let feet = (gy * c.ps) as f32;
+        let [(mx, _, mh), (bx, _, bh)] = tool_spots(xs[0], 30.0, 0, 2, [0.0; 2]);
+        c.act(Some((bx, feet - bh / 2.0)));
+        assert_eq!(c.sounds, vec![Sfx::Bowl], "a click on the bell rings it");
+        assert!(c.out.iter().any(|m| m == "calm_b|7"));
+        c.act(None);
+        assert_eq!(c.sounds.last(), Some(&Sfx::Bowl), "a click elsewhere plays the one in front");
+        for _ in 0..10 {
+            c.update(0.1);
+        }
+        assert_eq!(c.seats[0].slide, [0.0, 1.0], "the bell came to the middle");
+        c.act(Some((mx, feet - mh / 2.0)));
+        assert_eq!(c.sounds.last(), Some(&Sfx::Knock));
+        for _ in 0..10 {
+            c.update(0.1);
+        }
+        assert_eq!(c.seats[0].slide, [1.0, 0.0], "the wooden fish took its place");
+    }
+
+    #[test]
     fn a_silent_member_leaves_the_scene() {
         let area = RECT { left: 0, top: 0, right: 800, bottom: 600 };
         let mut c = Calm::new(CalmKind::Knock, area, 1.0, 7, 1, vec![(2, 2, vec![0xFFFF_FFFF; 4]); 2], false);
@@ -1136,11 +1373,16 @@ mod tests {
     fn calm_preview() {
         let dir = std::env::var("MPETS_PREVIEW").expect("MPETS_PREVIEW");
         let area = RECT { left: 0, top: 0, right: 1280, bottom: 720 };
-        let pet: Vec<Sprite> = vec![(40, 60, vec![0xFF5A_A9E6; 2400]), (40, 60, vec![0xFFFF_4D6D; 2400])];
+        let woman = crate::character::Character::person(1, &crate::look::Look::for_gender(true));
+        let cat = crate::character::Character::person(1, &crate::look::Look::for_gender(false));
+        let px = (PET_PX * 1.25) as usize;
         for kind in CalmKind::ALL {
-            let mut c = Calm::new(kind, area, 1.25, 1, 1, pet.clone(), kind.code() % 2 == 0);
+            let mini = |ch: &crate::character::Character| -> Vec<Sprite> { kind.keys().iter().map(|&k| ch.mini(k, px)).collect() };
+            let mut c = Calm::new(kind, area, 1.25, 1, 1, mini(&woman), kind.code() % 2 == 0);
             c.remote(2, "in", 1);
-            c.seat(2, pet.clone());
+            c.seat(2, mini(&cat));
+            c.knock(1, BELL_TOOL);
+            c.knock(2, MO_TOOL);
             for i in 0..300 {
                 if i % 20 == 0 {
                     c.remote(2, "in", 1);

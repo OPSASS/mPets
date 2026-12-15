@@ -190,12 +190,28 @@ const TOKEN = new URLSearchParams(location.search).get("t") || "";
 const api = (path, opts = {}) => fetch(path, { ...opts, headers: { "X-Token": TOKEN, ...(opts.headers || {}) } });
 
 const MINE = "mine";
-// Poses of a pet sheet (12 per row), by name, for the animated preview.
-const POSES = { "Đứng": [0, 0, 0, 1, 0, 2], "Đi": [3, 4, 5, 6], "Ngồi": [14, 14, 15], "Nằm": [16, 17], "Ngủ": [31, 32], "Vui": [10, 10, 27, 28], "Ăn": [18, 19] };
+// Rows of a pet sheet: label and key numbers of its poses (as `character::SHEET_ROWS`).
+const SHEET_ROWS = [["Đứng", [0, 1, 2, 57, 58]], ["Đi", [3, 4, 5, 6]], ["Chạy", [72, 73]], ["Bò", [61, 62]], ["Leo", [22, 23]], ["Bay, bị nhấc", [12, 13]], ["Ngồi", [80, 14, 15, 59, 60]], ["Ngồi thư giãn", [81, 82, 83]], ["Quỳ gối", [84]], ["Đung đưa", [78, 79]], ["Nằm", [16, 17, 74, 33]], ["Cuộn tròn, ngủ", [7, 8, 9, 31, 32]], ["Lăn", [63, 64, 65, 66]], ["Quay lưng", [76, 77]], ["Vui", [10, 11, 42, 43, 51, 56]], ["Buồn, giận", [29, 49, 55, 30]], ["Khóc, ngại", [53, 54, 52, 26]], ["Vẫy tay", [27, 28, 20, 70]], ["Năn nỉ", [75]], ["Ăn", [18, 19, 39, 36]], ["Ngáp, vươn vai", [24, 25]], ["Chải, tắm, lắc", [50, 40, 41, 34, 35]], ["Gõ phím, chơi game", [37, 38, 45, 46]], ["Tập thể dục", [47, 48, 44, 21]], ["Đấm, đá", [68, 69, 71]], ["Đi vệ sinh", [67]]], SHEET_COLS = 8, LABEL_CELLS = 2;
+// Where key `k` sits in a sheet c.w x c.h: today's sheets have a row per movement, older ones a
+// grid of 12 columns holding keys 0 to 71. The layout is the one splitting the sheet into whole
+// cells that come out closest to square.
+function sheetCell(c, k) {
+  const layouts = [
+    { cols: SHEET_COLS, rows: SHEET_ROWS.length, at: (k) => { const r = SHEET_ROWS.findIndex((x) => x[1].includes(k)); return r < 0 ? null : [LABEL_CELLS + SHEET_ROWS[r][1].indexOf(k), r]; } },
+    { cols: 12, rows: 6, at: (k) => (k < 72 ? [k % 12, Math.floor(k / 12)] : null) },
+  ];
+  const fit = (l) => [c.w % l.cols !== 0 || c.h % l.rows !== 0 ? 1 : 0, Math.abs(Math.log((c.h / l.rows) / Math.max(1, c.w / l.cols)))];
+  const [a, b] = layouts.map(fit);
+  const l = b[0] < a[0] || (b[0] === a[0] && b[1] < a[1]) ? layouts[1] : layouts[0];
+  const at = l.at(k), cw = Math.floor(c.w / l.cols), ch = Math.floor(c.h / l.rows);
+  return at ? { x: c.x + at[0] * cw, y: c.y + at[1] * ch, w: cw, h: ch } : null;
+}
+// Poses (key numbers) played in turn by the animated preview, by name.
+const POSES = { "Đứng": [0, 0, 0, 1, 0, 2], "Đi": [3, 4, 5, 6], "Ngồi": [80, 14, 14, 15], "Nằm": [16, 17], "Ngủ": [31, 32], "Vui": [10, 10, 27, 28], "Ăn": [18, 19], "Chạy": [72, 73], "Năn nỉ": [75], "Quay lưng": [76, 77], "Đung đưa": [78, 79], "Ngồi thư giãn": [81, 82, 83, 84] };
 const SWATCHES = ["#2b2233", "#ffffff", "#ff4d6d", "#ff7eb6", "#ffb703", "#f4a259", "#7ce38b", "#5aa9e6", "#8b5a2b", "#9aa0a6"];
 const KIND_NAMES = { character: "nhân vật", gesture: "cử chỉ", item: "đồ đạc" };
 const NEW_HINTS = {
-  character: "Bắt đầu từ bảng 72 dáng của loại đã chọn. Vẽ đè từng dáng, ô để trống thì dùng dáng gốc. Lưu xong pet đổi sang nhân vật này.",
+  character: "Bắt đầu từ bảng 85 dáng của loại đã chọn, mỗi hàng một tư thế. Vẽ đè từng dáng, ô để trống thì dùng dáng gốc. Lưu xong pet đổi sang nhân vật này.",
   gesture: "Bắt đầu từ bàn tay vẫy chào. Vẽ bàn tay mới đè lên. Lưu xong cử chỉ hiện trong menu Cử chỉ của pet.",
   item: "Bắt đầu từ ô trống 48x48, mỗi điểm ảnh là một điểm của pet. Lưu xong đồ đạc đứng cạnh pet và có bán trong Cửa hàng.",
 };
@@ -1021,9 +1037,9 @@ function drawPreview(canvas, src, c, kind) {
   g.imageSmoothingEnabled = false;
   if (kind === "character" && !c.area) {
     // A pose of the sheet in turn, three times bigger, as the pet is drawn.
-    const cw = Math.floor(c.w / 12), ch = Math.floor(c.h / 6), frames = POSES[pvAnim] || [0];
-    const k = frames[pvTick % frames.length];
-    const fx = c.x + (k % 12) * cw, fy = c.y + Math.floor(k / 12) * ch;
+    const cellsOf = (POSES[pvAnim] || [0]).map((k) => sheetCell(c, k)).filter(Boolean);
+    const frames = cellsOf.length ? cellsOf : [sheetCell(c, 0)];
+    const { x: fx, y: fy, w: cw, h: ch } = frames[pvTick % frames.length];
     const s = Math.max(1, Math.floor(Math.min((w - 10) / cw, (floor - 6) / ch, 3 * dpr)));
     g.drawImage(src, fx, fy, cw, ch, Math.round((w - cw * s) / 2), Math.round(floor - ch * s), cw * s, ch * s);
   } else if (kind === "gesture") {

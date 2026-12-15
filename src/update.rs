@@ -6,28 +6,33 @@ use windows_sys::Win32::Networking::WinHttp::{
     WinHttpReceiveResponse, WinHttpSendRequest, WinHttpSetTimeouts, WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_FLAG_SECURE,
     WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_QUERY_STATUS_CODE,
 };
-use windows_sys::Win32::Security::Cryptography::{BCryptHash, BCRYPT_SHA256_ALG_HANDLE};
+use windows_sys::Win32::Security::Cryptography::{
+    BCryptDestroyKey, BCryptHash, BCryptImportKeyPair, BCryptVerifySignature, BCRYPT_ECCKEY_BLOB, BCRYPT_ECCPUBLIC_BLOB,
+    BCRYPT_ECDSA_P256_ALG_HANDLE, BCRYPT_ECDSA_PUBLIC_P256_MAGIC, BCRYPT_KEY_HANDLE, BCRYPT_SHA256_ALG_HANDLE,
+};
 
 use crate::win;
 
-/// GitHub repository whose Releases carry new versions.
-pub const REPO: &str = "OPSASS/mPets";
-/// Release assets the updater needs: the bare executable and its SHA-256 checksum.
-const EXE_ASSET: &str = "mpets.exe";
-const SUM_ASSET: &str = "mpets.exe.sha256";
+/// Where new versions are published (`npm run release` in `cloud/`): `latest.json` and the executable.
+const UPDATE_URL: &str = "https://mpets.pages.dev/update/";
+/// The P-256 key releases are signed with: X then Y, in hex. Its private half stays with the publisher,
+/// so a server that was broken into still cannot hand out another program.
+const PUBLIC_KEY: &str = "81df8f3d035cd0eb4f327cca6e66fa2e3b4d3421065180203f7a45045b40cc9b9986be3533f9086c4c843d0393bc30761923702bf4afa65e5376b03481304885";
 /// Command-line flag given to the new process after an update.
 pub const UPDATED_FLAG: &str = "--updated";
 /// Downloads larger than this are refused.
 const MAX_BYTES: usize = 64 << 20;
 
-/// A newer release found on GitHub.
+/// A newer release, as its signed `latest.json` describes it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Release {
     pub version: String,
-    /// Release page, for the release notes.
+    /// Where to download it by hand.
     pub page: String,
-    exe_url: String,
-    sum_url: String,
+    /// What changed, as the publisher wrote it (may be empty).
+    pub notes: String,
+    sha: [u8; 32],
+    size: usize,
 }
 
 pub enum Msg {
@@ -156,21 +161,63 @@ fn json_strings(json: &str, key: &str) -> Vec<String> {
     out
 }
 
-/// Reads the "latest release" answer of the GitHub API.
-fn parse_release(json: &str) -> Option<Release> {
-    let version = json_strings(json, "tag_name").into_iter().next()?;
-    // The release's own html_url comes before those of the author and assets.
-    let page = json_strings(json, "html_url").into_iter().next().unwrap_or_default();
-    let urls = json_strings(json, "browser_download_url");
-    let asset = |name: &str| urls.iter().find(|u| u.rsplit('/').next() == Some(name)).cloned();
-    Some(Release { version, page, exe_url: asset(EXE_ASSET)?, sum_url: asset(SUM_ASSET)? })
+/// What a release signature covers; the same text as `signedText` in `cloud/scripts/release.mjs`.
+fn signed_text(version: &str, file: &str, sha: &str, size: &str) -> String {
+    format!("MPETS-UPDATE\n{version}\n{file}\n{sha}\n{size}")
+}
+
+fn unhex(s: &str) -> Option<Vec<u8>> {
+    let s = s.trim();
+    if s.len() % 2 != 0 {
+        return None;
+    }
+    (0..s.len()).step_by(2).map(|i| u8::from_str_radix(s.get(i..i + 2)?, 16).ok()).collect()
+}
+
+/// True if `sig` (r then s, 64 bytes) is an ECDSA P-256 signature of `hash` by the key `key_hex`.
+fn verify(key_hex: &str, hash: &[u8; 32], sig: &[u8]) -> bool {
+    let Some(xy) = unhex(key_hex).filter(|k| k.len() == 64) else { return false };
+    if sig.len() != 64 {
+        return false;
+    }
+    let head = BCRYPT_ECCKEY_BLOB { dwMagic: BCRYPT_ECDSA_PUBLIC_P256_MAGIC, cbKey: 32 };
+    let mut blob = Vec::with_capacity(8 + 64);
+    blob.extend_from_slice(&head.dwMagic.to_le_bytes());
+    blob.extend_from_slice(&head.cbKey.to_le_bytes());
+    blob.extend_from_slice(&xy);
+    let mut key: BCRYPT_KEY_HANDLE = std::ptr::null_mut();
+    // SAFETY: the blob is a well-formed ECC public key blob; the key handle is destroyed below.
+    unsafe {
+        if BCryptImportKeyPair(BCRYPT_ECDSA_P256_ALG_HANDLE, std::ptr::null_mut(), BCRYPT_ECCPUBLIC_BLOB, &mut key, blob.as_ptr(), blob.len() as u32, 0) != 0 {
+            return false;
+        }
+        let ok = BCryptVerifySignature(key, std::ptr::null(), hash.as_ptr(), 32, sig.as_ptr(), 64, 0) == 0;
+        BCryptDestroyKey(key);
+        ok
+    }
+}
+
+/// Reads `latest.json`; None when a field is missing or the signature by `key_hex` does not hold.
+fn parse_manifest(json: &str, key_hex: &str) -> Option<Release> {
+    let get = |k: &str| json_strings(json, k).into_iter().next();
+    let (version, file, sha, size, sig) = (get("version")?, get("file")?, get("sha256")?, get("size")?, get("sig")?);
+    let plain = !file.is_empty() && file.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'));
+    if !plain {
+        return None;
+    }
+    let hash = sha256(signed_text(&version, &file, &sha, &size).as_bytes())?;
+    if !verify(key_hex, &hash, &unhex(&sig)?) {
+        return None;
+    }
+    let notes = get("notes").map(|n| n.chars().filter(|c| !c.is_control() || *c == '\n').take(300).collect()).unwrap_or_default();
+    Some(Release { version, page: format!("{UPDATE_URL}{file}"), notes, sha: parse_sum(&sha)?, size: size.parse().ok()? })
 }
 
 /// The newest release if it is newer than this build.
 fn fetch_latest() -> Result<Option<Release>, String> {
-    let body = http_get(&format!("https://api.github.com/repos/{REPO}/releases/latest"))?;
+    let body = http_get(&format!("{UPDATE_URL}latest.json"))?;
     let json = String::from_utf8_lossy(&body);
-    let rel = parse_release(&json).ok_or("Bản phát hành mới nhất thiếu file mpets.exe hoặc mpets.exe.sha256.")?;
+    let rel = parse_manifest(&json, PUBLIC_KEY).ok_or("Thông tin bản mới không hợp lệ hoặc sai chữ ký, đã bỏ qua.")?;
     Ok(is_newer(&rel.version, env!("CARGO_PKG_VERSION")).then_some(rel))
 }
 
@@ -210,16 +257,14 @@ pub fn cleanup() {
     }
 }
 
-/// Downloads the new executable, checks its SHA-256 and swaps it in. A running exe cannot
-/// be overwritten on Windows but it can be renamed, so the current one becomes `.old`.
+/// Downloads the new executable, checks it against the signed size and SHA-256 and swaps it in.
+/// A running exe cannot be overwritten on Windows but it can be renamed, so the current one becomes `.old`.
 fn install(rel: &Release) -> Result<(), String> {
-    let sum = http_get(&rel.sum_url)?;
-    let want = parse_sum(&String::from_utf8_lossy(&sum)).ok_or("File checksum không hợp lệ.")?;
-    let exe_bytes = http_get(&rel.exe_url)?;
+    let exe_bytes = http_get(&rel.page)?;
     if !exe_bytes.starts_with(b"MZ") {
         return Err("File tải về không phải chương trình Windows.".into());
     }
-    if sha256(&exe_bytes) != Some(want) {
+    if exe_bytes.len() != rel.size || sha256(&exe_bytes) != Some(rel.sha) {
         return Err("File tải về không khớp checksum, đã huỷ cập nhật.".into());
     }
     let exe = exe_path()?;
@@ -259,14 +304,23 @@ impl Drop for Handle {
     }
 }
 
-/// HTTPS GET through WinHTTP (system proxy settings, redirects followed). Returns the body of a 200 answer.
-fn http_get(url: &str) -> Result<Vec<u8>, String> {
-    let rest = url.strip_prefix("https://").ok_or("Chỉ hỗ trợ https.")?;
-    let (host, path) = rest.split_once('/').map(|(h, p)| (h, format!("/{p}"))).unwrap_or((rest, "/".into()));
-    let offline = |what: &str| format!("Không kết nối được tới máy chủ cập nhật ({what}).");
+/// GET through WinHTTP (system proxy settings, redirects followed, no cached copy). Returns the body
+/// of a 200 answer. Plain http only for this computer, to try a local server.
+pub(crate) fn http_get(url: &str) -> Result<Vec<u8>, String> {
+    let (secure, rest) = match (url.strip_prefix("https://"), url.strip_prefix("http://")) {
+        (Some(r), _) => (true, r),
+        (_, Some(r)) if r.starts_with("127.0.0.1") || r.starts_with("localhost") => (false, r),
+        _ => return Err("Chỉ hỗ trợ https.".into()),
+    };
+    let (authority, path) = rest.split_once('/').map(|(h, p)| (h, format!("/{p}"))).unwrap_or((rest, "/".into()));
+    let (host, port) = match authority.rsplit_once(':') {
+        Some((h, p)) => (h, p.parse::<u16>().map_err(|_| "Địa chỉ không hợp lệ.".to_string())?),
+        None => (authority, if secure { 443 } else { 80 }),
+    };
+    let offline = |what: &str| format!("Không kết nối được tới máy chủ ({what}).");
     let agent = wide(concat!("MPets/", env!("CARGO_PKG_VERSION")));
     let (host_w, path_w, verb) = (wide(host), wide(&path), wide("GET"));
-    let headers = wide("Accept: application/vnd.github+json\r\n");
+    let headers = wide("Cache-Control: no-cache\r\n");
     // SAFETY: plain WinHTTP calls on handles owned by `Handle`; every buffer outlives its call.
     unsafe {
         let session = Handle(WinHttpOpen(agent.as_ptr(), WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, std::ptr::null(), std::ptr::null(), 0));
@@ -274,11 +328,12 @@ fn http_get(url: &str) -> Result<Vec<u8>, String> {
             return Err(offline("mở phiên"));
         }
         WinHttpSetTimeouts(session.0, 10_000, 10_000, 15_000, 30_000);
-        let conn = Handle(WinHttpConnect(session.0, host_w.as_ptr(), 443, 0));
+        let conn = Handle(WinHttpConnect(session.0, host_w.as_ptr(), port, 0));
         if conn.0.is_null() {
             return Err(offline("kết nối"));
         }
-        let req = Handle(WinHttpOpenRequest(conn.0, verb.as_ptr(), path_w.as_ptr(), std::ptr::null(), std::ptr::null(), std::ptr::null(), WINHTTP_FLAG_SECURE));
+        let flags = if secure { WINHTTP_FLAG_SECURE } else { 0 };
+        let req = Handle(WinHttpOpenRequest(conn.0, verb.as_ptr(), path_w.as_ptr(), std::ptr::null(), std::ptr::null(), std::ptr::null(), flags));
         if req.0.is_null() {
             return Err(offline("tạo yêu cầu"));
         }
@@ -299,8 +354,8 @@ fn http_get(url: &str) -> Result<Vec<u8>, String> {
         );
         match status {
             200 => {}
-            404 => return Err("Chưa có bản phát hành nào trên GitHub.".into()),
-            403 | 429 => return Err("GitHub tạm thời giới hạn số lần kiểm tra, thử lại sau.".into()),
+            404 => return Err("Chưa có bản phát hành nào.".into()),
+            403 | 429 => return Err("Máy chủ cập nhật tạm thời từ chối, thử lại sau.".into()),
             s => return Err(format!("Máy chủ cập nhật trả về lỗi {s}.")),
         }
         let mut body = Vec::new();
@@ -336,23 +391,37 @@ mod tests {
         assert!(!is_newer("0.3.0-beta", "0.1.0"), "pre-releases are skipped");
     }
 
+    /// Signed by a throwaway key with `cloud/scripts/release.mjs`'s scheme.
+    const TEST_KEY: &str = "032d88d65732494594b49f05d8724dd58812ea82f7580af603b795509830d282a03c570f0d2558ce5b7720abdc07c0c2f9e88a144174badc009c6b7e1cfe09d1";
+    const TEST_MANIFEST: &str = r#"{"version":"0.3.0","file":"mpets-0.3.0.exe","sha256":"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad","size":"3","notes":"Sửa \"lỗi\"","sig":"3a77628be1f1841c0fd74bc21006e954c290969bde727e2ad3050870a7388fa28a09ebd571628c799573e174c7d8cd5ace5c6cb41a33c84a64116230f8c73fc4"}"#;
+
     #[test]
-    fn reads_the_github_release_answer() {
-        let json = r#"{"url":"https://api.github.com/repos/OPSASS/mPets/releases/1",
-            "html_url":"https://github.com/OPSASS/mPets/releases/tag/v0.2.0","tag_name":"v0.2.0",
-            "author":{"login":"x","html_url":"https://github.com/x"},
-            "assets":[
-              {"name":"MPets-v0.2.0-win-x64.zip","browser_download_url":"https://github.com/OPSASS/mPets/releases/download/v0.2.0/MPets-v0.2.0-win-x64.zip"},
-              {"name":"mpets.exe","browser_download_url":"https://github.com/OPSASS/mPets/releases/download/v0.2.0/mpets.exe"},
-              {"name":"mpets.exe.sha256","browser_download_url":"https://github.com/OPSASS/mPets/releases/download/v0.2.0/mpets.exe.sha256"}],
-            "body":"Fix \"bugs\"\nand âm thanh"}"#;
-        let r = parse_release(json).unwrap();
-        assert_eq!(r.version, "v0.2.0");
-        assert_eq!(r.page, "https://github.com/OPSASS/mPets/releases/tag/v0.2.0");
-        assert!(r.exe_url.ends_with("/v0.2.0/mpets.exe"));
-        assert!(r.sum_url.ends_with("/mpets.exe.sha256"));
-        assert_eq!(json_strings(json, "body"), vec!["Fix \"bugs\"\nand âm thanh".to_string()]);
-        assert!(parse_release(&json.replace("mpets.exe.sha256", "other.txt")).is_none(), "no checksum, no update");
+    fn reads_a_signed_release() {
+        let r = parse_manifest(TEST_MANIFEST, TEST_KEY).unwrap();
+        assert_eq!((r.version.as_str(), r.size), ("0.3.0", 3));
+        assert_eq!(r.page, format!("{UPDATE_URL}mpets-0.3.0.exe"));
+        assert_eq!(Some(r.sha), sha256(b"abc"));
+        assert_eq!(r.notes, "Sửa \"lỗi\"");
+    }
+
+    #[test]
+    fn refuses_a_release_that_was_changed_or_signed_by_another_key() {
+        assert!(parse_manifest(TEST_MANIFEST, PUBLIC_KEY).is_none(), "another key");
+        assert!(parse_manifest(&TEST_MANIFEST.replace("\"0.3.0\"", "\"9.9.9\""), TEST_KEY).is_none(), "version changed");
+        assert!(parse_manifest(&TEST_MANIFEST.replace("ba7816bf", "aa7816bf"), TEST_KEY).is_none(), "checksum changed");
+        assert!(parse_manifest(&TEST_MANIFEST.replace("\"3\"", "\"4\""), TEST_KEY).is_none(), "size changed");
+        assert!(parse_manifest(&TEST_MANIFEST.replace("mpets-0.3.0.exe", "../x.exe"), TEST_KEY).is_none(), "path in the file name");
+        assert!(parse_manifest(&TEST_MANIFEST.replace("\"sig\":\"3a", "\"sig\":\"4a"), TEST_KEY).is_none(), "signature changed");
+    }
+
+    /// The release on the update server reads, carries a valid signature and matches its file.
+    #[test]
+    #[ignore]
+    fn the_published_release_is_signed() {
+        let json = String::from_utf8(http_get(&format!("{UPDATE_URL}latest.json")).unwrap()).unwrap();
+        let r = parse_manifest(&json, PUBLIC_KEY).expect("a release signed with PUBLIC_KEY");
+        let exe = http_get(&r.page).unwrap();
+        assert_eq!((exe.len(), sha256(&exe)), (r.size, Some(r.sha)));
     }
 
     #[test]

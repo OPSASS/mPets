@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::RECT;
 use windows_sys::Win32::Graphics::Gdi::HFONT;
 
-use crate::lan::{self, Finder, Found};
+use crate::lan::{self, Finder, Found, Lobby, PublicRoom};
 use crate::setup::{BG, GREEN, GREEN_D, INK, PINK, PINK_D, PINK_L, RED, SKY, SKY_D, SOFT, WHITE, YELLOW, YELLOW_D};
 use crate::win::{self, Dib, EvKind, PetWindow, WinKind};
 
@@ -14,6 +14,40 @@ pub enum Choice {
     Join { addr: SocketAddr, pin: String },
     /// The VIP room's PIN with no room picked: join it wherever it is open, else open it here.
     Vip,
+    /// A public Internet room, joined without a PIN.
+    Cloud { code: String },
+}
+
+/// A room in the list: on the local network, or public on the Internet.
+#[derive(Clone)]
+enum Row {
+    Lan(Found),
+    Net(PublicRoom),
+}
+
+impl Row {
+    fn label(&self) -> String {
+        match self {
+            Row::Lan(r) => format!("{} - {}/{} pet", r.name, r.count, lan::MAX_PETS),
+            Row::Net(r) => format!("{} - {}/{} pet", r.name, r.count, lan::MAX_PETS),
+        }
+    }
+
+    /// Shown at the right of the row: where the room is.
+    fn place(&self) -> String {
+        match self {
+            Row::Lan(r) => r.addr.ip().to_string(),
+            Row::Net(_) => "Internet".into(),
+        }
+    }
+
+    fn same(&self, other: &Row) -> bool {
+        match (self, other) {
+            (Row::Lan(a), Row::Lan(b)) => a.addr == b.addr,
+            (Row::Net(a), Row::Net(b)) => a.code == b.code,
+            _ => false,
+        }
+    }
 }
 
 const W: i32 = 280;
@@ -108,7 +142,7 @@ impl Ui {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn draw(&mut self, rooms: &[Found], pick: Option<usize>, ip: &str, pin: &str, focus: Option<Focus>, caret: bool, hover: Option<Hit>, note: &str) {
+    fn draw(&mut self, rooms: &[Row], pick: Option<usize>, ip: &str, pin: &str, focus: Option<Focus>, caret: bool, hover: Option<Hit>, note: &str) {
         self.rect(0, 0, W, H, BG);
         self.rect(0, 0, W, 38, PINK);
         self.rect(0, 34, W, 4, PINK_D);
@@ -130,23 +164,24 @@ impl Ui {
             let on = focus == Some(f);
             self.panel(r, if on { 0xEEF7FF } else { WHITE }, if on { FOCUS } else { INK });
         }
-        let can_join = pin.len() == 6 && (pick.is_some() || lan::parse_addr(ip).is_some() || pin == lan::VIP_PIN);
+        let public = matches!(pick.and_then(|i| rooms.get(i)), Some(Row::Net(_)));
+        let can_join = public || (pin.len() == 6 && (pick.is_some() || lan::parse_addr(ip).is_some() || pin == lan::VIP_PIN));
         self.button(JOIN_BTN, hover == Some(Hit::Join), can_join, (YELLOW, 0xFFE590, YELLOW_D));
 
-        self.text("Kết nối LAN", 10, 2, self.big, WHITE);
-        self.text("Pet các máy cùng mạng chơi với nhau", 10, 19, self.font, INK);
+        self.text("Chơi qua mạng", 10, 2, self.big, WHITE);
+        self.text("Phòng LAN và phòng công khai trên Internet", 10, 19, self.font, INK);
         self.text("×", W - 18, 6, self.bold, INK);
         self.text_center("TẠO PHÒNG MỚI", (HOST_BTN.0, HOST_BTN.1, HOST_BTN.2, HOST_BTN.3 - 2), self.bold, INK);
-        self.text("Hoặc vào phòng đang mở trong mạng:", 12, 80, self.font, INK);
+        self.text("Hoặc vào phòng đang mở:", 12, 80, self.font, INK);
         if rooms.is_empty() {
             self.text_center("Đang tìm phòng...", LIST, self.font, SOFT);
         }
         for (i, r) in rooms.iter().take(5).enumerate() {
             let y = LIST.1 + 3 + i as i32 * ROW;
-            self.text(&format!("{} - {}/{} pet", r.name, r.count, lan::MAX_PETS), LIST.0 + 6, y, self.font, INK);
-            let ip = r.addr.ip().to_string();
-            let (tw, _) = win::measure_text(self.dib.dc(), self.font, &ip, 1000);
-            self.text(&ip, LIST.0 + LIST.2 - 6 - tw, y, self.font, SOFT);
+            self.text(&r.label(), LIST.0 + 6, y, self.font, INK);
+            let place = r.place();
+            let (tw, _) = win::measure_text(self.dib.dc(), self.font, &place, 1000);
+            self.text(&place, LIST.0 + LIST.2 - 6 - tw, y, self.font, if matches!(r, Row::Net(_)) { GREEN_D } else { SOFT });
         }
         self.text("Hoặc nhập IP:", 12, IP_BOX.1 + 2, self.font, INK);
         self.text("Mã PIN 6 số:", 12, PIN_BOX.1 + 2, self.font, INK);
@@ -169,23 +204,25 @@ impl Ui {
     }
 }
 
-/// Shows the room window: open a room, or join one found on the network (or by IP) with its PIN.
-pub fn run() -> Option<Choice> {
+/// Shows the room window: open a room, join one found on the network (or by IP) with its PIN, or
+/// join a public room of the Internet room `server`.
+pub fn run(server: Option<String>) -> Option<Choice> {
     let p = crate::import::fit_scale(W, H);
     let area = win::work_area();
     let (mut wx, mut wy) = ((area.left + area.right - W * p) / 2, (area.top + area.bottom - H * p) / 2);
     let mut window = PetWindow::create(WinKind::Dialog);
-    window.set_title("Kết nối LAN");
+    window.set_title("Chơi qua mạng");
     window.resize(W * p, H * p);
     let hwnd = window.hwnd as usize;
     let mut ui = Ui { win: window, dib: Dib::new(W, H), p, font: win::pixel_font(10, false), bold: win::pixel_font(11, true), big: win::pixel_font(15, true) };
     let finder = Finder::start();
+    let lobby = server.as_deref().map(Lobby::start);
     let base_note = if finder.listening { "Windows hỏi quyền mạng thì chọn Cho phép." } else { "Không dò được phòng, hãy nhập IP." };
     let mut note = base_note.to_string();
     let (mut ip, mut pin) = (String::new(), String::new());
     let mut focus = Some(Focus::Pin);
     let mut pick: Option<usize> = None;
-    let mut rooms: Vec<Found> = Vec::new();
+    let mut rooms: Vec<Row> = Vec::new();
     let mut others = Vec::new();
     let mut drag: Option<(f32, f32)> = None;
     let mut hover = None;
@@ -270,9 +307,14 @@ pub fn run() -> Option<Choice> {
                 _ => {}
             }
         }
-        if try_join {
-            let addr = pick.and_then(|i| rooms.get(i)).map(|r| r.addr).or_else(|| lan::parse_addr(&ip));
-            match addr {
+        if let (true, Some(Row::Net(r))) = (try_join, pick.and_then(|i| rooms.get(i))) {
+            done = Some(Some(Choice::Cloud { code: r.code.clone() }));
+        } else if try_join {
+            let picked = pick.and_then(|i| match rooms.get(i) {
+                Some(Row::Lan(r)) => Some(r.addr),
+                _ => None,
+            });
+            match picked.or_else(|| lan::parse_addr(&ip)) {
                 _ if pin.len() != 6 => note = "Nhập đủ 6 số mã PIN.".into(),
                 Some(addr) => done = Some(Some(Choice::Join { addr, pin: pin.clone() })),
                 None if pin == lan::VIP_PIN => done = Some(Some(Choice::Vip)),
@@ -285,11 +327,12 @@ pub fn run() -> Option<Choice> {
         }
         if last_scan.elapsed() > Duration::from_millis(700) {
             last_scan = Instant::now();
-            let now = finder.rooms();
-            let picked = pick.and_then(|i| rooms.get(i)).map(|r| r.addr);
-            if now.iter().map(|r| (r.addr, r.count, &r.name)).ne(rooms.iter().map(|r| (r.addr, r.count, &r.name))) {
+            let mut now: Vec<Row> = finder.rooms().into_iter().map(Row::Lan).collect();
+            now.extend(lobby.iter().flat_map(Lobby::rooms).map(Row::Net));
+            let picked = pick.and_then(|i| rooms.get(i)).cloned();
+            if now.iter().map(|r| (r.label(), r.place())).ne(rooms.iter().map(|r| (r.label(), r.place()))) {
                 rooms = now;
-                pick = picked.and_then(|a| rooms.iter().position(|r| r.addr == a));
+                pick = picked.and_then(|p| rooms.iter().position(|r| r.same(&p)));
                 dirty = true;
             }
         }
@@ -316,6 +359,7 @@ pub fn run() -> Option<Choice> {
         std::thread::sleep(Duration::from_millis(16));
     };
     drop(finder);
+    drop(lobby);
     win::delete_font(ui.font);
     win::delete_font(ui.bold);
     win::delete_font(ui.big);
@@ -337,8 +381,11 @@ mod live {
             windows_sys::Win32::UI::HiDpi::SetProcessDpiAwarenessContext(windows_sys::Win32::UI::HiDpi::DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         }
         let host = lan::Lan::host(lan::Member::new("Mèo Mun", "mèo", "vui"), 0).ok();
+        // With MPETS_ROOMS set, a public Internet room shows in the list too.
+        let server = lan::cloud_server("").filter(|_| std::env::var_os("MPETS_ROOMS").is_some());
+        let public = server.as_ref().map(|s| lan::Lan::cloud(s, &lan::new_code(), "", true, lan::Member::new("Bé Thỏ", "thỏ", ""), 0));
         let shot = std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(3500));
+            std::thread::sleep(Duration::from_millis(6500));
             let area = win::work_area();
             let p = crate::import::fit_scale(W, H);
             let (sw, sh) = (W * p, H * p);
@@ -358,8 +405,9 @@ mod live {
                 keybd_event(VK_ESCAPE as u8, 0, KEYEVENTF_KEYUP, 0);
             }
         });
-        let _ = run();
+        let _ = run(server);
         let _ = shot.join();
         drop(host);
+        drop(public);
     }
 }

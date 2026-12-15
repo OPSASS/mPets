@@ -68,6 +68,13 @@ impl Base {
         };
         ch.sheet().unwrap_or_default()
     }
+
+    /// `template` with each row's label written in, for people drawing over it.
+    pub fn labeled_template(self) -> RgbaImage {
+        let mut img = self.template();
+        crate::character::label_sheet(&mut img);
+        img
+    }
 }
 
 /// Folder of the mod the art editor saves the user's own drawings in.

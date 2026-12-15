@@ -8,7 +8,7 @@ mod vdesk;
 use windows_sys::Win32::Foundation::RECT;
 
 use crate::brain::{Behavior, Brain, Effort, Feel, Personality};
-use crate::character::{Glyph, Key, ROLL, WALK};
+use crate::character::{holds, Glyph, Key, DANGLE, ROLL, RUN, SIT_STYLES, WALK};
 use crate::games::{PetCmd, PetInfo};
 use crate::mischief::{GrabState, Mischief};
 use crate::needs::{Needs, FOOD_PRICE};
@@ -347,8 +347,11 @@ enum FeelAnim {
     Shy,
 }
 
-const BORED: Seq = &[(Key::ChinRest, 2.5), (Key::Sad, 1.0), (Key::ChinRest, 2.0), (Key::Blink, 0.2)];
-const LONELY: Seq = &[(Key::Sad, 2.0), (Key::SitBlink, 0.6), (Key::Sad, 1.6), (Key::ChinRest, 1.5)];
+const BORED: Seq = &[(Key::ChinRest, 2.5), (Key::Sad, 1.0), (Key::SitBack, 1.8), (Key::ChinRest, 2.0), (Key::Blink, 0.2)];
+const LONELY: Seq = &[(Key::Sad, 2.0), (Key::SitKnee, 2.2), (Key::Sad, 1.6), (Key::ChinRest, 1.5)];
+/// People mostly stand to mope: a sigh, a long look away with the back turned.
+const BORED_HUMAN: Seq = &[(Key::Sad, 1.2), (Key::Back, 2.0), (Key::Blink, 0.2), (Key::Stand, 0.6), (Key::ChinRest, 1.6)];
+const LONELY_HUMAN: Seq = &[(Key::Sad, 2.0), (Key::Back, 2.4), (Key::Sad, 1.6), (Key::Blink, 0.2)];
 const CRY: Seq = &[(Key::Cry0, 0.45), (Key::Cry1, 0.45)];
 const REUNION: Seq = &[(Key::Alert, 0.5), (Key::Cry1, 0.6), (Key::Happy, 0.4), (Key::ArmsUp, 0.4), (Key::Happy, 0.4)];
 /// Startled by its own fart, glances round, then plays innocent.
@@ -404,6 +407,12 @@ const STRETCH: Seq = &[(Key::Stretch, 1.1), (Key::Yawn, 0.8), (Key::Stand, 0.3)]
 const GREET: Seq = &[(Key::Wave0, 0.3), (Key::Wave1, 0.3), (Key::Wave0, 0.3), (Key::Wave1, 0.3), (Key::Happy, 0.6)];
 const STARE: Seq = &[(Key::Alert, 2.2), (Key::Blink, 0.15), (Key::Alert, 1.0)];
 const ANNOYED: Seq = &[(Key::Angry, 0.5), (Key::Paw, 0.2), (Key::Angry, 0.6)];
+/// How long the sitting-down step shows before the pet is seated.
+const SIT_DOWN_SECS: f32 = 0.18;
+const SPRAWL: Seq = &[(Key::Sprawl, 1.0)];
+const PLEAD: Seq = &[(Key::Beg, 1.6), (Key::Tilt, 0.4), (Key::Beg, 1.2), (Key::Blink, 0.2)];
+const BACK: Seq = &[(Key::Back, 1.0)];
+const BACK_SIT: Seq = &[(Key::BackSit, 1.0)];
 const BELLY: Seq = &[(Key::Lie, 0.3), (Key::BellyUp, 2.6), (Key::Lie, 0.4)];
 /// Rolling about on its back with a toy between the paws.
 const TUSSLE: Seq = &[(Key::BellyUp, 0.35), (Key::Lie, 0.25), (Key::BellyUp, 0.3), (Key::Shake0, 0.15), (Key::BellyUp, 0.35), (Key::Lie, 0.2)];
@@ -437,7 +446,7 @@ const SHOP: Seq = &[(Key::Tilt, 0.8), (Key::Pose, 0.7), (Key::Nod, 0.5), (Key::H
 const CHIN: Seq = &[(Key::Happy, 0.8), (Key::SitBlink, 1.2), (Key::Happy, 0.5)];
 const UNCOMFY: Seq = &[(Key::Sad, 0.8), (Key::Shake0, 0.12), (Key::Shake1, 0.12), (Key::Shake0, 0.12), (Key::Paw, 0.5), (Key::Sad, 0.6)];
 const SCRATCH_LITTER: Seq = &[(Key::Paw, 0.18), (Key::Crouch, 0.18), (Key::Paw, 0.18), (Key::Crouch, 0.18), (Key::Paw, 0.18), (Key::Stand, 0.2)];
-const WAKE_HUMAN: Seq = &[(Key::Sit, 0.5), (Key::RubEyes, 0.8), (Key::Yawn, 1.0), (Key::Stretch, 0.9), (Key::Stand, 0.3)];
+const WAKE_HUMAN: Seq = &[(Key::SitBack, 0.6), (Key::Sit, 0.3), (Key::RubEyes, 0.8), (Key::Yawn, 1.0), (Key::Stretch, 0.9), (Key::Stand, 0.3)];
 const WAKE_ANIMAL: Seq = &[(Key::CurlBreath, 0.5), (Key::LoafBlink, 0.5), (Key::Yawn, 0.9), (Key::Stretch, 1.0), (Key::Sit, 0.4)];
 const SHAKE: Seq = &[(Key::Shake0, 0.1), (Key::Shake1, 0.1), (Key::Shake0, 0.1), (Key::Shake1, 0.1), (Key::Shake0, 0.1), (Key::Shake1, 0.1), (Key::Stand, 0.2)];
 
@@ -460,6 +469,8 @@ pub struct Particle {
     vx: f32,
     vy: f32,
     life: f32,
+    /// Held in the hand: only shown while the pose holds it (see `holds`).
+    held: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -519,6 +530,13 @@ pub struct Pet {
     /// Until the pet may go and sit in a corner again, and why it sits there now.
     corner_cd: f32,
     corner_sad: bool,
+    /// Sent to the corner by the user: sits there content, swinging its legs.
+    corner_chill: bool,
+    /// On its way to a screen corner for "Ngồi góc": jumps down off windows and walks to the
+    /// nearer end of the screen floor (or, roaming, to a bottom corner of the screen).
+    corner_hunt: bool,
+    /// How it sits in `Mode::Sit` (one of `SIT_STYLES`): upright, or a relaxed sit.
+    sit_style: Key,
     steal_cd: f32,
     hunt_after_alert: bool,
     swat_moving: bool,
@@ -658,6 +676,9 @@ pub struct Pet {
     petting: f32,
     /// Seconds until the next sneeze or cough (people).
     sneeze_cd: f32,
+    /// Seconds a person has been on their feet; they only sit down once it passes `stand_need`.
+    stand_t: f32,
+    stand_need: f32,
     dream_t: f32,
     dream_cd: f32,
     dream_kind: usize,
@@ -740,6 +761,9 @@ impl Pet {
             beg_cd: 15.0,
             corner_cd: 120.0,
             corner_sad: false,
+            corner_chill: false,
+            corner_hunt: false,
+            sit_style: Key::Sit,
             steal_cd: 30.0,
             hunt_after_alert: false,
             swat_moving: false,
@@ -832,6 +856,8 @@ impl Pet {
             stroke: 0.0,
             petting: 0.0,
             sneeze_cd: 150.0,
+            stand_t: 0.0,
+            stand_need: 60.0,
             dream_t: 0.0,
             dream_cd: 10.0,
             dream_kind: 0,
@@ -1016,7 +1042,7 @@ impl Pet {
         self.needs.bump(-5.0);
         self.sfx(Sfx::Sob);
         if self.activity == Activity::None && self.ground.is_some() && self.calm_for_talk() {
-            self.play(LONELY, false, 0.0);
+            self.play(if self.human { LONELY_HUMAN } else { LONELY }, false, 0.0);
             self.feel_anim = FeelAnim::Sad;
         }
     }
@@ -1024,7 +1050,7 @@ impl Pet {
     /// Standing around (so a talking or feeling animation may take over).
     fn calm_for_talk(&self) -> bool {
         matches!(self.mode, Mode::Idle | Mode::Walk | Mode::Sit | Mode::Loaf | Mode::Lie | Mode::Groom | Mode::Happy | Mode::Act)
-            || (self.mode == Mode::Corner && self.corner_sad)
+            || (self.mode == Mode::Corner && (self.corner_sad || self.corner_chill))
     }
 
     /// A speech bubble is up for `secs`: the pet faces the user and talks.
@@ -1069,7 +1095,7 @@ impl Pet {
             self.begin_activity(Activity::Beauty, props, mis);
         } else if self.ground.is_some() {
             self.end_activity(props, mis);
-            self.spawn(Glyph::Comb, 2.0, -2.0, 0.0, 0.0, 1.0);
+            self.hold(Glyph::Comb, human::COMB_AT.0, human::COMB_AT.1, 1.0);
             self.play(GROOM, false, 0.0);
             if self.auto_outfit {
                 self.want_dress = true;
@@ -1088,11 +1114,71 @@ impl Pet {
 
     /// Pose command from the menu: sit / lie / nap on the spot.
     pub fn command_pose(&mut self, m: Mode, props: &mut Props, mis: &mut Mischief) {
+        // Asked to sit while sitting: the next way of sitting.
+        if m == Mode::Sit && self.mode == Mode::Sit && self.activity == Activity::None {
+            self.touched();
+            let i = SIT_STYLES.iter().position(|&k| k == self.sit_style).unwrap_or(0);
+            self.sit_style = SIT_STYLES[(i + 1) % SIT_STYLES.len()];
+            self.timer = self.timer.max(20.0);
+            return;
+        }
         self.touched();
         self.end_activity(props, mis);
         if self.ground.is_some() {
             let t = if m == Mode::Sleep { 40.0 } else { 20.0 };
+            // The user asked for it: sits even when not tired of standing.
+            if m == Mode::Sit {
+                self.stand_t = self.stand_t.max(self.stand_need);
+            }
             self.set_mode(m, t);
+        }
+    }
+
+    /// Menu "Chạy": a short sprint toward the far end of what it stands on.
+    pub fn command_run(&mut self, props: &mut Props, mis: &mut Mischief) {
+        self.touched();
+        self.end_activity(props, mis);
+        let Some(g) = self.ground else { return };
+        if !self.roam {
+            self.facing = if self.x - g.left as f32 > g.right as f32 - self.x { -1.0 } else { 1.0 };
+        }
+        self.set_mode(Mode::Walk, 2.5);
+        self.pace = 2.6;
+        self.crawl = false;
+    }
+
+    /// Menu poses held for a while: sprawled out, begging, the back turned (standing, and sitting
+    /// when asked again).
+    pub fn command_hold(&mut self, k: Key, props: &mut Props, mis: &mut Mischief) {
+        let turned = self.mode == Mode::Act && self.seq == BACK;
+        self.touched();
+        self.end_activity(props, mis);
+        if self.ground.is_none() {
+            return;
+        }
+        let seq: Seq = match k {
+            Key::Sprawl => SPRAWL,
+            Key::Beg => PLEAD,
+            _ if turned => BACK_SIT,
+            _ => BACK,
+        };
+        self.play(seq, true, 15.0);
+    }
+
+    /// Menu "Ngồi góc": finds the nearest screen corner and sits there swinging its legs.
+    pub fn command_corner(&mut self, props: &mut Props, mis: &mut Mischief) {
+        self.touched();
+        self.end_activity(props, mis);
+        if self.ground.is_some() {
+            self.corner_sad = false;
+            self.corner_chill = true;
+            self.set_mode(Mode::Corner, 40.0);
+            self.corner_hunt = true;
+            if self.roam {
+                let [l, _, r, b] = self.roam_area;
+                let x = if self.x - l <= r - self.x { l } else { r };
+                self.start_path(x, b);
+            }
         }
     }
 
@@ -1402,9 +1488,11 @@ impl Pet {
     fn view_angle(&self) -> f32 {
         match self.key() {
             Key::Climb0 | Key::Climb1 => 0.0,
-            Key::Walk0 | Key::Walk1 | Key::Walk2 | Key::Walk3 | Key::Air | Key::Drag | Key::Crouch | Key::Eat0 | Key::Eat1 => 0.3,
+            Key::Kneel => 0.35,
+            Key::Back | Key::BackSit => -std::f32::consts::FRAC_PI_2,
+            Key::Walk0 | Key::Walk1 | Key::Walk2 | Key::Walk3 | Key::Run0 | Key::Run1 | Key::Air | Key::Drag | Key::Crouch | Key::Eat0 | Key::Eat1 => 0.3,
             Key::Type0 | Key::Type1 | Key::Spoon | Key::Pad0 | Key::Pad1 | Key::Scrub0 | Key::Scrub1 | Key::Lift => 0.4,
-            Key::Lie | Key::LieBlink | Key::Sleep | Key::Curl | Key::CurlBreath | Key::BellyUp | Key::Loaf | Key::LoafBlink => 0.5,
+            Key::Lie | Key::LieBlink | Key::Sleep | Key::Curl | Key::CurlBreath | Key::BellyUp | Key::Loaf | Key::LoafBlink | Key::Sprawl => 0.5,
             _ => 0.85,
         }
     }
@@ -1468,7 +1556,7 @@ impl Pet {
     pub fn key(&self) -> Key {
         let blink = self.blink < 0.15;
         let walk = WALK[(self.anim * 7.0 * self.pace.min(1.4)) as usize % 4];
-        let run = WALK[(self.anim * 13.0) as usize % 4];
+        let run = RUN[(self.anim * 9.0) as usize % 2];
         match self.mode {
             Mode::Idle if self.crawl => Key::Crawl1,
             Mode::Walk | Mode::Carry if self.crawl => {
@@ -1496,25 +1584,29 @@ impl Pet {
                 } else if blink {
                     Key::SitBlink
                 } else {
-                    [Key::Sit, Key::SitSway0, Key::Sit, Key::SitSway1, Key::Sit, Key::Paw][(self.anim * 1.6) as usize % 6]
+                    [Key::Sit, Key::SitSway0, Key::Beg, Key::Sit, Key::SitSway1, Key::Beg][(self.anim * 1.6) as usize % 6]
                 }
             }
             Mode::Corner => {
                 if self.swat_moving {
                     walk
+                } else if self.corner_chill {
+                    if blink { Key::SitBlink } else { DANGLE[(self.anim * 2.2) as usize % 2] }
                 } else if self.corner_sad {
                     // Hunched, now and then wiping its eyes.
                     match (self.anim * 0.8) as usize % 8 {
                         5 => Key::Cry0,
                         6 => Key::Cry1,
+                        // People hug a knee to their chest.
+                        1..=3 if self.human => Key::SitKnee,
                         _ if blink => Key::SitBlink,
                         _ => Key::Sad,
                     }
-                } else if blink {
-                    Key::SitBlink
+                } else if self.human {
+                    // Its back to the room: people stand there, arms at their sides.
+                    Key::Back
                 } else {
-                    // Its back to the room, shoulders twitching now and then.
-                    [Key::Sit, Key::Sit, Key::Sit, Key::SitSway0, Key::Sit, Key::SitSway1][(self.anim * 1.2) as usize % 6]
+                    Key::BackSit
                 }
             }
             Mode::Swat => {
@@ -1532,7 +1624,13 @@ impl Pet {
             Mode::Sit => {
                 // Sways gently every few seconds.
                 let t = self.anim % 7.0;
-                if blink {
+                if self.anim < SIT_DOWN_SECS {
+                    Key::SitDown
+                } else if self.sit_style != Key::Sit {
+                    self.sit_style
+                } else if self.at_ledge_end() {
+                    DANGLE[(self.anim * 2.2) as usize % 2]
+                } else if blink {
                     Key::SitBlink
                 } else if (4.0..4.5).contains(&t) || (5.0..5.5).contains(&t) {
                     Key::SitSway0
@@ -1598,6 +1696,11 @@ impl Pet {
                 }
             }
         }
+    }
+
+    /// Sitting at either end of a window it stands on, where the legs can hang over the edge.
+    fn at_ledge_end(&self) -> bool {
+        self.ground.is_some_and(|g| g.hwnd != 0 && (self.x - g.left as f32).min(g.right as f32 - self.x) < self.half_w + 6.0)
     }
 
     fn seq_total(&self) -> f32 {
@@ -1790,7 +1893,12 @@ impl Pet {
         } else if self.activity == Activity::Exercise && main && self.ex == Exercise::Weights && self.mode == Mode::Act {
             Gear::Barbell(if self.seq_key() == Key::ArmsUp { h * 92 / 100 } else { h * 50 / 100 })
         } else if self.activity == Activity::Gaming && main && self.mode == Mode::Act {
-            Gear::Gamepad(h * 50 / 100)
+            // In both hands in the lap while playing, put down on the floor beside it otherwise.
+            if matches!(self.seq_key(), Key::Pad0 | Key::Pad1) {
+                Gear::Gamepad(0, h * 22 / 100)
+            } else {
+                Gear::Gamepad(self.facing as i32 * (hw + 5), 0)
+            }
         } else if self.bags_t > 0.0 && self.human && !self.uses_scene() && !matches!(self.mode, Mode::Sleep | Mode::Air | Mode::Drag | Mode::Climb) {
             Gear::Bags(self.facing as i32)
         } else {
@@ -1800,11 +1908,25 @@ impl Pet {
         c.view(self.x, self.y + self.sink * s, s, layer)
     }
 
+    /// A person not yet tired of standing stays on their feet where the code would sit them down.
+    fn seat_or_stand(&self, m: Mode) -> Mode {
+        if m == Mode::Sit && !self.wants_seat() { Mode::Idle } else { m }
+    }
+
     fn set_mode(&mut self, m: Mode, t: f32) {
+        let m = self.seat_or_stand(m);
         self.feel_anim = FeelAnim::None;
+        if !matches!(m, Mode::Corner | Mode::Air | Mode::Walk | Mode::Chase) {
+            self.corner_hunt = false;
+        }
+        // Already sitting: no sitting-down step again.
+        let seated = m == Mode::Sit && matches!(self.mode, Mode::Sit | Mode::Beg | Mode::Corner | Mode::Work | Mode::Groom);
         self.mode = m;
         self.timer = t;
-        self.anim = 0.0;
+        self.anim = if seated { SIT_DOWN_SECS } else { 0.0 };
+        if m == Mode::Sit && !seated {
+            self.sit_style = Key::Sit;
+        }
         self.emit = 0.0;
         if m != Mode::Walk {
             self.pace = 1.0;
@@ -1818,6 +1940,7 @@ impl Pet {
 
     /// Switches mode only if different, so the animation is not restarted.
     fn ensure(&mut self, m: Mode) {
+        let m = self.seat_or_stand(m);
         if self.mode != m {
             self.set_mode(m, 0.0);
         }
@@ -1835,8 +1958,26 @@ impl Pet {
 
     fn spawn(&mut self, glyph: Glyph, x: f32, y: f32, vx: f32, vy: f32, life: f32) {
         if self.particles.len() < 14 {
-            self.particles.push(Particle { glyph, x, y, vx, vy, life });
+            self.particles.push(Particle { glyph, x, y, vx, vy, life, held: false });
         }
+    }
+
+    /// Puts a small thing (cup, comb, lipstick) in the pet's hand at (x, y) by the head.
+    fn hold(&mut self, glyph: Glyph, x: f32, y: f32, life: f32) {
+        self.particles.retain(|p| p.glyph != glyph);
+        if self.particles.len() < 14 {
+            self.particles.push(Particle { glyph, x, y, vx: 0.0, vy: 0.0, life, held: true });
+        }
+    }
+
+    /// Particles to draw with the current pose: things held in the hand show only while the hand holds them.
+    pub fn parts(&self) -> Vec<(Glyph, i32, i32)> {
+        let key = self.key();
+        self.particles
+            .iter()
+            .filter(|p| !p.held || holds(key, p.glyph))
+            .map(|p| (p.glyph, p.x.round() as i32, p.y.round() as i32))
+            .collect()
     }
 
     /// A single heart at most, and none while one is still floating, so love stays subtle.
@@ -2240,7 +2381,7 @@ impl Pet {
             }
             self.play(if sick { VOMIT } else { DIZZY }, false, 0.0);
         }
-        if self.mode == Mode::Act && std::ptr::eq(self.seq, VOMIT) && self.seq_key() == Key::Crouch && !self.particles.iter().any(|p| p.glyph == Glyph::Puke) {
+        if self.mode == Mode::Act && self.seq == VOMIT && self.seq_key() == Key::Crouch && !self.particles.iter().any(|p| p.glyph == Glyph::Puke) {
             self.spawn(Glyph::Puke, self.facing * 4.0, 3.0, self.facing * 6.0, 14.0, 0.6);
         }
         if self.dizzy_t > 0.0 {
@@ -2682,6 +2823,18 @@ impl Pet {
                 self.spawn(Glyph::Sweat, 2.0, -8.0, 0.0, -2.0, 0.8);
             }
         }
+        if self.human {
+            let resting = matches!(self.mode, Mode::Sit | Mode::Lie | Mode::Loaf | Mode::Sleep | Mode::Groom | Mode::Work | Mode::Beg | Mode::Corner)
+                || self.activity != Activity::None;
+            if resting {
+                if self.stand_t > 0.0 {
+                    self.stand_need = rng.range(45.0, 90.0);
+                }
+                self.stand_t = 0.0;
+            } else {
+                self.stand_t += dt;
+            }
+        }
         self.user_idle += dt;
         self.tease = (self.tease - dt * 0.6).max(0.0);
         self.talk_t -= dt;
@@ -3098,7 +3251,7 @@ impl Pet {
             }
             Mode::Sit => {
                 if self.timer <= 0.0 {
-                    if rng.chance(0.3) {
+                    if !self.human && rng.chance(0.3) {
                         self.set_mode(Mode::Groom, rng.range(2.0, 4.0));
                     } else {
                         self.decide(world, props, mis, rng);
@@ -3355,6 +3508,17 @@ impl Pet {
     /// window corner on a window). Once there: the way back in (+1 right), else None.
     fn to_corner(&mut self, dt: f32) -> Option<f32> {
         let g = self.ground?;
+        if self.corner_hunt && !self.roam && (g.hwnd != 0 || g.perch) {
+            // Off this window first: out over its nearer edge, then down to the floor.
+            self.swat_moving = true;
+            self.facing = if self.x - g.left as f32 <= g.right as f32 - self.x { -1.0 } else { 1.0 };
+            let sp = self.walk_speed();
+            self.x += self.facing * sp * dt;
+            if self.x < g.left as f32 || self.x > g.right as f32 {
+                self.fall_keep(self.facing * sp, -80.0);
+            }
+            return None;
+        }
         let (l, r) = (g.left as f32 + self.half_w + 2.0, g.right as f32 - self.half_w - 2.0);
         let corner = if self.roam || r <= l {
             self.x
@@ -3373,6 +3537,7 @@ impl Pet {
             return None;
         }
         self.swat_moving = false;
+        self.corner_hunt = false;
         Some(inward)
     }
 
@@ -3380,15 +3545,18 @@ impl Pet {
     fn do_corner(&mut self, dt: f32, rng: &mut Rng) {
         let Some(inward) = self.to_corner(dt) else {
             self.timer = self.timer.max(1.0);
-            if self.ground.is_none() {
+            if self.ground.is_none() && self.mode == Mode::Corner {
                 self.set_mode(Mode::Idle, 0.5);
             }
             return;
         };
-        self.facing = if self.corner_sad { inward } else { -inward };
+        self.facing = if self.corner_sad || self.corner_chill { inward } else { -inward };
         self.emit -= dt;
         if self.emit <= 0.0 {
-            if self.corner_sad {
+            if self.corner_chill {
+                self.emit = rng.range(2.5, 5.0);
+                self.spawn(Glyph::Note, 2.0, -6.0, 0.0, -2.0, 1.6);
+            } else if self.corner_sad {
                 self.emit = rng.range(1.5, 3.0);
                 self.tear(rng);
                 if rng.chance(0.15) {
@@ -4793,7 +4961,9 @@ impl Pet {
         if p.t >= 1.0 {
             self.path = None;
             self.roam_yaw = None;
-            if self.activity == Activity::None {
+            if self.corner_hunt {
+                self.set_mode(Mode::Corner, 40.0);
+            } else if self.activity == Activity::None {
                 self.set_mode(Mode::Idle, 0.8);
             }
         } else {
@@ -4877,6 +5047,8 @@ impl Pet {
                     } else if self.happy_landing {
                         self.cheer_hops = 0;
                         self.set_mode(Mode::Happy, 1.5);
+                    } else if self.corner_hunt {
+                        self.set_mode(Mode::Corner, 40.0);
                     } else {
                         self.set_mode(Mode::Idle, 0.8);
                     }
@@ -4931,6 +5103,11 @@ impl Pet {
         true
     }
 
+    /// People sit down only after standing for a while; animals sit whenever they like.
+    fn wants_seat(&self) -> bool {
+        !self.human || self.stand_t >= self.stand_need
+    }
+
     fn decide(&mut self, world: &World, props: &mut Props, mis: &mut Mischief, rng: &mut Rng) {
         // Needs first
         if self.pending_poop {
@@ -4948,13 +5125,19 @@ impl Pet {
         }
         // Hungry: hardly any energy for play, mostly sits or lies about.
         if self.needs.hungry() && !self.manual && self.activity == Activity::None && rng.chance(0.7) {
-            let (m, t) = if rng.chance(0.6) { (Mode::Sit, rng.range(5.0, 10.0)) } else { (Mode::Loaf, rng.range(6.0, 12.0)) };
+            let (m, t) = if self.human && !self.wants_seat() {
+                (Mode::Idle, rng.range(4.0, 8.0))
+            } else if self.human || rng.chance(0.6) {
+                (Mode::Sit, rng.range(5.0, 10.0))
+            } else {
+                (Mode::Loaf, rng.range(6.0, 12.0))
+            };
             self.set_mode(m, t);
             return;
         }
         if self.manual {
             let r = rng.f32();
-            let (m, t) = if r < 0.55 {
+            let (m, t) = if r < 0.55 || !self.wants_seat() {
                 (Mode::Idle, rng.range(2.0, 5.0))
             } else if r < 0.85 || self.human {
                 (Mode::Sit, rng.range(3.0, 8.0))
@@ -5015,21 +5198,10 @@ impl Pet {
             }
             return;
         }
-        // Big tricks for the user, at most every few minutes: covering the screen to be
-        // noticed when left alone, flowers when it loves the user, a poop thrown when cross.
+        // A poop thrown at the screen when cross, at most every few minutes. Giant hand tricks
+        // are never picked by the pet itself: the user starts them, in a room.
         if self.stunt_cd <= 0.0 && self.ground.is_some() {
-            let stage = self.lonely_stage();
-            let pick = if stage >= 1 && rng.chance(0.25) {
-                Some(Stunt::Cover)
-            } else if self.brain.affection > 75.0 && rng.chance(0.03) {
-                Some(Stunt::Flowers)
-            } else if self.needs.angry() && rng.chance(0.08) {
-                Some(Stunt::Throw)
-            } else if self.needs.mood > 60.0 && rng.chance(0.02) {
-                Some(Stunt::GESTURES[(rng.next_u64() % Stunt::GESTURES.len() as u64) as usize])
-            } else {
-                None
-            };
+            let pick = if self.needs.angry() && rng.chance(0.08) { Some(Stunt::Throw) } else { None };
             if let Some(st) = pick {
                 self.stunt = Some(st);
                 self.stunt_user = false;
@@ -5049,6 +5221,7 @@ impl Pet {
             if angry || (self.lonely_stage() >= 3 && rng.chance(0.3)) {
                 self.corner_cd = rng.range(240.0, 480.0);
                 self.corner_sad = !angry;
+                self.corner_chill = false;
                 self.set_mode(Mode::Corner, rng.range(25.0, 40.0));
                 return;
             }
@@ -5068,7 +5241,7 @@ impl Pet {
                     if rng.chance(0.4) {
                         self.say(Topic::Bored);
                     }
-                    self.play(BORED, false, 0.0);
+                    self.play(if self.human { BORED_HUMAN } else { BORED }, false, 0.0);
                     self.feel_anim = FeelAnim::Sad;
                 }
                 4 if self.cry_cd <= 0.0 && self.human => {
@@ -5081,7 +5254,7 @@ impl Pet {
                     if rng.chance(0.5) {
                         self.say(Topic::Lonely);
                     }
-                    self.play(LONELY, false, 0.0);
+                    self.play(if self.human { LONELY_HUMAN } else { LONELY }, false, 0.0);
                     self.feel_anim = FeelAnim::Sad;
                 }
             }
@@ -5094,8 +5267,8 @@ impl Pet {
         let mut o: Vec<(B, f32)> = vec![
             (B::Idle, 1.0),
             (B::Wander, 1.4),
-            (B::Sit, 0.9),
-            (B::Lie, 0.6),
+            (B::Sit, if !self.human { 0.5 } else if self.wants_seat() { 1.5 } else { 0.0 }),
+            (B::Lie, if !self.human { 0.6 } else if self.wants_seat() { 0.3 } else { 0.05 }),
             (B::Nap, 0.3 + lonely * 0.4),
             (B::Stretch, 0.35),
             (B::Jump, 0.6),
@@ -5184,9 +5357,17 @@ impl Pet {
                 self.crawl = pace < 0.9 && rng.chance(0.4);
             }
             B::Sit => {
-                self.set_mode(Mode::Sit, rng.range(3.0, 8.0));
+                // People only sit when their legs are tired, so they rest a bit longer.
+                let t = if self.human { rng.range(6.0, 12.0) } else { rng.range(2.5, 6.0) };
+                self.set_mode(Mode::Sit, t);
+                // Long sits are often relaxed ones.
+                if rng.chance(0.25) {
+                    self.sit_style = SIT_STYLES[1 + (rng.f32() * (SIT_STYLES.len() - 1) as f32) as usize % (SIT_STYLES.len() - 1)];
+                    self.timer += 3.0;
+                }
                 self.chatter(rng);
             }
+            B::Lie if rng.chance(0.3) => self.play(SPRAWL, true, rng.range(5.0, 12.0)),
             B::Lie => self.set_mode(Mode::Lie, rng.range(5.0, 12.0)),
             B::Groom => self.set_mode(Mode::Groom, rng.range(2.0, 4.0)),
             B::Loaf => self.set_mode(Mode::Loaf, rng.range(4.0, 10.0)),
@@ -5205,7 +5386,7 @@ impl Pet {
             }
             B::Jump => match self.pick_jump(world, rng) {
                 Some((tx, ty)) => self.jump_to(tx, ty),
-                None => self.set_mode(Mode::Sit, rng.range(2.0, 5.0)),
+                None => self.set_mode(Mode::Idle, rng.range(1.0, 2.5)),
             },
             B::Climb => {
                 let first = rng.sign();
@@ -5220,7 +5401,7 @@ impl Pet {
                 }
                 self.set_mode(Mode::Idle, rng.range(1.0, 2.0));
             }
-            B::Mischief | B::Gift | B::CarryCursor | B::LieOnCursor if self.companion => self.set_mode(Mode::Sit, rng.range(2.0, 5.0)),
+            B::Mischief | B::Gift | B::CarryCursor | B::LieOnCursor if self.companion => self.set_mode(Mode::Idle, rng.range(1.5, 3.0)),
             B::BedSleep if self.companion => self.set_mode(Mode::Sleep, rng.range(20.0, 50.0)),
             B::Mischief if !self.human && rng.chance(0.35) => {
                 // Digs a hole in the screen, then trots off leaving muddy paw prints.
@@ -5235,11 +5416,15 @@ impl Pet {
             B::Mischief => {
                 self.mischief_cd = rng.range(15.0, 40.0);
                 self.want_scan = true;
-                self.set_mode(Mode::Sit, 1.0);
+                self.set_mode(if self.wants_seat() { Mode::Sit } else { Mode::Idle }, 1.0);
             }
             // Pets never get toys out themselves: they play with one the user left lying about.
             B::Yarn | B::ChaseBall | B::ToyMouse if props.ball.as_ref().is_some_and(|b| !b.held) => self.play_with_ball(props, mis),
-            B::Yarn | B::ChaseBall | B::ToyMouse => self.set_mode(Mode::Sit, rng.range(2.0, 5.0)),
+            // No toy out: it strolls about instead of sitting and waiting.
+            B::Yarn | B::ChaseBall | B::ToyMouse => {
+                self.facing = rng.sign();
+                self.set_mode(Mode::Walk, rng.range(2.0, 4.0));
+            }
             B::CarryCursor => self.start_play(PlayKind::CarryCursor, props, mis),
             B::LieOnCursor => self.start_play(PlayKind::LieOnCursor, props, mis),
             B::WatchCursor => self.start_play(PlayKind::WatchCursor, props, mis),

@@ -475,7 +475,7 @@ pub fn cat_pose(key: Key) -> Pose {
         p.rot[C_TIP] = [0.0, 0.0, 0.3];
     };
     match key {
-        Key::Stand | Key::Leg => {}
+        Key::Stand | Key::Leg | Key::Back => {}
         Key::Blink => p = p.eyes(Eyes::Closed),
         Key::Tail => {
             p.rot[C_TAIL] = [0.0, 0.0, 0.2];
@@ -520,7 +520,61 @@ pub fn cat_pose(key: Key) -> Pose {
             p.rot[C_TIP] = [0.0, 0.0, 0.2];
             p = p.eyes(Eyes::Wide);
         }
-        Key::Sit => sit(&mut p),
+        Key::Sit | Key::BackSit => sit(&mut p),
+        Key::SitKnee => {
+            // Sitting back like a person: leaning past upright, hind legs out in front, front
+            // paws resting on the belly.
+            let b = 1.45;
+            p.rot[C_BODY][2] = b;
+            p.rot[C_HEAD][2] = -b + 0.15;
+            legs(&mut p, [0.9 - b, 0.7 - b, FRAC_PI_2 + 0.2 - b + 1.2, FRAC_PI_2 - 0.1 - b + 1.2]);
+            p.rot[C_TAIL] = [0.0, 0.0, 1.9 - b];
+            p = p.eyes(Eyes::Happy);
+        }
+        Key::SitBack => {
+            // Lounging on one side, propped up on the front legs, hind legs stretched out.
+            p.shift[1] = -3.0;
+            p.rot[C_BODY][0] = -0.7;
+            p.rot[C_HEAD][0] = 0.6;
+            legs(&mut p, [-0.2, 0.3, -1.2, -0.9]);
+            p.rot[C_TAIL] = [0.0, 0.0, 1.5];
+        }
+        Key::Kneel => {
+            // A bow: chest and front legs folded down to the ground, rear end up, tail high.
+            p.rot[C_BODY][2] = -0.3;
+            p.rot[C_HEAD][2] = 0.35;
+            p.shift[1] = -1.5;
+            legs(&mut p, [1.25, 1.25, 0.15, 0.15]);
+            p.rot[C_TAIL] = [0.0, 0.0, 0.2];
+            p.rot[C_TIP] = [0.0, 0.0, -0.4];
+            p = p.eyes(Eyes::Happy);
+        }
+        Key::SitSide => {
+            // Sat with the hind legs swept to one side, front legs straight.
+            sit(&mut p);
+            p.rot[C_BODY][0] = -0.25;
+            p.rot[C_HEAD][0] = 0.2;
+            p.rot[C_LEGS[2]] = [0.6, 0.0, FRAC_PI_2 - 0.6];
+            p.rot[C_LEGS[3]] = [0.6, 0.0, FRAC_PI_2 - 0.6];
+        }
+        Key::SitDown => {
+            // Haunches on the way down, front legs still straight.
+            let b = 0.35;
+            p.rot[C_BODY][2] = b;
+            p.rot[C_HEAD][2] = -b;
+            p.shift[1] = -1.5;
+            legs(&mut p, [-b, -b, 1.0 - b, 1.0 - b]);
+            p.rot[C_TAIL] = [0.0, 0.0, 1.2];
+        }
+        Key::Dangle0 | Key::Dangle1 => {
+            // Sitting, a front paw and the tail swinging to and fro.
+            let s = if key == Key::Dangle0 { 1.0 } else { -1.0 };
+            sit(&mut p);
+            p.rot[C_LEGS[0]][2] += 0.35 + 0.35 * s;
+            p.rot[C_HEAD][0] = 0.15 * s;
+            p.rot[C_TAIL] = [0.0, 0.6 * s, 1.15];
+            p = p.eyes(Eyes::Happy);
+        }
         Key::SitBlink => {
             sit(&mut p);
             p = p.eyes(Eyes::Closed);
@@ -685,6 +739,41 @@ pub fn cat_pose(key: Key) -> Pose {
             p.rot[C_TAIL] = [0.0, 0.35 * s, 0.25];
             p.rot[C_TIP] = [0.0, 0.0, 0.0];
             p = p.eyes(Eyes::Wide);
+        }
+        Key::Run0 => {
+            // Stretched out mid-stride: front legs reaching forward, hind legs pushing back.
+            p.shift[1] = 1.0;
+            p.rot[C_HEAD][2] = 0.1;
+            legs(&mut p, [1.15, 0.85, -1.15, -0.85]);
+            p.rot[C_TAIL] = [0.0, 0.0, 0.05];
+            p.rot[C_TIP] = [0.0, 0.0, 0.0];
+        }
+        Key::Run1 => {
+            // Gathered: front legs swept back under the chest, hind legs swung forward.
+            p.rot[C_BODY][2] = 0.12;
+            p.rot[C_HEAD][2] = -0.15;
+            legs(&mut p, [-0.75, -0.5, 0.8, 0.55]);
+            p.rot[C_TAIL] = [0.0, 0.0, 0.3];
+            p.rot[C_TIP] = [0.0, 0.0, -0.2];
+        }
+        Key::Sprawl => {
+            // Flat on the belly, front legs out forward, hind legs out behind, chin down.
+            p.shift[1] = -4.5;
+            legs(&mut p, [1.5, 1.5, -1.5, -1.5]);
+            p.rot[C_HEAD][2] = -0.2;
+            p.rot[C_TAIL] = [0.0, 0.0, 1.5];
+            p.rot[C_TIP] = [0.0, 0.0, 0.0];
+            p = p.eyes(Eyes::Happy);
+        }
+        Key::Beg => {
+            // Up on the hind legs, front paws held up in front of the chest.
+            let b = 1.25;
+            p.rot[C_BODY][2] = b;
+            p.rot[C_HEAD][2] = -b + 0.1;
+            legs(&mut p, [1.0 - b, 1.0 - b, 0.25 - b, 0.25 - b]);
+            p.rot[C_TAIL] = [0.0, 0.0, 1.9 - b];
+            p.rot[C_TIP] = [0.0, 0.0, 0.5];
+            p = p.eyes(Eyes::Happy);
         }
     }
     p
@@ -1259,10 +1348,10 @@ pub fn roach_pose(key: Key) -> Pose {
 const H_TORSO: usize = 0;
 const H_HEAD: usize = 1;
 /// Upper arm and forearm, left (+z) then right.
-const H_ARM: [usize; 2] = [2, 4];
-const H_FORE: [usize; 2] = [3, 5];
-const H_THIGH: [usize; 2] = [6, 8];
-const H_SHIN: [usize; 2] = [7, 9];
+const H_ARM: [usize; 2] = [2, 6];
+const H_FORE: [usize; 2] = [3, 7];
+const H_THIGH: [usize; 2] = [4, 8];
+const H_SHIN: [usize; 2] = [5, 9];
 
 pub fn person_model(look: &Look) -> Model {
     let (top, bottom) = crate::look::outfit_colors(look.outfit);
@@ -1587,7 +1676,7 @@ pub fn person_pose(key: Key) -> Pose {
     let mut b = Body::new();
     let hand_to_face = (0.65, 0.2, 2.35, 0.0);
     match key {
-        Key::Stand => {}
+        Key::Stand | Key::Back => {}
         Key::Blink => {
             b.face(Eyes::Closed);
         }
@@ -1632,7 +1721,42 @@ pub fn person_pose(key: Key) -> Pose {
         Key::Drag => {
             b.arms((2.9, 0.3, 0.0, 0.0), (0.3, 0.2, 0.2, 0.0)).legs((0.25, -0.2), (-0.1, 0.0)).head(-0.2, 0.0, 0.25).face(Eyes::Wide);
         }
-        Key::Sit | Key::SitBlink => {
+        Key::Dangle0 | Key::Dangle1 => {
+            // Seated on an edge, both legs swinging together, hands holding on beside.
+            let k = if key == Key::Dangle0 { -0.75 } else { -2.0 };
+            b.sit().legs((FRAC_PI_2, k), (FRAC_PI_2 - 0.1, k - 0.15));
+            b.arms((0.25, 0.25, 0.3, 0.0), (0.25, 0.25, 0.3, 0.0)).face(Eyes::Happy);
+        }
+        Key::SitKnee => {
+            // On the floor, one knee drawn up with the forearm resting on it, the other leg
+            // folded flat.
+            b.legs((FRAC_PI_2, -PI + 0.35), (2.35, -2.5)).lean(0.15);
+            b.arm(1, (0.9, 0.2, 0.6, 0.0)).arm(0, (-0.35, 0.3, 0.1, 0.0));
+        }
+        Key::SitBack => {
+            // On the floor leaning back on straight arms, legs stretched out in front.
+            b.legs((FRAC_PI_2, -0.05), (FRAC_PI_2 - 0.1, -0.1)).lean(0.5);
+            b.arms((-0.9, 0.25, 0.0, 0.0), (-0.9, 0.25, 0.0, 0.0)).head(0.25, 0.0, 0.0);
+        }
+        Key::Kneel => {
+            // Upright on both knees, shins flat on the floor behind, hands resting on the thighs.
+            b.legs((0.0, -FRAC_PI_2), (0.05, -FRAC_PI_2));
+            b.arms((0.35, 0.12, 0.45, 0.0), (0.35, 0.12, 0.45, 0.0)).head(-0.1, 0.0, 0.0);
+        }
+        Key::SitSide => {
+            // On the floor with both legs folded to one side, propped on one hand.
+            b.legs((FRAC_PI_2, -PI + 0.3), (FRAC_PI_2 - 0.15, -PI + 0.3)).lean(0.1);
+            b.p.rot[H_THIGH[0]][1] = 0.7;
+            b.p.rot[H_THIGH[1]][1] = 0.7;
+            b.p.rot[H_TORSO][0] = 0.15;
+            b.arm(0, (-0.2, 0.6, 0.0, 0.0)).head(0.0, 0.0, -0.15).face(Eyes::Happy);
+        }
+        Key::SitDown => {
+            // Knees bent halfway, leaning forward, hands reaching for the seat.
+            b.legs((0.95, -1.4), (0.95, -1.4)).lean(-0.25);
+            b.arms((0.5, 0.15, 0.4, 0.0), (0.5, 0.15, 0.4, 0.0));
+        }
+        Key::Sit | Key::SitBlink | Key::BackSit => {
             b.sit();
             if key == Key::SitBlink {
                 b.face(Eyes::Closed);
@@ -1693,13 +1817,13 @@ pub fn person_pose(key: Key) -> Pose {
             b.p.rot[H_TORSO][0] = 0.12 * s;
             b.head(0.0, 0.0, -0.25 * s).arms((0.0, 0.3, 0.2, 0.0), (0.0, 0.3, 0.2, 0.0)).face(Eyes::Closed);
         }
+        // Standing at the desk or table, as the flat person does.
         Key::Type0 | Key::Type1 => {
-            b.sit();
             let (l, r) = if key == Key::Type0 { (0.95, 1.1) } else { (1.1, 0.95) };
             b.arms((l, 0.1, 0.65, 0.0), (r, 0.1, 0.65, 0.0)).head(-0.1, 0.0, 0.0);
         }
         Key::Spoon => {
-            b.sit().arm(0, (0.95, 0.1, 0.6, 0.0)).arm(1, hand_to_face);
+            b.arm(0, (0.95, 0.1, 0.6, 0.0)).arm(1, hand_to_face);
         }
         Key::Scrub0 | Key::Scrub1 => {
             let (l, r) = if key == Key::Scrub0 { (2.2, 2.0) } else { (2.0, 2.2) };
@@ -1711,9 +1835,10 @@ pub fn person_pose(key: Key) -> Pose {
         Key::ArmsOut => {
             b.arms((0.0, FRAC_PI_2, 0.0, 0.0), (0.0, FRAC_PI_2, 0.0, 0.0));
         }
+        // Seated with both hands in the lap: gamepad on the beanbag, exercise bike, wooden fish.
         Key::Pad0 | Key::Pad1 => {
             let d = if key == Key::Pad0 { 0.0 } else { 0.12 };
-            b.arms((0.55 + d, 0.1, 1.2, 0.0), (0.55 - d, 0.1, 1.2, 0.0));
+            b.sit().arms((0.55 + d, 0.1, 1.2, 0.0), (0.55 - d, 0.1, 1.2, 0.0));
         }
         Key::Lift => {
             b.arms((0.0, 1.25, 0.0, 1.9), (0.0, 1.25, 0.0, 1.9)).legs((0.0, 0.0), (0.0, 0.0));
@@ -1769,6 +1894,23 @@ pub fn person_pose(key: Key) -> Pose {
             b.lean(-1.45);
             b.leg(0, 1.45 + 0.25 * s, -1.5).leg(1, 1.45 - 0.25 * s, -1.5);
             b.arms((1.45 - 0.25 * s, 0.08, 0.0, 0.0), (1.45 + 0.25 * s, 0.08, 0.0, 0.0)).head(1.1, 0.0, 0.0);
+        }
+        Key::Run0 | Key::Run1 => {
+            // Leaning into a long stride, elbows bent and swinging against the legs.
+            let s = if key == Key::Run0 { 1.0 } else { -1.0 };
+            b.legs((0.95 * s, if s < 0.0 { -1.4 } else { -0.25 }), (-0.95 * s, if s > 0.0 { -1.4 } else { -0.25 }));
+            b.lean(-0.22);
+            b.arms((-0.8 * s, 0.1, 1.5, 0.0), (0.8 * s, 0.1, 1.5, 0.0)).p.mouth = true;
+        }
+        Key::Sprawl => {
+            // Stretched out on the back, arms flung over the head, legs apart.
+            b.lie().arms((PI - 0.2, 0.35, 0.0, 0.0), (PI - 0.2, 0.35, 0.0, 0.0)).face(Eyes::Happy);
+            b.p.rot[H_THIGH[0]][0] = 0.25;
+            b.p.rot[H_THIGH[1]][0] = -0.25;
+        }
+        Key::Beg => {
+            // Hands clasped under the chin, head tilted, pleading.
+            b.arms((0.75, -0.2, 2.0, 0.0), (0.75, -0.2, 2.0, 0.0)).head(0.1, 0.0, 0.2).face(Eyes::Happy).p.blush = true;
         }
     }
     b.done()

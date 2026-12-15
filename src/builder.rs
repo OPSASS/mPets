@@ -223,7 +223,7 @@ pub fn import_pose_sheet(src: &Path, template: &RgbaImage) -> Result<RgbaImage, 
 }
 
 fn pose_sheet_from(img: &RgbaImage, template: &RgbaImage) -> Result<RgbaImage, String> {
-    use crate::character::{KEY_COUNT, SHEET_COLS};
+    use crate::character::{SheetLayout, KEY_COUNT};
     let (w, h) = (img.width() as usize, img.height() as usize);
     let see_through = img.pixels().filter(|p| p[3] < 200).count() > w * h / 50;
     let mask: Vec<u8> = if see_through { img.pixels().map(|p| p[3]).collect() } else { remove_background(img) };
@@ -239,22 +239,22 @@ fn pose_sheet_from(img: &RgbaImage, template: &RgbaImage) -> Result<RgbaImage, S
         }
         (x1 > x0).then_some((x0 as f32, y0 as f32, x1 as f32, y1 as f32))
     };
-    let lost = "Không thấy các dáng trên ảnh. Ảnh cần nền trơn một màu (trắng là tốt nhất) và đủ 12 cột x 6 hàng như ảnh mẫu.";
+    let lost = "Không thấy các dáng trên ảnh. Ảnh cần nền trơn một màu (trắng là tốt nhất) và đủ các hàng dáng như ảnh mẫu.";
     let a = bounds(w, h, &on).ok_or(lost)?;
     let (tw, th) = (template.width() as usize, template.height() as usize);
     let t = bounds(tw, th, &|x, y| template.get_pixel(x as u32, y as u32)[3] > 0).ok_or(lost)?;
     // AI px per template px, across and down.
     let (sx, sy) = ((a.2 - a.0) / (t.2 - t.0), (a.3 - a.1) / (t.3 - t.1));
     if sx.max(sy) / sx.min(sy) > 1.6 {
-        return Err("Bố cục ảnh khác xa ảnh mẫu. Cần đúng 12 cột x 6 hàng, mỗi ô một dáng, giữ khoảng trắng quanh mỗi dáng.".into());
+        return Err("Bố cục ảnh khác xa ảnh mẫu. Cần giữ đúng các hàng như ảnh mẫu, mỗi hàng một tư thế, mỗi ô một dáng, có khoảng trắng quanh mỗi dáng.".into());
     }
     let k = (sx + sy) / 2.0;
-    let rows = KEY_COUNT.div_ceil(SHEET_COLS);
-    let (cw, ch) = (tw / SHEET_COLS, th / rows);
+    let layout = SheetLayout::of(tw as u32, th as u32);
+    let (cols, rows) = layout.size();
+    let (cw, ch) = (tw / cols, th / rows);
     let mut out = RgbaImage::new(tw as u32, th as u32);
     let mut filled = 0;
-    for i in 0..KEY_COUNT {
-        let (cx, cy) = ((i % SHEET_COLS) * cw, (i / SHEET_COLS) * ch);
+    for (cx, cy) in crate::character::all_keys().into_iter().filter_map(|k| layout.cell(k)).map(|(c, r)| (c * cw, r * ch)) {
         let to_ai = |x: f32, y: f32| (a.0 + (x - t.0) * sx, a.1 + (y - t.1) * sy);
         let (ax0, ay0) = to_ai(cx as f32, cy as f32);
         let (ax1, ay1) = to_ai((cx + cw) as f32, (cy + ch) as f32);
@@ -304,7 +304,7 @@ fn pose_sheet_from(img: &RgbaImage, template: &RgbaImage) -> Result<RgbaImage, S
         filled += 1;
     }
     if filled < KEY_COUNT / 4 {
-        return Err(format!("Chỉ tìm thấy {filled} dáng trên ảnh. Cần ảnh đủ 12 cột x 6 hàng như ảnh mẫu."));
+        return Err(format!("Chỉ tìm thấy {filled} dáng trên ảnh. Cần ảnh đủ các hàng dáng như ảnh mẫu."));
     }
     Ok(out)
 }

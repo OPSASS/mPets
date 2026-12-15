@@ -348,6 +348,8 @@ pub struct BubbleMenu {
 const OPEN_TIME: f32 = 0.28;
 /// Seconds the cursor rests on a button before its tooltip shows.
 const TIP_DELAY: f32 = 0.5;
+/// How often a showing tooltip puts itself back on top of everything (s).
+const TIP_RAISE: f32 = 0.25;
 /// Stat arcs form a half ring over the pet's head (left to right).
 const ARC_FROM: f32 = 180.0;
 const ARC_TO: f32 = 360.0;
@@ -565,6 +567,15 @@ impl BubbleMenu {
 
     pub fn raise(&self) {
         self.win.keep_on_top();
+        if self.tip_shown() {
+            if let Some(t) = &self.tip_win {
+                t.keep_on_top();
+            }
+        }
+    }
+
+    fn tip_shown(&self) -> bool {
+        self.tip_on.is_some() && self.tip_t >= TIP_DELAY
     }
 
     pub fn close(&mut self) {
@@ -645,6 +656,11 @@ impl BubbleMenu {
         self.tip_t += dt;
         if was < TIP_DELAY && self.tip_t >= TIP_DELAY {
             self.show_tip(bar, i);
+        } else if self.tip_t >= TIP_DELAY && (self.tip_t / TIP_RAISE).floor() != (was / TIP_RAISE).floor() {
+            // Other windows (speech, room mirrors, overlays) raise themselves too: stay above them.
+            if let Some(t) = &self.tip_win {
+                t.keep_on_top();
+            }
         }
     }
 

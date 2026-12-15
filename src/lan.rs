@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 use windows_sys::Win32::Security::Cryptography::{BCryptGenRandom, BCRYPT_USE_SYSTEM_PREFERRED_RNG};
 
 use crate::win;
+use crate::ws::Ws;
 
 /// Pets in one room, the host's included.
 pub const MAX_PETS: usize = 10;
@@ -62,6 +63,102 @@ mod kind {
     pub const SAY: u8 = 22;
     pub const PUZZLE: u8 = 23;
     pub const DRAW: u8 = 24;
+    /// Opens an Internet room: `pin FIELD member`. The creator gets id 1.
+    pub const CREATE: u8 = 25;
+    /// The Internet room's creator sends member `to` away.
+    pub const KICK: u8 = 26;
+}
+
+/// The Internet room server: the worker in `cloud/`, deployed with `npm run deploy`.
+pub const CLOUD_SERVER: &str = "wss://mpets.pages.dev";
+
+/// The Internet room server to use: `MPETS_ROOMS`, else the one in the settings, else `CLOUD_SERVER`.
+pub fn cloud_server(configured: &str) -> Option<String> {
+    let env = std::env::var("MPETS_ROOMS").unwrap_or_default();
+    [env.trim(), configured.trim(), CLOUD_SERVER].into_iter().find(|s| !s.is_empty()).map(str::to_string)
+}
+
+/// A fresh Internet room code: 6 letters and digits, starting with a letter so it never reads as a PIN.
+pub fn new_code() -> String {
+    const LETTERS: &[u8] = b"abcdefghjkmnpqrstuvwxyz";
+    const ALL: &[u8] = b"abcdefghjkmnpqrstuvwxyz23456789";
+    let mut b = [0u8; 6];
+    random(&mut b);
+    b.iter().enumerate().map(|(i, x)| if i == 0 { LETTERS[*x as usize % LETTERS.len()] } else { ALL[*x as usize % ALL.len()] } as char).collect()
+}
+
+/// A public Internet room (one without a PIN), as the server's lobby lists it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PublicRoom {
+    pub code: String,
+    /// Its creator's pet.
+    pub name: String,
+    pub kind: String,
+    pub count: usize,
+}
+
+/// Reads the lobby's list: `code FIELD name FIELD kind FIELD count` records.
+fn parse_public(text: &str) -> Vec<PublicRoom> {
+    text.split(RECORD)
+        .filter_map(|r| {
+            let mut it = r.split(FIELD);
+            let code = read_code(it.next()?)?;
+            let name = clean(it.next()?, MAX_NAME);
+            let kind = clean(it.next()?, MAX_NAME);
+            let count = it.next()?.parse::<usize>().ok()?.min(MAX_PETS);
+            Some(PublicRoom { code, name: if name.is_empty() { "Pet".into() } else { name }, kind, count })
+        })
+        .take(50)
+        .collect()
+}
+
+/// Keeps the list of public Internet rooms fresh while it lives, asking the server every few seconds.
+pub struct Lobby {
+    stop: Arc<AtomicBool>,
+    rooms: Arc<Mutex<Vec<PublicRoom>>>,
+}
+
+impl Lobby {
+    const EVERY: Duration = Duration::from_secs(5);
+
+    pub fn start(server: &str) -> Lobby {
+        let url = format!("{}/rooms", server.trim().trim_end_matches('/').replacen("wss://", "https://", 1).replacen("ws://", "http://", 1));
+        let stop = Arc::new(AtomicBool::new(false));
+        let rooms = Arc::new(Mutex::new(Vec::new()));
+        {
+            let (stop, rooms) = (stop.clone(), rooms.clone());
+            std::thread::spawn(move || {
+                while !stop.load(Ordering::Relaxed) {
+                    if let Ok(body) = crate::update::http_get(&url) {
+                        *rooms.lock().unwrap_or_else(|e| e.into_inner()) = parse_public(&String::from_utf8_lossy(&body));
+                    }
+                    let next = Instant::now() + Lobby::EVERY;
+                    while Instant::now() < next && !stop.load(Ordering::Relaxed) {
+                        std::thread::sleep(Duration::from_millis(100));
+                    }
+                }
+            });
+        }
+        Lobby { stop, rooms }
+    }
+
+    /// The public rooms last heard of, newest first.
+    pub fn rooms(&self) -> Vec<PublicRoom> {
+        self.rooms.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+}
+
+impl Drop for Lobby {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+    }
+}
+
+/// An Internet room code as typed: 3-32 letters, digits or '-', with at least one letter.
+pub fn read_code(s: &str) -> Option<String> {
+    let s = s.trim().to_ascii_lowercase();
+    let ok = (3..=32).contains(&s.len()) && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') && s.chars().any(|c| c.is_ascii_lowercase());
+    ok.then_some(s)
 }
 
 const FIELD: char = '\u{1f}';
@@ -433,8 +530,10 @@ pub struct Lan {
     pub me: u8,
     pub members: Vec<Member>,
     pub hosting: bool,
-    /// The port the room listens on (host only).
+    /// The port the room listens on (host only, 0 in an Internet room).
     pub port: u16,
+    /// The room code of an Internet room.
+    pub cloud: Option<String>,
     /// Last status sent, so only changes go out.
     status: String,
     stop: Arc<AtomicBool>,
@@ -524,7 +623,7 @@ impl Lan {
                 let _ = TcpStream::connect_timeout(&SocketAddr::from((Ipv4Addr::LOCALHOST, port)), Duration::from_millis(300));
             });
         }
-        let lan = Lan { ctl: ctx, events: erx, pin: Some(pin), me: HOST_ID, members: vec![me.clone()], hosting: true, port, status: me.status.clone(), stop };
+        let lan = Lan { ctl: ctx, events: erx, pin: Some(pin), me: HOST_ID, members: vec![me.clone()], hosting: true, port, cloud: None, status: me.status.clone(), stop };
         hub.lock().unwrap_or_else(|e| e.into_inner()).tell_app(Event::Ready { me: HOST_ID });
         Ok(lan)
     }
@@ -582,7 +681,74 @@ impl Lan {
             }
             let _ = s.shutdown(Shutdown::Both);
         });
-        Lan { ctl: ctx, events: erx, pin: None, me: 0, members: Vec::new(), hosting: false, port: addr.port(), status, stop }
+        Lan { ctl: ctx, events: erx, pin: None, me: 0, members: Vec::new(), hosting: false, port: addr.port(), cloud: None, status, stop }
+    }
+
+    /// Opens (`create`) or joins the room `code` on the Internet room server at `server`; the
+    /// outcome arrives as `Ready` or `Failed`. The server's hub works like the host's in a LAN room.
+    pub fn cloud(server: &str, code: &str, pin: &str, create: bool, me: Member, wake: usize) -> Lan {
+        let (etx, erx) = mpsc::channel();
+        let (ctx, crx) = mpsc::channel::<Ctl>();
+        let stop = Arc::new(AtomicBool::new(false));
+        let pin = pin.trim().to_string();
+        let status = me.status.clone();
+        let host_pin = create.then(|| pin.clone());
+        let url = format!("{}/room/{code}", server.trim().trim_end_matches('/'));
+        // Reader and writer may both notice the end: only the first tells the app.
+        let over = Arc::new(AtomicBool::new(false));
+        let tell = move |tx: &Sender<Event>, e: Event| {
+            let _ = tx.send(e);
+            win::post_wake(wake);
+        };
+        let closed = move |tx: &Sender<Event>, over: &AtomicBool, why: String| {
+            if !over.swap(true, Ordering::Relaxed) {
+                tell(tx, Event::Closed(why));
+            }
+        };
+        std::thread::spawn(move || {
+            let (ws, id, members) = match cloud_handshake(&url, &pin, create, &me) {
+                Ok(v) => v,
+                Err(msg) => return tell(&etx, Event::Failed(msg)),
+            };
+            let ws = Arc::new(ws);
+            tell(&etx, Event::Ready { me: id });
+            tell(&etx, Event::Members(members));
+            let heard = Arc::new(Mutex::new(Instant::now()));
+            {
+                let (ws, heard, etx, over) = (ws.clone(), heard.clone(), etx.clone(), over.clone());
+                std::thread::spawn(move || loop {
+                    match ws.recv(MAX_FRAME).and_then(|d| from_ws(&d)) {
+                        Some(f) if f.kind == kind::REJECT => return closed(&etx, &over, clean(&f.text(), 120)),
+                        Some(f) => {
+                            *heard.lock().unwrap_or_else(|e| e.into_inner()) = Instant::now();
+                            if let Some(e) = to_event(&f) {
+                                tell(&etx, e);
+                            }
+                        }
+                        None => return closed(&etx, &over, "Mất kết nối với phòng.".into()),
+                    }
+                });
+            }
+            let ping = Frame { kind: kind::PING, from: id, to: HOST_ID, data: Vec::new() };
+            loop {
+                let sent = match crx.recv_timeout(PING_EVERY) {
+                    Ok(Ctl::Send(mut f)) => {
+                        f.from = id;
+                        ws.send(&to_ws(&f))
+                    }
+                    Ok(Ctl::Kick(to)) => ws.send(&to_ws(&Frame { kind: kind::KICK, from: id, to, data: Vec::new() })),
+                    Err(RecvTimeoutError::Timeout) => ws.send(&to_ws(&ping)),
+                    Ok(Ctl::Close) | Err(RecvTimeoutError::Disconnected) => break,
+                };
+                // The server answers every ping, so a long silence means the connection is dead.
+                if !sent || heard.lock().unwrap_or_else(|e| e.into_inner()).elapsed() > SILENCE {
+                    closed(&etx, &over, "Mất kết nối với phòng.".into());
+                    break;
+                }
+            }
+            ws.shutdown();
+        });
+        Lan { ctl: ctx, events: erx, pin: host_pin, me: 0, members: Vec::new(), hosting: create, port: 0, cloud: Some(code.to_string()), status, stop }
     }
 
     /// Takes what happened since the last call, keeping `me` and `members` up to date.
@@ -762,6 +928,48 @@ fn handshake(addr: SocketAddr, pin: &str, me: &Member) -> Result<(TcpStream, u8,
     }
 }
 
+/// A frame as an Internet room carries it: one WebSocket message `[kind][from][to][data]`.
+fn to_ws(f: &Frame) -> Vec<u8> {
+    let mut v = Vec::with_capacity(3 + f.data.len());
+    v.extend_from_slice(&[f.kind, f.from, f.to]);
+    v.extend_from_slice(&f.data);
+    v
+}
+
+fn from_ws(d: &[u8]) -> Option<Frame> {
+    (d.len() >= 3).then(|| Frame { kind: d[0], from: d[1], to: d[2], data: d[3..].to_vec() })
+}
+
+/// Connects to an Internet room, opens it or proves its PIN, and gets an id and the member list.
+fn cloud_handshake(url: &str, pin: &str, create: bool, me: &Member) -> Result<(Ws, u8, Vec<Member>), String> {
+    let ws = Ws::connect(url, SILENCE)?;
+    let lost = || "Mất kết nối với máy chủ phòng.".to_string();
+    let ch = ws.recv(MAX_HELLO).and_then(|d| from_ws(&d)).ok_or_else(lost)?;
+    if ch.kind == kind::REJECT {
+        return Err(clean(&ch.text(), 120));
+    }
+    if ch.kind != kind::CHALLENGE || ch.data.len() != 16 {
+        return Err("Đây không phải máy chủ phòng MPets.".into());
+    }
+    let hello = if create {
+        Frame::new(kind::CREATE, HOST_ID, format!("{}{FIELD}{}", pin.trim(), me.encode()).into_bytes())
+    } else {
+        let mut data = proof(&ch.data, pin).to_vec();
+        data.extend_from_slice(me.encode().as_bytes());
+        Frame::new(kind::HELLO, HOST_ID, data)
+    };
+    if !ws.send(&to_ws(&hello)) {
+        return Err(lost());
+    }
+    let r = ws.recv(MAX_FRAME).and_then(|d| from_ws(&d)).ok_or_else(lost)?;
+    let id_ok = if create { r.to == HOST_ID } else { (2..=MAX_PETS as u8).contains(&r.to) };
+    match r.kind {
+        kind::WELCOME if id_ok => Ok((ws, r.to, decode_members(&r.data))),
+        kind::REJECT => Err(clean(&r.text(), 120)),
+        _ => Err("Phòng trả lời không đúng.".into()),
+    }
+}
+
 /// Serves one guest of the host's room: checks the PIN, then passes its messages on.
 fn guest(mut s: TcpStream, hub: Arc<Mutex<Hub>>) {
     let Ok(peer) = s.peer_addr() else { return };
@@ -813,7 +1021,7 @@ fn guest(mut s: TcpStream, hub: Arc<Mutex<Hub>>) {
         }
         let Some(id) = (2..=MAX_PETS as u8).find(|i| !h.peers.contains_key(i)) else { return };
         let Ok(out) = s.try_clone() else { return };
-        let mut member = Member::decode(&format!("0{FIELD}{}", String::from_utf8_lossy(&hello.data[32..]))).unwrap_or_else(|| Member::new("Pet", "", ""));
+        let mut member = Member::decode(&String::from_utf8_lossy(&hello.data[32..])).unwrap_or_else(|| Member::new("Pet", "", ""));
         member.id = id;
         h.peers.insert(id, Peer { member, out });
         let list = h.members();
@@ -1134,6 +1342,8 @@ mod tests {
         wait(&mut b, |e| matches!(e, Event::Ready { .. }));
         wait(&mut host, |e| matches!(e, Event::Members(m) if m.len() == 3));
         assert_eq!((a.me, b.me), (2, 3));
+        let names: Vec<_> = host.members.iter().map(|m| (m.id, m.name.as_str(), m.kind.as_str())).collect();
+        assert_eq!(names, [(1, "Chủ", "mèo"), (2, "An", "người nữ"), (3, "Bin", "chó")]);
         a.chat(0, "chào cả nhà");
         wait(&mut host, |e| matches!(e, Event::Chat { from: 2, all: true, .. }));
         wait(&mut b, |e| matches!(e, Event::Chat { from: 2, text, .. } if text == "chào cả nhà"));
@@ -1158,5 +1368,85 @@ mod tests {
         wait(&mut a, |e| matches!(e, Event::Members(m) if m.len() == 2));
         drop(host);
         wait(&mut a, |e| matches!(e, Event::Closed(_)));
+    }
+
+    #[test]
+    fn internet_room_codes_and_frames() {
+        for _ in 0..50 {
+            let c = new_code();
+            assert_eq!(c.len(), 6);
+            assert_eq!(read_code(&c).as_deref(), Some(c.as_str()));
+        }
+        assert_eq!(read_code(" Nha-Minh ").as_deref(), Some("nha-minh"));
+        assert!(read_code("123456").is_none(), "a PIN is not a room code");
+        assert!(read_code("192.168.1.5").is_none());
+        assert!(read_code("ab").is_none());
+        let f = Frame { kind: kind::CHAT, from: 3, to: 0, data: b"hi".to_vec() };
+        assert_eq!(from_ws(&to_ws(&f)), Some(f));
+        assert_eq!(from_ws(&[1, 2]), None);
+        let list = format!("k7m2qx{FIELD}Mun{FIELD}mèo{FIELD}3{RECORD}bad code{FIELD}X{FIELD}{FIELD}1{RECORD}ab3d{FIELD}{FIELD}chó{FIELD}99");
+        let rooms = parse_public(&list);
+        assert_eq!(rooms.len(), 2);
+        assert_eq!(rooms[0], PublicRoom { code: "k7m2qx".into(), name: "Mun".into(), kind: "mèo".into(), count: 3 });
+        assert_eq!((rooms[1].name.as_str(), rooms[1].count), ("Pet", MAX_PETS));
+        assert!(parse_public("").is_empty());
+    }
+
+    /// An Internet room on the server in `MPETS_ROOMS` (`npx wrangler dev` in `cloud/` gives
+    /// ws://127.0.0.1:8787): open, wrong PIN, chat, order, status, kick, and closing.
+    #[test]
+    #[ignore]
+    fn an_internet_room() {
+        let server = cloud_server("").expect("MPETS_ROOMS");
+        let code = new_code();
+        let mut host = Lan::cloud(&server, &code, "4321", true, Member::new("Chủ", "mèo", "vui"), 0);
+        wait(&mut host, |e| matches!(e, Event::Ready { me: 1 }));
+        assert!(host.hosting && host.cloud.as_deref() == Some(code.as_str()));
+        let mut bad = Lan::cloud(&server, &code, "0000", false, Member::new("Lạ", "chó", ""), 0);
+        assert!(matches!(wait(&mut bad, |e| matches!(e, Event::Failed(_))), Event::Failed(m) if m.contains("PIN")));
+        let mut a = Lan::cloud(&server, &code, "4321", false, Member::new("An", "người nữ", "khỏe"), 0);
+        wait(&mut a, |e| matches!(e, Event::Ready { .. }));
+        let mut b = Lan::cloud(&server, &code, "4321", false, Member::new("Bin", "chó", ""), 0);
+        wait(&mut b, |e| matches!(e, Event::Ready { .. }));
+        wait(&mut host, |e| matches!(e, Event::Members(m) if m.len() == 3));
+        assert_eq!((a.me, b.me), (2, 3));
+        let names: Vec<_> = host.members.iter().map(|m| (m.id, m.name.as_str(), m.kind.as_str())).collect();
+        assert_eq!(names, [(1, "Chủ", "mèo"), (2, "An", "người nữ"), (3, "Bin", "chó")]);
+        a.chat(0, "chào cả nhà");
+        wait(&mut host, |e| matches!(e, Event::Chat { from: 2, all: true, .. }));
+        wait(&mut b, |e| matches!(e, Event::Chat { from: 2, text, .. } if text == "chào cả nhà"));
+        b.order(2, ORDER_HEART);
+        wait(&mut a, |e| *e == Event::Order { from: 3, order: ORDER_HEART });
+        host.movie("https://youtu.be/abc", 3000);
+        wait(&mut a, |e| *e == Event::Movie { from: 1, url: "https://youtu.be/abc".into(), delay_ms: 3000 });
+        let big = vec![7u8; 2 << 20];
+        a.look(3, big.clone());
+        wait(&mut b, |e| *e == Event::Look { from: 2, look: big.clone() });
+        b.set_status("đang ngủ");
+        wait(&mut a, |e| matches!(e, Event::Members(m) if m.iter().any(|m| m.id == 3 && m.status == "đang ngủ")));
+        host.kick(3);
+        wait(&mut b, |e| matches!(e, Event::Closed(m) if m.contains("mời")));
+        wait(&mut a, |e| matches!(e, Event::Members(m) if m.len() == 2));
+        drop(host);
+        wait(&mut a, |e| matches!(e, Event::Closed(m) if m.contains("đóng phòng")));
+    }
+
+    /// A public Internet room (no PIN) shows in the lobby and anyone joins it without a PIN.
+    #[test]
+    #[ignore]
+    fn a_public_internet_room() {
+        let server = cloud_server("").expect("MPETS_ROOMS");
+        let code = new_code();
+        let mut host = Lan::cloud(&server, &code, "", true, Member::new("Mở", "thỏ", ""), 0);
+        wait(&mut host, |e| matches!(e, Event::Ready { me: 1 }));
+        let lobby = Lobby::start(&server);
+        let end = Instant::now() + Duration::from_secs(10);
+        while !lobby.rooms().iter().any(|r| r.code == code && r.name == "Mở" && r.count == 1) {
+            assert!(Instant::now() < end, "the room shows in the lobby");
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        let mut a = Lan::cloud(&server, &code, "", false, Member::new("Khách", "mèo", ""), 0);
+        wait(&mut a, |e| matches!(e, Event::Ready { me: 2 }));
+        wait(&mut host, |e| matches!(e, Event::Members(m) if m.len() == 2));
     }
 }

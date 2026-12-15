@@ -391,13 +391,38 @@ fn the_dog_brings_the_ball_back_to_the_cursor() {
 }
 
 #[test]
+fn a_person_stands_and_only_sits_once_tired() {
+    let mut s = Sim::new(true);
+    s.pet.set_mode(Mode::Idle, 0.5);
+    let (mut sat, mut busy) = (false, false);
+    s.run(40.0, |pet, _, inp, _| {
+        inp.back = true;
+        // Sitting to rest after an activity (exercise, work) is fine, only idle sits count.
+        busy |= pet.activity != Activity::None;
+        sat |= !busy && pet.mode == Mode::Sit;
+    });
+    assert!(!sat, "does not sit while fresh");
+    if s.pet.activity != Activity::None {
+        s.pet.end_activity(&mut s.props, &mut s.mis);
+    }
+    s.pet.set_mode(Mode::Idle, 0.5);
+    // Kept tired throughout: lying down or sleeping would otherwise rest its legs as well.
+    s.run(240.0, |pet, _, inp, _| {
+        inp.back = true;
+        pet.stand_t = pet.stand_t.max(pet.stand_need);
+        sat |= pet.mode == Mode::Sit;
+    });
+    assert!(sat, "sits down after standing a long time");
+}
+
+#[test]
 fn the_cat_sits_and_bats_the_yarn() {
     let mut s = Sim::new(false);
     s.start(Activity::Ball);
     s.pet.ball_kind = BallKind::Yarn;
     let mut batted = false;
     s.run(25.0, |pet, _, _, _| {
-        batted |= pet.mode == Mode::Act && std::ptr::eq(pet.seq, BAT);
+        batted |= pet.mode == Mode::Act && pet.seq == BAT;
     });
     assert!(batted, "sits down and paws at the yarn");
 }
@@ -701,6 +726,8 @@ fn digging_leaves_a_hole_and_fading_paw_prints_the_broom_sweeps() {
     s.props.marks.retain(|m| m.kind == MarkKind::Hole);
     assert_eq!(s.props.sweep(h, y, 40.0), 1);
     assert!(s.props.marks.is_empty());
+    // Paws muddied again by walking through the hole before it was swept would print new marks.
+    s.pet.muddy = 0;
     s.run(0.5, |_, _, _, _| {});
     assert!(s.props.broom.is_none(), "the broom goes away once clean");
 }
@@ -792,10 +819,11 @@ fn two_friends_go_shopping_together_and_come_back_with_bags() {
 #[test]
 fn a_person_walks_the_dog_on_its_lead() {
     let mut d = Duo::new(true, false, false, false, false);
-    let bx0 = d.b.x;
+    let ax0 = d.s.pet.x;
     d.start(Social::Lead(Outing::Dog), Social::Tag(Outing::Dog));
-    let (mut walks, mut apart) = (0, 0.0f32);
+    let (mut walks, mut apart, mut went) = (0, 0.0f32, 0.0f32);
     d.run(45.0, |a, b| {
+        went = went.max((a.x - ax0).abs());
         if a.dog_walk() && b.dog_walk() {
             walks += 1;
             if a.act_t > 4.0 {
@@ -804,7 +832,9 @@ fn a_person_walks_the_dog_on_its_lead() {
         }
     });
     assert!(walks > 40, "both are on the walk with the lead between them");
-    assert!((d.b.x - bx0).abs() > 150.0, "the dog went along");
+    // The dog may start well ahead, so it is checked to end up by the person after a long walk.
+    assert!(went > 250.0, "the person walks the dog a good way: {went}");
+    assert!((d.b.x - d.s.pet.x).abs() < 260.0, "the dog went along");
     assert!(apart < 260.0, "the dog stays on its lead: {apart}");
 }
 
@@ -1039,7 +1069,7 @@ fn a_begging_pet_fetches_its_bowl_and_sits_back_in_its_corner() {
     assert!((s.pet.x - corner).abs() < 4.0, "back in its corner: {} vs {corner}", s.pet.x);
     let b = s.props.bowl.as_ref().unwrap();
     assert!(!b.held && (b.x - s.pet.x) * s.pet.facing > 0.0, "bowl put down in front");
-    assert!(matches!(s.pet.key(), Key::Sit | Key::SitBlink | Key::SitSway0 | Key::SitSway1 | Key::Paw), "{:?}", s.pet.key());
+    assert!(matches!(s.pet.key(), Key::Sit | Key::SitBlink | Key::SitSway0 | Key::SitSway1 | Key::Beg), "{:?}", s.pet.key());
 }
 
 #[test]
@@ -1219,6 +1249,77 @@ fn a_cursor_thrown_away_falls_into_the_far_corner() {
         py += vy * dt;
     }
     assert!((px - tx).abs() < 10.0, "{px}");
+}
+
+#[test]
+fn asked_to_sit_again_the_pet_takes_turns_with_its_ways_of_sitting() {
+    let mut sim = Sim::new(true);
+    sim.pet.command_pose(Mode::Sit, &mut sim.props, &mut sim.mis);
+    sim.run(1.0, |p, _, _, _| p.needs.hunger = 0.0);
+    let mut seen = Vec::new();
+    for _ in 0..SIT_STYLES.len() {
+        assert_eq!(sim.pet.mode, Mode::Sit);
+        let k = sim.pet.key();
+        seen.push(if matches!(k, Key::SitBlink | Key::SitSway0 | Key::SitSway1) { Key::Sit } else { k });
+        sim.pet.command_pose(Mode::Sit, &mut sim.props, &mut sim.mis);
+        sim.run(0.5, |p, _, _, _| p.needs.hunger = 0.0);
+    }
+    assert_eq!(seen, SIT_STYLES.to_vec());
+}
+
+#[test]
+fn sitting_at_the_end_of_a_window_the_pet_swings_its_legs_over_the_edge() {
+    let mut sim = Sim::new(true);
+    let g = sim.pet.ground.expect("on the floor");
+    sim.pet.ground = Some(Ground { hwnd: 1, ..g });
+    sim.pet.x = g.left as f32 + sim.pet.half_w;
+    sim.pet.stand_t = sim.pet.stand_need;
+    sim.pet.set_mode(Mode::Sit, 30.0);
+    sim.pet.anim = 1.0;
+    assert!(matches!(sim.pet.key(), Key::Dangle0 | Key::Dangle1), "{:?}", sim.pet.key());
+    sim.pet.x = (g.left + g.right) as f32 / 2.0;
+    assert!(matches!(sim.pet.key(), Key::Sit | Key::SitBlink | Key::SitSway0 | Key::SitSway1), "{:?}", sim.pet.key());
+}
+
+#[test]
+fn sent_to_the_corner_the_pet_sits_there_facing_the_room_swinging_its_legs() {
+    let mut sim = Sim::new(true);
+    let g = sim.pet.ground.expect("on the floor");
+    sim.pet.command_corner(&mut sim.props, &mut sim.mis);
+    sim.run(30.0, |p, _, _, _| p.needs.hunger = 0.0);
+    assert_eq!(sim.pet.mode, Mode::Corner);
+    let (l, r) = (g.left as f32, g.right as f32);
+    let inward = if sim.pet.x < (l + r) / 2.0 { 1.0 } else { -1.0 };
+    assert_eq!(sim.pet.facing, inward);
+    assert!(matches!(sim.pet.key(), Key::Dangle0 | Key::Dangle1 | Key::SitBlink), "{:?}", sim.pet.key());
+}
+
+#[test]
+fn sent_to_the_corner_from_a_window_the_pet_jumps_down_and_finds_a_screen_corner() {
+    let mut sim = Sim::new(true);
+    let g = sim.pet.ground.expect("on the floor");
+    let mid = (g.left + g.right) / 2;
+    sim.pet.ground = Some(Ground { hwnd: 1, left: mid - 150, right: mid + 150, y: g.y - 300, ..g });
+    sim.pet.y = (g.y - 300) as f32;
+    sim.pet.x = mid as f32 + 60.0;
+    sim.pet.command_corner(&mut sim.props, &mut sim.mis);
+    sim.run(40.0, |p, _, _, _| p.needs.hunger = 0.0);
+    assert_eq!(sim.pet.mode, Mode::Corner);
+    let now = sim.pet.ground.expect("landed");
+    assert_eq!(now.hwnd, 0, "down on the screen floor");
+    let near = (sim.pet.x - g.left as f32).min(g.right as f32 - sim.pet.x);
+    assert!(near < sim.pet.half_w + 4.0, "sits at a screen corner, {near} px from the end");
+}
+
+#[test]
+fn turning_its_back_the_pet_stands_and_sits_when_asked_again() {
+    let mut sim = Sim::new(true);
+    sim.pet.command_hold(Key::Back, &mut sim.props, &mut sim.mis);
+    assert_eq!(sim.pet.key(), Key::Back);
+    sim.pet.command_hold(Key::Back, &mut sim.props, &mut sim.mis);
+    assert_eq!(sim.pet.key(), Key::BackSit);
+    sim.pet.command_hold(Key::Back, &mut sim.props, &mut sim.mis);
+    assert_eq!(sim.pet.key(), Key::Back);
 }
 
 #[test]

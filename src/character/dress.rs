@@ -1,6 +1,6 @@
 use image::{Rgba, RgbaImage};
 
-use super::{find_eyes, head_rows, palette, row_runs, row_span, smooth_raw, Character, Key, KEY_COUNT, SHEET_COLS};
+use super::{find_eyes, head_rows, palette, row_runs, row_span, smooth_raw, Character, Key, SheetLayout};
 use crate::look::Wear;
 
 /// Where accessories go on a photo figure, in source image px.
@@ -466,22 +466,22 @@ fn head_shift(acc: &[(i32, i32, u32)], plain: impl Fn(i32, i32) -> bool, drawn: 
 /// A pose sheet laid out like `plain.sheet()` with the accessories `dressed` wears over
 /// `plain` drawn on, pose by pose. Cells grow where a hat or a scarf reaches past them.
 pub fn dress_sheet(sheet: &RgbaImage, plain: &Character, dressed: &Character) -> RgbaImage {
-    let rows = KEY_COUNT.div_ceil(SHEET_COLS);
-    let (cw, ch) = (sheet.width() as i32 / SHEET_COLS as i32, sheet.height() as i32 / rows as i32);
+    let layout = SheetLayout::of(sheet.width(), sheet.height());
+    let (cols, rows) = layout.size();
+    let (cw, ch) = (sheet.width() as i32 / cols as i32, sheet.height() as i32 / rows as i32);
     if cw == 0 || ch == 0 {
         return sheet.clone();
     }
     // Each pose's accessories in cell px: the plain pose stands on the bottom of its cell,
     // centered, moved to where the sheet has drawn its head.
-    let keys: Vec<Key> = super::all_keys();
-    let layers: Vec<Vec<(i32, i32, u32)>> = keys
+    let cells: Vec<(Key, i32, i32)> = super::all_keys().into_iter().filter_map(|k| layout.cell(k).map(|(c, r)| (k, c as i32, r as i32))).collect();
+    let layers: Vec<Vec<(i32, i32, u32)>> = cells
         .iter()
-        .enumerate()
-        .map(|(i, &k)| {
+        .map(|&(k, col, row)| {
             let p = plain.drawn(k);
             let (x0, y0) = ((cw - p.w as i32) / 2, ch - p.h as i32);
             let acc: Vec<(i32, i32, u32)> = accessory_px(plain, dressed, k).into_iter().map(|(x, y, c)| (x0 + x, y0 + y, c)).collect();
-            let (sx, sy) = ((i % SHEET_COLS) as i32 * cw, (i / SHEET_COLS) as i32 * ch);
+            let (sx, sy) = (col * cw, row * ch);
             let drawn = |x: i32, y: i32| x >= 0 && y >= 0 && x < cw && y < ch && sheet.get_pixel((sx + x) as u32, (sy + y) as u32)[3] > 0;
             let (dx, dy) = head_shift(&acc, |x, y| p.get(x - x0, y - y0) != 0, drawn);
             acc.into_iter().map(|(x, y, c)| (x + dx, y + dy, c)).collect()
@@ -491,10 +491,10 @@ pub fn dress_sheet(sheet: &RgbaImage, plain: &Character, dressed: &Character) ->
     let top = all.clone().map(|p| -p.1).max().unwrap_or(0).max(0);
     let side = all.map(|p| (-p.0).max(p.0 - cw + 1)).max().unwrap_or(0).max(0);
     let (nw, nh) = (cw + 2 * side, ch + top);
-    let mut out = RgbaImage::new((nw * SHEET_COLS as i32) as u32, (nh * rows as i32) as u32);
-    for (i, layer) in layers.iter().enumerate() {
-        let (sx, sy) = ((i % SHEET_COLS) as i32 * cw, (i / SHEET_COLS) as i32 * ch);
-        let (dx, dy) = ((i % SHEET_COLS) as i32 * nw + side, (i / SHEET_COLS) as i32 * nh + top);
+    let mut out = RgbaImage::new((nw * cols as i32) as u32, (nh * rows as i32) as u32);
+    for (&(_, col, row), layer) in cells.iter().zip(&layers) {
+        let (sx, sy) = (col * cw, row * ch);
+        let (dx, dy) = (col * nw + side, row * nh + top);
         let cell = image::imageops::crop_imm(sheet, sx as u32, sy as u32, cw as u32, ch as u32).to_image();
         image::imageops::overlay(&mut out, &cell, dx as i64, dy as i64);
         for &(x, y, c) in layer {
