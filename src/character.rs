@@ -3121,7 +3121,7 @@ fn find_arm(f: &Frame) -> Option<Limb> {
     // The arm run: the outermost piece of a row, narrow and apart from the rest.
     let arm_run = |y: i32| -> Option<(i32, i32)> {
         let runs = row_runs(f, y, 1);
-        (runs.len() >= 2 && ((runs[0].1 - runs[0].0 + 1) as f32) <= body(y) as f32 * 0.3).then_some(runs[0])
+        (runs.len() >= 2 && ((runs[0].1 - runs[0].0 + 1) as f32) <= body(y) as f32 * 0.3).then(|| runs[0])
     };
     let need = (h * 4 / 100).max(3);
     let armpit = (neck as i32 + 1..low - need).find(|&y| (y..y + need).all(|yy| arm_run(yy).is_some()))?;
@@ -3492,6 +3492,21 @@ fn pose_arms(f: &Frame, r: &Rig, left: (f32, f32), right: (f32, f32)) -> Frame {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_figure_with_an_empty_row_has_no_arm_found_and_does_not_crash() {
+        let (w, h) = (20, 40);
+        let mut px = vec![0u32; w * h];
+        for y in 0..h {
+            let half = if y < 9 { 4 } else { 5 };
+            for x in 10 - half..10 + half {
+                if y != 15 {
+                    px[y * w + x] = 0xFF20_2020;
+                }
+            }
+        }
+        assert!(super::find_arm(&super::Frame { w, h, px }).is_none());
+    }
+
     use super::*;
 
     #[test]
