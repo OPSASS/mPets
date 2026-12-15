@@ -133,6 +133,20 @@ pub fn is_sheet(src: &Path) -> bool {
     find_views(&img).is_some()
 }
 
+/// Whether the image is a whole pose sheet (a dozen or more rows of figures) rather than one
+/// figure or a turnaround, so a pose sheet picked in the photo tab is still read as one.
+pub fn is_pose_sheet(src: &Path) -> bool {
+    let Ok(img) = image::open(src) else { return false };
+    let img = img.to_rgba8();
+    let (w, h) = img.dimensions();
+    let k = (800.0 / w.max(h) as f32).min(1.0);
+    let img = if k < 1.0 { imageops::resize(&img, ((w as f32 * k) as u32).max(1), ((h as f32 * k) as u32).max(1), imageops::FilterType::Triangle) } else { img };
+    let (w, h) = img.dimensions();
+    let ink = inked(&img);
+    let rows: Vec<usize> = (0..h).map(|y| (0..w).filter(|&x| ink(x, y)).count()).collect();
+    figure_rows(&rows).len() >= 12
+}
+
 /// Cells (x0, y0, x1, y1) of the views in a sheet, in reading order; equal slices when the
 /// views touch.
 fn split_sheet(img: &RgbaImage) -> Vec<(u32, u32, u32, u32)> {
@@ -309,7 +323,8 @@ fn median(mut v: Vec<f32>) -> Option<f32> {
 /// rows of figures and the figures in each row are found on the picture itself, so uneven
 /// spacing, a missing row or a row with a pose too many or too few do not shift the others;
 /// each pose is shrunk by the same factor as all the others and put where the template has it.
-/// Cells left empty keep the built-in pose.
+/// A pose missing from the picture takes the nearest one drawn in its row, or the standing pose
+/// when its whole row is missing, so the built-in figure never shows through.
 fn pose_sheet_from(img: &RgbaImage, template: &RgbaImage) -> Result<RgbaImage, String> {
     use crate::character::{SheetLayout, KEY_COUNT};
     let (w, h) = (img.width() as usize, img.height() as usize);
@@ -372,7 +387,7 @@ fn pose_sheet_from(img: &RgbaImage, template: &RgbaImage) -> Result<RgbaImage, S
     let to_ai = |x: f32| my + (x - mx) * slope;
 
     let mut out = RgbaImage::new(tw as u32, th as u32);
-    let mut filled = 0;
+    let mut drawn: Vec<(usize, usize)> = Vec::new();
     for &(t, a) in &pairs {
         let (trow, figs) = (&trows[t], &figures[a]);
         // Which figure each template pose takes: in order when the counts agree, else the
@@ -442,11 +457,24 @@ fn pose_sheet_from(img: &RgbaImage, template: &RgbaImage) -> Result<RgbaImage, S
                     }
                 }
             }
-            filled += 1;
+            drawn.push((cx, cy));
         }
     }
-    if filled < KEY_COUNT / 4 {
-        return Err(format!("Chỉ tìm thấy {filled} dáng trên ảnh. Cần ảnh đủ các hàng dáng như ảnh mẫu."));
+    if drawn.len() < KEY_COUNT / 4 {
+        return Err(format!("Chỉ tìm thấy {} dáng trên ảnh. Cần ảnh đủ các hàng dáng như ảnh mẫu.", drawn.len()));
+    }
+    let stand = layout.cell(crate::character::Key::Stand).map(|(c, r)| (c * cw, r * ch)).filter(|c| drawn.contains(c));
+    for row in &trows {
+        for &((cx, cy), _) in row {
+            if drawn.contains(&(cx, cy)) {
+                continue;
+            }
+            let near = row.iter().map(|e| e.0).filter(|c| drawn.contains(c)).min_by_key(|c| c.0.abs_diff(cx));
+            if let Some((fx, fy)) = near.or(stand) {
+                let cell = imageops::crop_imm(&out, fx as u32, fy as u32, cw as u32, ch as u32).to_image();
+                imageops::replace(&mut out, &cell, cx as i64, cy as i64);
+            }
+        }
     }
     Ok(out)
 }
@@ -682,12 +710,32 @@ mod pose_sheets {
     fn pose_sheet_import() {
         let src = std::env::var("MPETS_POSES").expect("MPETS_POSES");
         let dir = std::env::var("MPETS_PREVIEW").expect("MPETS_PREVIEW");
+        assert!(is_pose_sheet(Path::new(&src)), "not seen as a pose sheet");
         let template = crate::mods::Base::Person { female: false }.template();
         let back = import_pose_sheet(Path::new(&src), &template).unwrap();
         let mut both = RgbaImage::from_pixel(template.width() * 2 + 8, template.height(), Rgba([255, 255, 255, 255]));
         imageops::overlay(&mut both, &template, 0, 0);
         imageops::overlay(&mut both, &back, (template.width() + 8) as i64, 0);
         imageops::resize(&both, both.width() * 3, both.height() * 3, imageops::FilterType::Nearest).save(format!("{dir}/poses_back.png")).unwrap();
+    }
+
+    #[test]
+    fn a_pose_sheet_is_told_apart_from_one_figure_and_a_turnaround() {
+        let dir = std::env::temp_dir().join(format!("mpets-pose-sheet-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let sheet = dir.join("sheet.png");
+        pose_sheet_for_ai(&crate::mods::Base::Person { female: false }.template(), 3).save(&sheet).unwrap();
+        assert!(is_pose_sheet(&sheet));
+        let one = dir.join("one.png");
+        let mut img = RgbaImage::from_pixel(300, 400, Rgba([255, 255, 255, 255]));
+        for y in 50..350 {
+            for x in 100..200 {
+                img.put_pixel(x, y, Rgba([200, 80, 40, 255]));
+            }
+        }
+        img.save(&one).unwrap();
+        assert!(!is_pose_sheet(&one));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

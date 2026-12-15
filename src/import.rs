@@ -89,7 +89,7 @@ fn save_sample(base: Base) -> Result<std::path::PathBuf, String> {
 const STEP1: &str = "1. Chép câu lệnh (prompt) cho AI:";
 const STEP1_SHEET: &str = "1. Tải ảnh mẫu dáng và chép câu lệnh cho AI:";
 const STEP2_SHEET: &str = "2. Mở trang tạo ảnh, đính kèm ảnh mẫu vừa tải (thêm ảnh thật nếu muốn giống), dán câu lệnh (Ctrl+V) rồi gửi.";
-const NOTE_SHEET: &str = "AI vẽ lại 85 dáng theo ảnh mẫu, giữ đúng các hàng, mỗi hàng một tư thế, trên nền trắng. Ô nào vẽ hỏng thì tô trắng, MPets dùng dáng gốc cho ô đó.";
+const NOTE_SHEET: &str = "AI vẽ lại 85 dáng theo ảnh mẫu, giữ đúng các hàng, mỗi hàng một tư thế, trên nền trắng. Ô nào vẽ hỏng thì tô trắng, MPets lấy dáng gần nhất của nhân vật cho ô đó.";
 const STEP2: &str = "2. Mở trang tạo ảnh, dán câu lệnh (Ctrl+V) rồi gửi. Gửi kèm ảnh thật để giống hơn.";
 const STEP3: &str = "3. AI vẽ xong: bấm vào ảnh rồi nút Tải xuống (hoặc chuột phải → Lưu ảnh) để lưu về máy.";
 const NOTE_2D: &str = "Ảnh cần 1 nhân vật đứng nghiêng, nền trắng. Dáng chuẩn: tay buông hở khỏi thân, hai chân hơi dang, mắt mở, không cầm đồ.";

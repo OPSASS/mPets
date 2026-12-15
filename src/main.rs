@@ -3839,7 +3839,11 @@ impl App {
     }
 
     /// Builds the character from the picture picked in the import window, off the main thread.
-    fn begin_import(&mut self, req: import::Request, friend: Option<bool>) {
+    fn begin_import(&mut self, mut req: import::Request, friend: Option<bool>) {
+        // A pose sheet picked in the photo tab: one figure cut from it would be the whole sheet.
+        if req.sheet.is_none() && friend.is_none() && builder::is_pose_sheet(&req.path) {
+            req.sheet = Some(self.own_base());
+        }
         if let Some(base) = req.sheet {
             let (tx, rx) = mpsc::channel();
             let hwnd = self.win.hwnd as usize;
