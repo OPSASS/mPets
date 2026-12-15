@@ -210,10 +210,8 @@ pub fn cut_out(img: &RgbaImage) -> Result<RgbaImage, String> {
 /// Biggest side a picture of a whole pose sheet is worked on at.
 const POSE_SHEET_MAX: u32 = 2400;
 
-/// Turns a picture of a whole pose sheet (redrawn by an AI over `template`, at any size, on a
-/// plain background) into a sheet laid out exactly like `template`: each pose is cut from
-/// where the template has its cell, shrunk by the same factor as all the others and stood on
-/// the bottom of its cell. Cells left empty keep the built-in pose.
+/// Reads a picture of a whole pose sheet (redrawn by an AI over `template`, at any size, on a
+/// plain background) into a sheet laid out exactly like `template`.
 pub fn import_pose_sheet(src: &Path, template: &RgbaImage) -> Result<RgbaImage, String> {
     let img = image::open(src).map_err(|e| format!("Không đọc được ảnh: {e}"))?.to_rgba8();
     let (w0, h0) = img.dimensions();
@@ -222,86 +220,230 @@ pub fn import_pose_sheet(src: &Path, template: &RgbaImage) -> Result<RgbaImage, 
     pose_sheet_from(&img, template)
 }
 
+/// A box (x0, y0, x1, y1) in px, ends excluded.
+type Bounds = (usize, usize, usize, usize);
+
+/// The tight box of the pixels `on` inside (x0, y0)..(x1, y1).
+fn box_of(x0: usize, y0: usize, x1: usize, y1: usize, on: &dyn Fn(usize, usize) -> bool) -> Option<Bounds> {
+    let (mut a, mut b, mut c, mut d) = (usize::MAX, usize::MAX, 0, 0);
+    for y in y0..y1 {
+        for x in x0..x1 {
+            if on(x, y) {
+                (a, b, c, d) = (a.min(x), b.min(y), c.max(x + 1), d.max(y + 1));
+            }
+        }
+    }
+    (c > a).then_some((a, b, c, d))
+}
+
+/// The rows of figures on a picture, top to bottom, from how much ink each line of px holds:
+/// specks dropped, and a band about twice as tall as the others split where it is thinnest.
+fn figure_rows(ink: &[usize]) -> Vec<(usize, usize)> {
+    let h = ink.len();
+    let mut bands: Vec<(usize, usize)> = runs(h as u32, (h as u32 / 1000).max(1), 1, |y| ink[y as usize] > 0).into_iter().map(|(a, b)| (a as usize, b as usize)).collect();
+    let typical = |b: &[(usize, usize)]| {
+        let mut t: Vec<usize> = b.iter().map(|r| r.1 - r.0).collect();
+        t.sort_unstable();
+        t.get(t.len() / 2).copied().unwrap_or(0)
+    };
+    let med = typical(&bands);
+    bands.retain(|r| (r.1 - r.0) * 4 >= med);
+    let med = typical(&bands);
+    let mut out = Vec::new();
+    while let Some((a, b)) = bands.first().copied() {
+        bands.remove(0);
+        if med > 0 && (b - a) * 10 > med * 18 {
+            if let Some(cut) = (a + med / 2..b - med / 2).min_by_key(|&y| ink[y]) {
+                let top = (a..cut).rposition(|y| ink[y] > 0).map(|i| a + i + 1);
+                let low = (cut..b).position(|y| ink[y] > 0).map(|i| cut + i);
+                if let (Some(top), Some(low)) = (top, low) {
+                    bands.insert(0, (low, b));
+                    bands.insert(0, (a, top));
+                    continue;
+                }
+            }
+        }
+        out.push((a, b));
+    }
+    out
+}
+
+/// Pairs rows of the template (by their pose counts `t`) with rows found on a picture (`a`),
+/// in order, letting either side skip a row the other has not got. Of equally good pairings
+/// the one skipping rows further down wins, as an AI drawing a sheet strays more as it goes.
+fn align_rows(t: &[usize], a: &[usize]) -> Vec<(usize, usize)> {
+    const SKIP: f32 = 2.5;
+    let (n, m) = (t.len(), a.len());
+    let mut cost = vec![vec![0f32; m + 1]; n + 1];
+    for i in 0..=n {
+        for j in 0..=m {
+            cost[i][j] = match (i, j) {
+                (0, 0) => 0.0,
+                (0, _) => cost[0][j - 1] + SKIP,
+                (_, 0) => cost[i - 1][0] + SKIP,
+                _ => (cost[i - 1][j - 1] + t[i - 1].abs_diff(a[j - 1]) as f32).min(cost[i - 1][j] + SKIP).min(cost[i][j - 1] + SKIP),
+            };
+        }
+    }
+    let (mut i, mut j, mut pairs) = (n, m, Vec::new());
+    while i > 0 && j > 0 {
+        if cost[i][j] == cost[i - 1][j] + SKIP {
+            i -= 1;
+        } else if cost[i][j] == cost[i][j - 1] + SKIP {
+            j -= 1;
+        } else {
+            pairs.push((i - 1, j - 1));
+            (i, j) = (i - 1, j - 1);
+        }
+    }
+    pairs.reverse();
+    pairs
+}
+
+fn median(mut v: Vec<f32>) -> Option<f32> {
+    v.sort_by(f32::total_cmp);
+    v.get(v.len() / 2).copied()
+}
+
+/// Turns a picture of a whole pose sheet into a sheet laid out exactly like `template`. The
+/// rows of figures and the figures in each row are found on the picture itself, so uneven
+/// spacing, a missing row or a row with a pose too many or too few do not shift the others;
+/// each pose is shrunk by the same factor as all the others and put where the template has it.
+/// Cells left empty keep the built-in pose.
 fn pose_sheet_from(img: &RgbaImage, template: &RgbaImage) -> Result<RgbaImage, String> {
     use crate::character::{SheetLayout, KEY_COUNT};
     let (w, h) = (img.width() as usize, img.height() as usize);
     let see_through = img.pixels().filter(|p| p[3] < 200).count() > w * h / 50;
     let mask: Vec<u8> = if see_through { img.pixels().map(|p| p[3]).collect() } else { remove_background(img) };
     let on = |x: usize, y: usize| mask[y * w + x] >= 128 && img.get_pixel(x as u32, y as u32)[3] >= 128;
-    let bounds = |w: usize, h: usize, on: &dyn Fn(usize, usize) -> bool| {
-        let (mut x0, mut y0, mut x1, mut y1) = (usize::MAX, usize::MAX, 0, 0);
-        for y in 0..h {
-            for x in 0..w {
-                if on(x, y) {
-                    (x0, y0, x1, y1) = (x0.min(x), y0.min(y), x1.max(x + 1), y1.max(y + 1));
-                }
-            }
-        }
-        (x1 > x0).then_some((x0 as f32, y0 as f32, x1 as f32, y1 as f32))
-    };
     let lost = "Không thấy các dáng trên ảnh. Ảnh cần nền trơn một màu (trắng là tốt nhất) và đủ các hàng dáng như ảnh mẫu.";
-    let a = bounds(w, h, &on).ok_or(lost)?;
+    let unlike = "Bố cục ảnh khác xa ảnh mẫu. Cần giữ đúng các hàng như ảnh mẫu, mỗi hàng một tư thế, mỗi ô một dáng, có khoảng trắng quanh mỗi dáng.";
+
     let (tw, th) = (template.width() as usize, template.height() as usize);
-    let t = bounds(tw, th, &|x, y| template.get_pixel(x as u32, y as u32)[3] > 0).ok_or(lost)?;
-    // AI px per template px, across and down.
-    let (sx, sy) = ((a.2 - a.0) / (t.2 - t.0), (a.3 - a.1) / (t.3 - t.1));
-    if sx.max(sy) / sx.min(sy) > 1.6 {
-        return Err("Bố cục ảnh khác xa ảnh mẫu. Cần giữ đúng các hàng như ảnh mẫu, mỗi hàng một tư thế, mỗi ô một dáng, có khoảng trắng quanh mỗi dáng.".into());
-    }
-    let k = (sx + sy) / 2.0;
     let layout = SheetLayout::of(tw as u32, th as u32);
     let (cols, rows) = layout.size();
     let (cw, ch) = (tw / cols, th / rows);
+    let t_on = |x: usize, y: usize| template.get_pixel(x as u32, y as u32)[3] > 0;
+    // Each template row: its poses' cell origins and drawings, left to right.
+    let mut cells: Vec<(usize, usize)> = crate::character::all_keys().into_iter().filter_map(|k| layout.cell(k)).collect();
+    cells.sort_by_key(|&(c, r)| (r, c));
+    let mut trows: Vec<Vec<((usize, usize), Bounds)>> = vec![Vec::new(); rows];
+    for (c, r) in cells {
+        let (cx, cy) = (c * cw, r * ch);
+        if let Some(b) = box_of(cx, cy, cx + cw, cy + ch, &t_on) {
+            trows[r].push(((cx, cy), b));
+        }
+    }
+    trows.retain(|r| !r.is_empty());
+
+    let ink: Vec<usize> = (0..h).map(|y| (0..w).filter(|&x| on(x, y)).count()).collect();
+    let bands = figure_rows(&ink);
+    if bands.is_empty() {
+        return Err(lost.into());
+    }
+    let figures: Vec<Vec<Bounds>> = bands
+        .iter()
+        .map(|&(y0, y1)| {
+            let tall = ((y1 - y0) / 8).max(1) as u32;
+            runs(w as u32, tall, tall, |x| (y0..y1).any(|y| on(x as usize, y))).into_iter().filter_map(|(a, b)| box_of(a as usize, y0, b as usize, y1, &on)).collect()
+        })
+        .collect();
+    let pairs = align_rows(&trows.iter().map(Vec::len).collect::<Vec<_>>(), &figures.iter().map(Vec::len).collect::<Vec<_>>());
+    if pairs.len() * 2 < trows.len() {
+        return Err(unlike.into());
+    }
+
+    // Picture px per template px, and where across the picture a template x lands, learned
+    // from the rows whose pose counts agree.
+    let even: Vec<&(usize, usize)> = pairs.iter().filter(|(t, a)| trows[*t].len() == figures[*a].len()).collect();
+    let used: Vec<&(usize, usize)> = if even.is_empty() { pairs.iter().collect() } else { even };
+    let (mut ks, mut xs) = (Vec::new(), Vec::new());
+    for &&(t, a) in &used {
+        for ((_, tb), fb) in trows[t].iter().zip(&figures[a]) {
+            ks.push((fb.3 - fb.1) as f32 / (tb.3 - tb.1) as f32);
+            ks.push((fb.2 - fb.0) as f32 / (tb.2 - tb.0) as f32);
+            xs.push(((tb.0 + tb.2) as f32 / 2.0, (fb.0 + fb.2) as f32 / 2.0));
+        }
+    }
+    let k = median(ks).filter(|k| *k > 0.0).ok_or(unlike)?;
+    let (mx, my) = (xs.iter().map(|p| p.0).sum::<f32>() / xs.len() as f32, xs.iter().map(|p| p.1).sum::<f32>() / xs.len() as f32);
+    let var: f32 = xs.iter().map(|p| (p.0 - mx).powi(2)).sum();
+    let slope = if var > 1.0 { xs.iter().map(|p| (p.0 - mx) * (p.1 - my)).sum::<f32>() / var } else { k };
+    let to_ai = |x: f32| my + (x - mx) * slope;
+
     let mut out = RgbaImage::new(tw as u32, th as u32);
     let mut filled = 0;
-    for (cx, cy) in crate::character::all_keys().into_iter().filter_map(|k| layout.cell(k)).map(|(c, r)| (c * cw, r * ch)) {
-        let to_ai = |x: f32, y: f32| (a.0 + (x - t.0) * sx, a.1 + (y - t.1) * sy);
-        let (ax0, ay0) = to_ai(cx as f32, cy as f32);
-        let (ax1, ay1) = to_ai((cx + cw) as f32, (cy + ch) as f32);
-        let (ax0, ay0) = (ax0.max(0.0) as usize, ay0.max(0.0) as usize);
-        let (ax1, ay1) = ((ax1.max(0.0) as usize).min(w), (ay1.max(0.0) as usize).min(h));
-        let Some(b) = bounds(ax1.saturating_sub(ax0), ay1.saturating_sub(ay0), &|x, y| on(ax0 + x, ay0 + y)) else { continue };
-        let b = (b.0 + ax0 as f32, b.1 + ay0 as f32, b.2 + ax0 as f32, b.3 + ay0 as f32);
-        let (bw, bh) = (b.2 - b.0, b.3 - b.1);
-        // Specks and stray marks are not a pose.
-        if bw * bh < (cw * ch) as f32 * k * k / 40.0 {
-            continue;
-        }
-        // One factor for every pose keeps their sizes true to each other; a pose drawn too big
-        // for its cell is shrunk to fit.
-        let kk = k.max(bw / (cw as f32 - 2.0)).max(bh / (ch as f32 - 1.0));
-        let (ow, oh) = (((bw / kk).ceil() as usize).max(1), ((bh / kk).ceil() as usize).max(1));
-        // Where across its cell the AI drew it (a pose may stand off the middle, as the
-        // template has it), feet on the bottom of the cell.
-        let left = ((b.0 + b.2) / 2.0 - a.0) / sx + t.0 - ow as f32 / 2.0;
-        let dx = (left.round().max(cx as f32) as usize).min(cx + cw - ow.min(cw));
-        let dy = cy + ch - oh.min(ch);
-        for oy in 0..oh.min(ch) {
-            for ox in 0..ow.min(cw) {
-                let (fx0, fy0) = (b.0 + ox as f32 * kk, b.1 + oy as f32 * kk);
-                let (x0, y0) = (fx0 as usize, fy0 as usize);
-                let (x1, y1) = (((fx0 + kk) as usize).max(x0 + 1).min(w), ((fy0 + kk) as usize).max(y0 + 1).min(h));
-                let (mut sum, mut cover, mut n) = ([0f32; 3], 0f32, 0f32);
-                for y in y0..y1 {
-                    for x in x0..x1 {
-                        n += 1.0;
-                        if on(x, y) {
-                            let p = img.get_pixel(x as u32, y as u32);
-                            for c in 0..3 {
-                                sum[c] += p[c] as f32;
-                            }
-                            cover += 1.0;
-                        }
-                    }
+    for &(t, a) in &pairs {
+        let (trow, figs) = (&trows[t], &figures[a]);
+        // Which figure each template pose takes: in order when the counts agree, else the
+        // figure nearest to where that pose should be.
+        let mut take: Vec<Option<usize>> = vec![None; trow.len()];
+        if trow.len() == figs.len() {
+            take = (0..figs.len()).map(Some).collect();
+        } else {
+            let mut near: Vec<(f32, usize, usize)> = Vec::new();
+            for (j, (_, tb)) in trow.iter().enumerate() {
+                let want = to_ai((tb.0 + tb.2) as f32 / 2.0);
+                for (i, fb) in figs.iter().enumerate() {
+                    near.push((((fb.0 + fb.2) as f32 / 2.0 - want).abs(), j, i));
                 }
-                // Hard edges, as pixel art has: a dot is either the figure or background.
-                if n > 0.0 && cover / n >= 0.45 {
-                    let c = |i: usize| (sum[i] / cover).round() as u8;
-                    out.put_pixel((dx + ox) as u32, (dy + oy) as u32, Rgba([c(0), c(1), c(2), 255]));
+            }
+            near.sort_by(|p, q| p.0.total_cmp(&q.0));
+            let mut gone = vec![false; figs.len()];
+            for (d, j, i) in near {
+                if take[j].is_none() && !gone[i] && d < slope.abs() * cw as f32 * 0.6 {
+                    take[j] = Some(i);
+                    gone[i] = true;
                 }
             }
         }
-        filled += 1;
+        let t_floor = trow.iter().map(|(_, tb)| tb.3).max().unwrap_or(0);
+        let a_floor = figs.iter().map(|fb| fb.3).max().unwrap_or(0);
+        for (((cx, cy), tb), pick) in trow.iter().zip(take) {
+            let (cx, cy) = (*cx, *cy);
+            let Some(b) = pick.map(|i| figs[i]) else { continue };
+            let (bw, bh) = ((b.2 - b.0) as f32, (b.3 - b.1) as f32);
+            // Specks and stray marks are not a pose.
+            if bw * bh < (cw * ch) as f32 * k * k / 40.0 {
+                continue;
+            }
+            // One factor for every pose keeps their sizes true to each other; a pose drawn too
+            // big for its cell is shrunk to fit.
+            let kk = k.max(bw / (cw as f32 - 2.0)).max(bh / (ch as f32 - 1.0));
+            let (ow, oh) = (((bw / kk).ceil() as usize).clamp(1, cw), ((bh / kk).ceil() as usize).clamp(1, ch));
+            // Centered where the template has the pose, so frames of one move line up, and as
+            // high above the row's floor as the picture has it.
+            let mid = (tb.0 + tb.2) as f32 / 2.0;
+            let dx = ((mid - ow as f32 / 2.0).round().max(cx as f32) as usize).min(cx + cw - ow);
+            let bottom = (t_floor as f32 - (a_floor - b.3) as f32 / kk).round().max(0.0) as usize;
+            let dy = bottom.saturating_sub(oh).clamp(cy, cy + ch - oh);
+            for oy in 0..oh {
+                for ox in 0..ow {
+                    let (fx0, fy0) = (b.0 as f32 + ox as f32 * kk, b.1 as f32 + oy as f32 * kk);
+                    let (x0, y0) = (fx0 as usize, fy0 as usize);
+                    let (x1, y1) = (((fx0 + kk) as usize).max(x0 + 1).min(b.2), ((fy0 + kk) as usize).max(y0 + 1).min(b.3));
+                    let (mut sum, mut cover, mut n) = ([0f32; 3], 0f32, 0f32);
+                    for y in y0..y1 {
+                        for x in x0..x1 {
+                            n += 1.0;
+                            if on(x, y) {
+                                let p = img.get_pixel(x as u32, y as u32);
+                                for c in 0..3 {
+                                    sum[c] += p[c] as f32;
+                                }
+                                cover += 1.0;
+                            }
+                        }
+                    }
+                    // Hard edges, as pixel art has: a dot is either the figure or background.
+                    if n > 0.0 && cover / n >= 0.45 {
+                        let c = |i: usize| (sum[i] / cover).round() as u8;
+                        out.put_pixel((dx + ox) as u32, (dy + oy) as u32, Rgba([c(0), c(1), c(2), 255]));
+                    }
+                }
+            }
+            filled += 1;
+        }
     }
     if filled < KEY_COUNT / 4 {
         return Err(format!("Chỉ tìm thấy {filled} dáng trên ảnh. Cần ảnh đủ các hàng dáng như ảnh mẫu."));
@@ -532,6 +674,20 @@ mod pose_sheets {
             let all = (template.width() * template.height()) as usize;
             assert!(same * 100 >= all * 97, "{base:?}: {same} of {all}");
         }
+    }
+
+    /// Runs a real AI pose sheet through the import: `MPETS_POSES=img MPETS_PREVIEW=dir cargo test pose_sheet_import -- --ignored`
+    #[test]
+    #[ignore]
+    fn pose_sheet_import() {
+        let src = std::env::var("MPETS_POSES").expect("MPETS_POSES");
+        let dir = std::env::var("MPETS_PREVIEW").expect("MPETS_PREVIEW");
+        let template = crate::mods::Base::Person { female: false }.template();
+        let back = import_pose_sheet(Path::new(&src), &template).unwrap();
+        let mut both = RgbaImage::from_pixel(template.width() * 2 + 8, template.height(), Rgba([255, 255, 255, 255]));
+        imageops::overlay(&mut both, &template, 0, 0);
+        imageops::overlay(&mut both, &back, (template.width() + 8) as i64, 0);
+        imageops::resize(&both, both.width() * 3, both.height() * 3, imageops::FilterType::Nearest).save(format!("{dir}/poses_back.png")).unwrap();
     }
 
     #[test]
