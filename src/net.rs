@@ -330,7 +330,7 @@ impl App {
                 Err(e) => win::message(self.win.hwnd, &format!("Không mở được phòng: {e}")),
             },
             room::Choice::Vip => self.set_vip(true),
-            room::Choice::Cloud { code } => self.cloud_join(&code, ""),
+            room::Choice::Cloud { code, pin } => self.cloud_join(&code, &pin),
             room::Choice::Join { addr, pin } => {
                 self.net.room_pin = Some(pin.clone());
                 self.net.lan = Some(Lan::join(addr, &pin, self.lan_member(), wake));
@@ -922,7 +922,7 @@ impl App {
                     self.net.finder = Some((Finder::start(), now + 120.0));
                 }
                 Bar {
-                    hint: Some("Nhập mã PIN"),
+                    hint: Some("Mã PIN hoặc mã phòng"),
                     info: String::new(),
                     tap: None,
                     buttons: vec![(LAN_QUICK, bubble::ICON_JOIN, 0xFF5A_A9E6), (LAN_CREATE, bubble::ICON_CREATE, 0xFF3F_9E52)],

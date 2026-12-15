@@ -14,8 +14,8 @@ pub enum Choice {
     Join { addr: SocketAddr, pin: String },
     /// The VIP room's PIN with no room picked: join it wherever it is open, else open it here.
     Vip,
-    /// A public Internet room, joined without a PIN.
-    Cloud { code: String },
+    /// An Internet room by its code, with its PIN or empty for a public room.
+    Cloud { code: String, pin: String },
 }
 
 /// A room in the list: on the local network, or public on the Internet.
@@ -165,7 +165,8 @@ impl Ui {
             self.panel(r, if on { 0xEEF7FF } else { WHITE }, if on { FOCUS } else { INK });
         }
         let public = matches!(pick.and_then(|i| rooms.get(i)), Some(Row::Net(_)));
-        let can_join = public || (pin.len() == 6 && (pick.is_some() || lan::parse_addr(ip).is_some() || pin == lan::VIP_PIN));
+        let code = lan::parse_addr(ip).is_none() && lan::read_code(ip).is_some();
+        let can_join = public || (code && (pin.is_empty() || pin.len() == 6)) || (pin.len() == 6 && (pick.is_some() || lan::parse_addr(ip).is_some() || pin == lan::VIP_PIN));
         self.button(JOIN_BTN, hover == Some(Hit::Join), can_join, (YELLOW, 0xFFE590, YELLOW_D));
 
         self.text("Chơi qua mạng", 10, 2, self.big, WHITE);
@@ -183,7 +184,7 @@ impl Ui {
             let (tw, _) = win::measure_text(self.dib.dc(), self.font, &place, 1000);
             self.text(&place, LIST.0 + LIST.2 - 6 - tw, y, self.font, if matches!(r, Row::Net(_)) { GREEN_D } else { SOFT });
         }
-        self.text("Hoặc nhập IP:", 12, IP_BOX.1 + 2, self.font, INK);
+        self.text("IP / mã phòng:", 12, IP_BOX.1 + 2, self.font, INK);
         self.text("Mã PIN 6 số:", 12, PIN_BOX.1 + 2, self.font, INK);
         let shown = |s: &str, f: Focus| if focus == Some(f) && caret { format!("{s}|") } else { s.to_string() };
         self.text(&shown(ip, Focus::Ip), IP_BOX.0 + 4, IP_BOX.1 + 2, self.font, INK);
@@ -202,6 +203,11 @@ impl Ui {
             }
         }
     }
+}
+
+/// A character the IP or room code box takes: an IPv4/IPv6 address or an Internet room code.
+fn ip_char(c: char) -> bool {
+    c.is_ascii_lowercase() || c.is_ascii_digit() || ".:[]-".contains(c)
 }
 
 /// Shows the room window: open a room, join one found on the network (or by IP) with its PIN, or
@@ -281,7 +287,7 @@ pub fn run(server: Option<String>) -> Option<Choice> {
                 EvKind::Char(0x16) => {
                     if let Some(t) = win::clipboard_text() {
                         match focus {
-                            Some(Focus::Ip) => ip = t.trim().chars().filter(|c| c.is_ascii_hexdigit() || ".:[]".contains(*c)).take(45).collect(),
+                            Some(Focus::Ip) => ip = t.trim().to_ascii_lowercase().chars().filter(|c| ip_char(*c)).take(45).collect(),
                             Some(Focus::Pin) => pin = t.chars().filter(char::is_ascii_digit).take(6).collect(),
                             None => {}
                         }
@@ -298,8 +304,8 @@ pub fn run(server: Option<String>) -> Option<Choice> {
                             s.pop();
                         } else if focus == Some(Focus::Pin) && t.is_ascii_digit() && s.len() < 6 {
                             s.push(t);
-                        } else if focus == Some(Focus::Ip) && (t.is_ascii_hexdigit() || ".:[]".contains(t)) && s.len() < 45 {
-                            s.push(t);
+                        } else if focus == Some(Focus::Ip) && ip_char(t.to_ascii_lowercase()) && s.len() < 45 {
+                            s.push(t.to_ascii_lowercase());
                             pick = None;
                         }
                     }
@@ -308,7 +314,12 @@ pub fn run(server: Option<String>) -> Option<Choice> {
             }
         }
         if let (true, Some(Row::Net(r))) = (try_join, pick.and_then(|i| rooms.get(i))) {
-            done = Some(Some(Choice::Cloud { code: r.code.clone() }));
+            done = Some(Some(Choice::Cloud { code: r.code.clone(), pin: String::new() }));
+        } else if let (true, None, Some(code)) = (try_join, lan::parse_addr(&ip), lan::read_code(&ip)) {
+            match pin.len() {
+                0 | 6 => done = Some(Some(Choice::Cloud { code, pin: pin.clone() })),
+                _ => note = "Nhập đủ 6 số mã PIN, phòng công khai thì để trống.".into(),
+            }
         } else if try_join {
             let picked = pick.and_then(|i| match rooms.get(i) {
                 Some(Row::Lan(r)) => Some(r.addr),

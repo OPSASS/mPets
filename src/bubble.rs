@@ -733,11 +733,12 @@ impl BubbleMenu {
             }
             EvKind::Char(0x16) => {
                 if let Some(t) = win::clipboard_text() {
-                    self.text.extend(t.chars().filter(|c| c.is_ascii_digit() || ".: ".contains(*c)).take(40usize.saturating_sub(self.text.len())));
+                    let t = t.trim().to_ascii_lowercase();
+                    self.text.extend(t.chars().filter(|c| bar_char(*c)).take(40usize.saturating_sub(self.text.len())));
                 }
             }
             EvKind::Char(c) => {
-                if let Some(ch) = char::from_u32(c as u32).filter(|ch| ch.is_ascii_digit() || ".: ".contains(*ch)) {
+                if let Some(ch) = char::from_u32(c as u32).map(|ch| ch.to_ascii_lowercase()).filter(|ch| bar_char(*ch)) {
                     if self.text.len() < 40 {
                         self.text.push(ch);
                     }
@@ -890,6 +891,11 @@ impl BubbleMenu {
 
 /// Antialiased arc stroke with round caps, angles in radians (screen coords, clockwise).
 #[allow(clippy::too_many_arguments)]
+/// A character the room bar's field takes: a PIN, a LAN address or an Internet room code.
+fn bar_char(c: char) -> bool {
+    c.is_ascii_lowercase() || c.is_ascii_digit() || ".:- ".contains(c)
+}
+
 fn arc(buf: &mut [u32], w: usize, h: usize, cx: f32, cy: f32, r: f32, thick: f32, a0: f32, a1: f32, color: u32, alpha: f32) {
     let half = thick / 2.0;
     let ro = r + half + 1.0;
