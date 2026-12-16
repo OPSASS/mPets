@@ -11,14 +11,27 @@ pub const SIZES: [u32; 4] = [12, 24, 48, 96];
 /// Longest side of the shared picture, in pixels.
 const MAX_SIDE: f32 = 720.0;
 const MAX_PIECES: usize = 160;
+/// Share of the work area the picture and its loose pieces take at first, across and down.
+const WINDOW_SHARE: f32 = 0.65;
+/// Border of the picture frame; dragging it resizes the puzzle.
+const FRAME: f32 = 8.0;
+/// Narrowest title bar over the frame, and narrowest the picture gets.
+const MIN_HEAD: f32 = 300.0;
+const MIN_PIC: f32 = 285.0;
+/// A lifted piece's shadow where it falls on the desktop.
+const SHADOW: u32 = 0x7300_0000;
+const FRAME_COLOR: u32 = 0xFF2B_2233;
+/// The empty part of the frame, and the lines between its cells.
+const TRAY: u32 = 0xFF1D_4A41;
+const TRAY_LINE: u32 = 0xFF30_6358;
 /// Seconds between position updates of a dragged piece.
 const SEND_EVERY: f32 = 0.07;
 /// A piece dropped this close to its place (fraction of the smaller cell side) snaps into it.
 const SNAP: f32 = 0.3;
 /// A piece held by someone who has said nothing for this long is let go.
 const HOLD_LOST: f32 = 6.0;
-/// Seconds the finished picture takes to fly up.
-const FLY_TIME: f32 = 1.6;
+/// Seconds the seams of the finished picture take to fade away.
+const FADE_TIME: f32 = 1.6;
 /// Seconds the confetti keeps falling after the end.
 const PARTY_TIME: f32 = 7.0;
 
@@ -275,20 +288,17 @@ impl Board {
         on
     }
 
-    /// The loose piece on top at (`x`, `y`) that nobody else holds.
-    pub fn hit(&self, x: f32, y: f32) -> Option<usize> {
-        (0..self.pieces.len())
-            .filter(|&i| !self.placed(i) && self.pieces[i].held.is_none())
-            .filter(|&i| self.inside(i, x - self.pieces[i].x, y - self.pieces[i].y))
-            .max_by_key(|&i| self.pieces[i].z)
-    }
-
     /// Where a piece let go at (`x`, `y`) ends up: in its place when close, else on the table.
     pub fn settle(&self, i: usize, x: f32, y: f32) -> (f32, f32) {
         let (hx, hy) = self.home(i);
         if (x - hx).hypot(y - hy) < SNAP * self.cw.min(self.ch) {
             return (hx, hy);
         }
+        self.on_board(x, y)
+    }
+
+    /// The nearest place on the table, in whole pixels.
+    pub fn on_board(&self, x: f32, y: f32) -> (f32, f32) {
         let m = self.margin() * 0.5;
         (x.clamp(-m, self.tw - self.cw + m).round(), y.clamp(-m, self.th - self.ch + m).round())
     }
@@ -322,17 +332,28 @@ fn from_unit(v: u16) -> f32 {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Ui {
     None,
-    /// Put away for now, the puzzle goes on.
+    /// Put away for now (Esc), the puzzle goes on.
     Hide,
     /// Left the puzzle, or closed it after the end.
     Close,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Btn {
-    Hide,
+enum Hit {
     Leave,
-    Done,
+    Edge(bool, bool, bool, bool),
+    Head,
+    Nothing,
+}
+
+/// What the mouse is doing to the frame itself.
+#[derive(Clone, Copy)]
+enum Drag {
+    /// Moving it, by this point of it.
+    Move(f32, f32),
+    /// Resizing it: press point, the frame on the screen then, and the edges held (left, right,
+    /// top, bottom).
+    Resize { from: (f32, f32), frame: RECT, edges: (bool, bool, bool, bool) },
 }
 
 struct Sprite {
@@ -340,6 +361,34 @@ struct Sprite {
     h: usize,
     m: i32,
     px: Vec<u32>,
+}
+
+impl Sprite {
+    /// Puts the piece into `buf` (`w` x `h`) at (`x0`, `y0`), or just its shape in `flat`.
+    fn put(&self, buf: &mut [u32], w: i32, h: i32, x0: i32, y0: i32, flat: Option<u32>) {
+        for (y, row) in self.px.chunks_exact(self.w).enumerate() {
+            let ty = y0 + y as i32;
+            if ty < 0 || ty >= h {
+                continue;
+            }
+            for (x, &c) in row.iter().enumerate() {
+                let tx = x0 + x as i32;
+                if c != 0 && tx >= 0 && tx < w {
+                    buf[(ty * w + tx) as usize] = flat.unwrap_or(c);
+                }
+            }
+        }
+    }
+}
+
+/// A loose piece lying on the screen, in a window of its own.
+struct Loose {
+    win: PetWindow,
+    /// What is drawn in it: which sizing of the pieces, lifted, and who holds it.
+    look: (u32, bool, Option<String>),
+    /// Where the piece's cell is in the window, and where the window is on the screen.
+    cell: (i32, i32),
+    at: (i32, i32),
 }
 
 struct Bit {
@@ -351,7 +400,8 @@ struct Bit {
     spin: f32,
 }
 
-/// A jigsaw put together by the whole room, in a window of its own.
+/// A jigsaw put together by the whole room: the frame in one window, the loose pieces anywhere
+/// on the screen.
 pub struct Puzzle {
     pub id: u32,
     pub owner: u8,
@@ -361,18 +411,32 @@ pub struct Puzzle {
     pub start: Vec<u8>,
     board: Board,
     names: Vec<(u8, String)>,
+    /// Windows of the loose pieces; owned by `win`, so they go before it.
+    loose: Vec<Option<Loose>>,
+    /// Where each loose piece lies on this screen. The room only knows it relative to the
+    /// frame and near it, as the other screens have their own sizes and frames.
+    spots: Vec<(f32, f32)>,
+    /// Counts the sizings of the pieces, so their windows are drawn again after one.
+    sizing: u32,
+    area: RECT,
     win: PetWindow,
-    fonts: [HFONT; 3],
+    fonts: [HFONT; 2],
     k: f32,
     s: f32,
+    /// Height of the title bar, and width of the frame's border.
     head: i32,
+    edge: i32,
     pos: (i32, i32),
+    /// Smallest and biggest scale the window may be dragged to.
+    range: (f32, f32),
+    /// The picture at full size, scaled again into `pic` whenever the window is resized.
+    img: image::RgbaImage,
     pic: Vec<u32>,
     pw: usize,
     ph: usize,
     bg: Vec<u32>,
     sprites: Vec<Sprite>,
-    /// The piece in the user's hand: index, grip offset, where it is now.
+    /// The piece in the user's hand: index, grip offset, where it is on the screen now.
     mine: Option<(usize, f32, f32, f32, f32)>,
     moved: bool,
     send_t: f32,
@@ -384,8 +448,12 @@ pub struct Puzzle {
     dirty: bool,
     pub hidden: bool,
     zc: u32,
-    drag_win: Option<(f32, f32)>,
-    btns: Vec<(Btn, RECT)>,
+    drag_win: Option<Drag>,
+    /// Scale the window is being dragged to, taken up once per tick.
+    want: Option<f32>,
+    leave_btn: RECT,
+    /// A button press waiting for its release.
+    pressed: bool,
     rng: Rng,
 }
 
@@ -409,16 +477,14 @@ impl Puzzle {
         let board = Board::new(cols, rows, cw, ch, seed);
         let head = (34.0 * k) as i32;
         let (aw, ah) = ((area.right - area.left) as f32, (area.bottom - area.top) as f32);
-        let s = ((aw * 0.94) / board.tw).min((ah * 0.9 - head as f32) / board.th);
-        let (w, h) = ((board.tw * s).round() as i32, (board.th * s).round() as i32 + head);
-        let (pw, ph) = (((board.iw * s).round() as u32).max(1), ((board.ih * s).round() as u32).max(1));
-        let crop = image::imageops::crop_imm(&img, 0, 0, board.iw as u32, board.ih as u32).to_image();
-        let scaled = image::imageops::resize(&crop, pw, ph, image::imageops::FilterType::Triangle);
-        let pic: Vec<u32> = scaled.pixels().map(|p| 0xFF00_0000 | (p[0] as u32) << 16 | (p[1] as u32) << 8 | p[2] as u32).collect();
-        let mut win = PetWindow::create(WinKind::Dialog);
-        win.resize(w, h);
-        let fonts = [win::font((14.0 * k) as i32, true), win::font((12.0 * k) as i32, true), win::font((30.0 * k) as i32, true)];
-        let pos = (area.left + ((aw as i32 - w) / 2), area.top + ((ah as i32 - h) / 2).max(0));
+        let edge = (FRAME * k) as i32;
+        let around = (head + 2 * edge) as f32;
+        let biggest = (aw / board.tw).min((ah - around) / board.th);
+        let s = ((aw * WINDOW_SHARE) / board.tw).min((ah * WINDOW_SHARE - around) / board.th);
+        let smallest = (MIN_PIC * k / board.iw).min(s);
+        let img = image::imageops::crop_imm(&img, 0, 0, board.iw as u32, board.ih as u32).to_image();
+        let win = PetWindow::create(WinKind::Dialog);
+        let fonts = [win::font((14.0 * k) as i32, true), win::font((12.0 * k) as i32, true)];
         let mut p = Puzzle {
             id,
             owner,
@@ -427,15 +493,22 @@ impl Puzzle {
             start: start.to_vec(),
             board,
             names,
+            loose: (0..cols * rows).map(|_| None).collect(),
+            spots: vec![(0.0, 0.0); cols * rows],
+            sizing: 0,
+            area,
             win,
             fonts,
             k,
             s,
             head,
-            pos,
-            pic,
-            pw: pw as usize,
-            ph: ph as usize,
+            edge,
+            pos: (0, 0),
+            range: (smallest, biggest),
+            img,
+            pic: Vec::new(),
+            pw: 0,
+            ph: 0,
             bg: Vec::new(),
             sprites: Vec::new(),
             mine: None,
@@ -449,18 +522,113 @@ impl Puzzle {
             hidden: false,
             zc: (cols * rows) as u32,
             drag_win: None,
-            btns: Vec::new(),
+            want: None,
+            leave_btn: RECT { left: 0, top: 0, right: 0, bottom: 0 },
+            pressed: false,
             rng: Rng::new(),
         };
-        p.bg = p.background(w as usize, h as usize);
-        p.sprites = (0..cols * rows).map(|i| p.sprite(i)).collect();
+        p.fit(s);
+        p.pos = (area.left + (aw as i32 - p.win.w) / 2, area.top + ((ah as i32 - p.win.h) / 2).max(0));
+        for i in 0..cols * rows {
+            p.find_spot(i);
+        }
         p.render();
         p.win.activate();
         Some(p)
     }
 
+    /// Sizes the window for scale `s` and redraws the table and the pieces at it.
+    fn fit(&mut self, s: f32) {
+        self.s = s;
+        let (w, h) = ((self.board.tw * s).round() as i32, (self.board.th * s).round() as i32 + self.head + 2 * self.edge);
+        self.win.resize(w, h);
+        let (pw, ph) = (((self.board.iw * s).round() as u32).max(1), ((self.board.ih * s).round() as u32).max(1));
+        let scaled = image::imageops::resize(&self.img, pw, ph, image::imageops::FilterType::Triangle);
+        self.pic = scaled.pixels().map(|p| 0xFF00_0000 | (p[0] as u32) << 16 | (p[1] as u32) << 8 | p[2] as u32).collect();
+        (self.pw, self.ph) = (pw as usize, ph as usize);
+        self.bg = self.background(w as usize, h as usize);
+        self.sprites = (0..self.board.pieces.len()).map(|i| self.sprite(i)).collect();
+        self.sizing += 1;
+        win::set_resize_frame(self.hwnd(), self.edge, self.frame());
+        self.dirty = true;
+    }
+
+    fn on_screen(&self, x: f32, y: f32) -> (f32, f32) {
+        (self.pos.0 as f32 + x * self.s, (self.pos.1 + self.top()) as f32 + y * self.s)
+    }
+
+    fn on_table(&self, x: f32, y: f32) -> (f32, f32) {
+        ((x - self.pos.0 as f32) / self.s, (y - (self.pos.1 + self.top()) as f32) / self.s)
+    }
+
+    /// Lays piece `i` where the room has it, kept on the screen.
+    fn find_spot(&mut self, i: usize) {
+        let (x, y) = self.on_screen(self.board.pieces[i].x, self.board.pieces[i].y);
+        let (a, cw, ch) = (self.area, self.board.cw * self.s, self.board.ch * self.s);
+        self.spots[i] = (x.min(a.right as f32 - cw).max(a.left as f32), y.min(a.bottom as f32 - ch).max(a.top as f32));
+    }
+
+    /// How far down the window the top of the table is.
+    fn top(&self) -> i32 {
+        self.head + self.edge
+    }
+
+    /// The frame with its title bar, in the window.
+    fn frame(&self) -> RECT {
+        let (x, y) = ((self.board.bx * self.s).round() as i32, (self.board.by * self.s).round() as i32 + self.top());
+        RECT { left: x - self.edge, top: y - self.edge - self.head, right: x + self.pw as i32 + self.edge, bottom: y + self.ph as i32 + self.edge }
+    }
+
+    /// The title bar: as wide as the frame, or a little wider over a narrow one.
+    fn title_bar(&self) -> RECT {
+        let f = self.frame();
+        let more = (((MIN_HEAD * self.k) as i32).min(self.win.w) - (f.right - f.left)).max(0) / 2;
+        RECT { left: f.left - more, top: f.top, right: f.right + more, bottom: f.top + self.head }
+    }
+
+    /// What is under (`x`, `y`) of the frame's window.
+    fn under(&self, x: f32, y: f32) -> Hit {
+        let (ix, iy) = (x as i32, y as i32);
+        let within = |r: &RECT| ix >= r.left && ix < r.right && iy >= r.top && iy < r.bottom;
+        if within(&self.leave_btn) {
+            return Hit::Leave;
+        }
+        let f = self.frame();
+        if within(&f) {
+            let (l, r, t, b) = win::resize_zone(ix - f.left, iy - f.top, f.right - f.left, f.bottom - f.top, self.edge);
+            if l || r || t || b {
+                return Hit::Edge(l, r, t, b);
+            }
+        }
+        if within(&self.title_bar()) { Hit::Head } else { Hit::Nothing }
+    }
+
+    /// The scale that brings the held edges to the cursor `c`, the picture keeping its shape.
+    fn dragged_scale(&self, c: (f32, f32), from: (f32, f32), frame: RECT, edges: (bool, bool, bool, bool)) -> f32 {
+        let (l, r, t, b) = edges;
+        let (dx, dy) = (c.0 - from.0, c.1 - from.1);
+        let (w, h) = (frame.right - frame.left - 2 * self.edge, frame.bottom - frame.top - 2 * self.edge - self.head);
+        let across = (w as f32 + if l { -dx } else { dx }) / self.board.iw;
+        let down = (h as f32 + if t { -dy } else { dy }) / self.board.ih;
+        let s = match (l || r, t || b) {
+            (true, true) => across.max(down),
+            (true, false) => across,
+            _ => down,
+        };
+        s.clamp(self.range.0, self.range.1)
+    }
+
     pub fn hwnd(&self) -> usize {
         self.win.hwnd as usize
+    }
+
+    /// Whether `hwnd` is the frame's window or a piece's.
+    pub fn owns(&self, hwnd: usize) -> bool {
+        self.hwnd() == hwnd || self.piece_of(hwnd).is_some()
+    }
+
+    fn piece_of(&self, hwnd: usize) -> Option<usize> {
+        self.loose.iter().position(|l| l.as_ref().is_some_and(|l| l.win.hwnd as usize == hwnd))
     }
 
     /// Messages for the room: (member or 0 for everyone, data).
@@ -500,7 +668,9 @@ impl Puzzle {
 
     fn hide(&mut self) {
         self.hidden = true;
+        (self.drag_win, self.want) = (None, None);
         self.drop_mine();
+        self.loose.iter_mut().for_each(|l| *l = None);
         win::show_window(self.hwnd(), false);
     }
 
@@ -526,7 +696,9 @@ impl Puzzle {
                     if self.mine.is_some_and(|m| m.0 == i) {
                         continue;
                     }
-                    self.board.apply(i, from_unit(x), from_unit(y), ver, by);
+                    if self.board.apply(i, from_unit(x), from_unit(y), ver, by) {
+                        self.find_spot(i);
+                    }
                 }
                 self.dirty = true;
             }
@@ -538,7 +710,9 @@ impl Puzzle {
                 let (x, y) = (from_unit(x), from_unit(y));
                 if phase == DROP {
                     self.board.pieces[i].held = None;
-                    self.board.apply(i, x, y, ver, from);
+                    if self.board.apply(i, x, y, ver, from) {
+                        self.find_spot(i);
+                    }
                 } else {
                     if self.mine.is_some_and(|m| m.0 == i) && from > self.me {
                         // Both picked it up at once: the higher member id keeps it.
@@ -589,6 +763,8 @@ impl Puzzle {
 
     fn drop_mine(&mut self) {
         let Some((i, _, _, x, y)) = self.mine.take() else { return };
+        self.spots[i] = (x, y);
+        let (x, y) = self.on_table(x, y);
         let (x, y) = self.board.settle(i, x, y);
         let ver = self.board.pieces[i].ver.wrapping_add(1).max(1);
         self.board.apply(i, x, y, ver, self.me);
@@ -597,59 +773,56 @@ impl Puzzle {
         self.check_end();
     }
 
-    /// Mouse and keys on the puzzle window, `c` on the screen.
-    pub fn event(&mut self, kind: EvKind, c: (f32, f32)) -> Ui {
+    /// Mouse and keys on `hwnd`, the frame or a piece, `c` on the screen.
+    pub fn event(&mut self, hwnd: usize, kind: EvKind, c: (f32, f32)) -> Ui {
         let (lx, ly) = (c.0 - self.pos.0 as f32, c.1 - self.pos.1 as f32);
-        let (ux, uy) = (lx / self.s, (ly - self.head as f32) / self.s);
-        let btn = self.btns.iter().find(|(_, r)| (lx as i32) >= r.left && (lx as i32) < r.right && (ly as i32) >= r.top && (ly as i32) < r.bottom).map(|b| b.0);
         match kind {
             EvKind::LDown => {
-                if btn.is_some() {
+                if let Some(i) = self.piece_of(hwnd) {
+                    if self.board.pieces[i].held.is_none() {
+                        let (x, y) = self.spots[i];
+                        self.mine = Some((i, c.0 - x, c.1 - y, x, y));
+                        self.say_mine(GRAB);
+                        self.place_loose();
+                    }
                     return Ui::None;
                 }
-                if ly < self.head as f32 {
-                    self.drag_win = Some((lx, ly));
-                } else if self.end.is_none() {
-                    if let Some(i) = self.board.hit(ux, uy) {
-                        let p = &mut self.board.pieces[i];
-                        self.zc += 1;
-                        p.z = self.zc;
-                        self.mine = Some((i, ux - p.x, uy - p.y, p.x, p.y));
-                        self.out.push((0, Msg::Move { id: self.id, piece: i as u16, phase: GRAB, x: unit(p.x), y: unit(p.y), ver: p.ver }.encode()));
-                        self.dirty = true;
+                match self.under(lx, ly) {
+                    Hit::Leave => self.pressed = true,
+                    Hit::Edge(l, r, t, b) => {
+                        let f = self.frame();
+                        let (x, y) = self.pos;
+                        let frame = RECT { left: f.left + x, top: f.top + y, right: f.right + x, bottom: f.bottom + y };
+                        self.drag_win = Some(Drag::Resize { from: c, frame, edges: (l, r, t, b) });
                     }
+                    Hit::Head => self.drag_win = Some(Drag::Move(lx, ly)),
+                    Hit::Nothing => {}
                 }
             }
             EvKind::Move => {
-                if let Some((ox, oy)) = self.drag_win {
+                if let Some(Drag::Resize { from, frame, edges }) = self.drag_win {
+                    self.want = Some(self.dragged_scale(c, from, frame, edges));
+                } else if let Some(Drag::Move(ox, oy)) = self.drag_win {
                     self.pos = ((c.0 - ox) as i32, (c.1 - oy) as i32);
                     self.win.move_to(self.pos.0, self.pos.1);
                 } else if let Some((i, ox, oy, _, _)) = self.mine {
-                    let m = self.board.margin();
-                    let x = (ux - ox).clamp(-m, self.board.tw - self.board.cw + m);
-                    let y = (uy - oy).clamp(-m, self.board.th - self.board.ch + m);
-                    self.mine = Some((i, ox, oy, x, y));
+                    self.mine = Some((i, ox, oy, c.0 - ox, c.1 - oy));
                     self.moved = true;
-                    self.dirty = true;
+                    self.place_loose();
                 }
             }
             EvKind::LUp | EvKind::CaptureLost => {
-                if self.drag_win.take().is_some() {
+                if self.drag_win.is_some() {
+                    self.resize_step();
+                    self.drag_win = None;
                     return Ui::None;
                 }
                 if self.mine.is_some() {
                     self.drop_mine();
                     return Ui::None;
                 }
-                if kind == EvKind::LUp {
-                    match btn {
-                        Some(Btn::Hide) => {
-                            self.hide();
-                            return Ui::Hide;
-                        }
-                        Some(Btn::Leave) | Some(Btn::Done) => return Ui::Close,
-                        None => {}
-                    }
+                if std::mem::take(&mut self.pressed) && kind == EvKind::LUp && self.under(lx, ly) == Hit::Leave {
+                    return Ui::Close;
                 }
             }
             EvKind::Escape => {
@@ -664,12 +837,37 @@ impl Puzzle {
         Ui::None
     }
 
+    /// Tells the room where the piece in hand is, as near the frame as their tables reach.
+    fn say_mine(&mut self, phase: u8) {
+        let Some((i, _, _, x, y)) = self.mine else { return };
+        let (x, y) = self.on_table(x, y);
+        let (x, y) = self.board.on_board(x, y);
+        let ver = if phase == GRAB { self.board.pieces[i].ver } else { 0 };
+        self.out.push((0, Msg::Move { id: self.id, piece: i as u16, phase, x: unit(x), y: unit(y), ver }.encode()));
+    }
+
+    /// Takes up the size the frame was last dragged to, the edges across from the held ones
+    /// staying where they are.
+    fn resize_step(&mut self) {
+        let (Some(s), Some(Drag::Resize { frame, edges, .. })) = (self.want.take(), self.drag_win) else { return };
+        if (s - self.s).abs() * self.board.tw < 0.5 {
+            return;
+        }
+        // The loose pieces grow or shrink about their middles.
+        let (dx, dy) = ((self.s - s) * self.board.cw / 2.0, (self.s - s) * self.board.ch / 2.0);
+        self.spots.iter_mut().for_each(|p| *p = (p.0 + dx, p.1 + dy));
+        self.fit(s);
+        let f = self.frame();
+        let x = if edges.0 { frame.right - f.right } else { frame.left - f.left };
+        let y = if edges.2 { frame.bottom - f.bottom } else { frame.top - f.top };
+        self.pos = (x, y);
+    }
+
     pub fn tick(&mut self, dt: f32) {
+        self.resize_step();
         self.send_t -= dt;
         if self.moved && self.send_t <= 0.0 {
-            if let Some((i, _, _, x, y)) = self.mine {
-                self.out.push((0, Msg::Move { id: self.id, piece: i as u16, phase: DRAG, x: unit(x), y: unit(y), ver: 0 }.encode()));
-            }
+            self.say_mine(DRAG);
             self.moved = false;
             self.send_t = SEND_EVERY;
         }
@@ -698,48 +896,39 @@ impl Puzzle {
                 }
             }
         }
-        if self.dirty && !self.hidden {
+        if self.hidden {
+            return;
+        }
+        if self.dirty {
             self.render();
+        } else {
+            self.place_loose();
         }
     }
 
+    /// The empty frame with its cells; everything around it is see-through, clicks included.
     fn background(&self, w: usize, h: usize) -> Vec<u32> {
         let mut bg = vec![0u32; w * h];
-        let head = self.head as usize;
-        let (bx, by) = ((self.board.bx * self.s).round() as usize, (self.board.by * self.s).round() as usize + head);
-        for y in 0..h {
-            for x in 0..w {
-                bg[y * w + x] = if y < head {
-                    0xFF2B_2233
-                } else {
-                    let n = ((x * 7 + y * 13) ^ (x * y / 3)) % 9;
-                    shade(0xFF2E_6B5E, 0.96 + n as f32 * 0.008)
-                };
-            }
-        }
-        for y in 0..self.ph {
-            for x in 0..self.pw {
-                if let Some(d) = bg.get_mut((by + y) * w + bx + x) {
-                    *d = mix(0xFF1D_4A41, self.pic[y * self.pw + x], 0.22);
+        let mut fill = |r: RECT, color: u32| {
+            for y in r.top.max(0)..r.bottom.min(h as i32) {
+                for x in r.left.max(0)..r.right.min(w as i32) {
+                    bg[y as usize * w + x as usize] = color;
                 }
             }
+        };
+        let f = self.frame();
+        fill(f, FRAME_COLOR);
+        fill(self.title_bar(), FRAME_COLOR);
+        let (x0, y0) = (f.left + self.edge, f.top + self.head + self.edge);
+        let (x1, y1) = (x0 + self.pw as i32, y0 + self.ph as i32);
+        fill(RECT { left: x0, top: y0, right: x1, bottom: y1 }, TRAY);
+        for c in 1..self.board.cols {
+            let x = x0 + (c as f32 * self.board.cw * self.s).round() as i32;
+            fill(RECT { left: x, top: y0, right: x + 1, bottom: y1 }, TRAY_LINE);
         }
-        let line = 0xFF16_3A33;
-        for c in 0..=self.board.cols {
-            let x = bx + ((c as f32 * self.board.cw * self.s).round() as usize).min(self.pw.saturating_sub(1));
-            for y in 0..self.ph {
-                if let Some(d) = bg.get_mut((by + y) * w + x) {
-                    *d = line;
-                }
-            }
-        }
-        for r in 0..=self.board.rows {
-            let y = by + ((r as f32 * self.board.ch * self.s).round() as usize).min(self.ph.saturating_sub(1));
-            for x in 0..self.pw {
-                if let Some(d) = bg.get_mut(y * w + bx + x) {
-                    *d = line;
-                }
-            }
+        for r in 1..self.board.rows {
+            let y = y0 + (r as f32 * self.board.ch * self.s).round() as i32;
+            fill(RECT { left: x0, top: y, right: x1, bottom: y + 1 }, TRAY_LINE);
         }
         bg
     }
@@ -777,41 +966,80 @@ impl Puzzle {
         Sprite { w: w as usize, h: h as usize, m, px }
     }
 
-    fn blit(&self, buf: &mut [u32], i: usize, x: f32, y: f32, lifted: bool) {
-        let sp = &self.sprites[i];
-        let (w, h) = (self.win.w, self.win.h);
-        let x0 = (x * self.s).round() as i32 - sp.m;
-        let y0 = (y * self.s).round() as i32 - sp.m + self.head;
-        let lift = if lifted { (4.0 * self.k) as i32 } else { 0 };
-        if lifted {
-            let d = (5.0 * self.k) as i32;
-            for sy in 0..sp.h as i32 {
-                let ty = y0 + sy + d - lift;
-                if ty < self.head || ty >= h {
-                    continue;
-                }
-                for sx in 0..sp.w as i32 {
-                    let tx = x0 + sx + d - lift;
-                    if tx >= 0 && tx < w && sp.px[(sy * sp.w as i32 + sx) as usize] != 0 {
-                        let o = &mut buf[(ty * w + tx) as usize];
-                        *o = shade(*o, 0.55);
-                    }
-                }
-            }
-        }
-        for sy in 0..sp.h as i32 {
-            let ty = y0 + sy - lift;
-            if ty < self.head || ty >= h {
+    /// Windows of the loose pieces: opened, drawn again, moved or closed as needed.
+    fn place_loose(&mut self) {
+        let mut order: Vec<usize> = (0..self.board.pieces.len()).collect();
+        order.sort_by_key(|&i| self.board.pieces[i].z);
+        for i in order {
+            let mine = self.mine.filter(|m| m.0 == i);
+            let held = self.board.pieces[i].held;
+            if self.end.is_some() || (self.board.placed(i) && mine.is_none() && held.is_none()) {
+                self.loose[i] = None;
                 continue;
             }
-            let row = &sp.px[sy as usize * sp.w..(sy as usize + 1) * sp.w];
-            for (sx, &c) in row.iter().enumerate() {
-                let tx = x0 + sx as i32 - lift;
-                if c != 0 && tx >= 0 && tx < w {
-                    buf[(ty * w + tx) as usize] = c;
+            let (x, y) = match (mine, held) {
+                (Some(m), _) => (m.3, m.4),
+                (_, Some((_, x, y, _))) => self.on_screen(x, y),
+                _ => self.spots[i],
+            };
+            let lifted = mine.is_some() || held.is_some();
+            let name = if mine.is_some() { None } else { held.map(|h| self.name(h.0)) };
+            let look = (self.sizing, lifted, name);
+            let fresh = self.loose[i].is_none();
+            let mut l = self.loose[i].take().unwrap_or_else(|| {
+                let win = PetWindow::create(WinKind::Pet);
+                win::set_owner(win.hwnd as usize, self.hwnd());
+                Loose { win, look: (0, false, None), cell: (0, 0), at: (0, 0) }
+            });
+            let redraw = fresh || l.look != look;
+            if redraw {
+                if lifted && !l.look.1 {
+                    l.win.keep_on_top();
                 }
+                l.look = look;
+                self.draw_loose(i, &mut l);
             }
+            let at = (x.round() as i32 - l.cell.0, y.round() as i32 - l.cell.1);
+            if redraw {
+                l.win.present(at.0, at.1);
+            } else if at != l.at {
+                l.win.move_to(at.0, at.1);
+            }
+            l.at = at;
+            self.loose[i] = Some(l);
         }
+    }
+
+    /// Draws piece `i` in its window, with its shadow when lifted and its holder's name above.
+    fn draw_loose(&self, i: usize, l: &mut Loose) {
+        let k = self.k;
+        let sp = &self.sprites[i];
+        let pad = (6.0 * k) as i32;
+        let tag = l.look.2.as_ref().map(|n| {
+            let (tw, th) = win::measure_text(self.win.dc(), self.fonts[1], n, 4000);
+            (n.clone(), tw + (12.0 * k) as i32, th + (4.0 * k) as i32)
+        });
+        let (tag_w, tag_h) = tag.as_ref().map_or((0, 0), |t| (t.1, t.2));
+        let (w, h) = ((sp.w as i32 + 2 * pad).max(tag_w), sp.h as i32 + 2 * pad + tag_h);
+        l.win.resize(w, h);
+        let (x0, y0) = ((w - sp.w as i32) / 2, tag_h + pad);
+        l.cell = (x0 + sp.m, y0 + sp.m);
+        let mut out = vec![0u32; (w * h) as usize];
+        if l.look.1 {
+            let (lift, d) = ((4.0 * k) as i32, (1.0 * k).ceil() as i32);
+            sp.put(&mut out, w, h, x0 + d, y0 + d, Some(SHADOW));
+            sp.put(&mut out, w, h, x0 - lift, y0 - lift, None);
+        } else {
+            sp.put(&mut out, w, h, x0, y0, None);
+        }
+        let mut texts = Vec::new();
+        if let Some((name, tw, th)) = tag {
+            let r = RECT { left: (w - tw) / 2, top: 0, right: (w + tw) / 2, bottom: th };
+            pill(&mut out, w, h, r, FRAME_COLOR);
+            texts.push((1, name, r, 0xFFD166, true));
+        }
+        write_texts(&mut l.win, &self.fonts, &mut out, &texts);
+        l.win.buffer().copy_from_slice(&out);
     }
 
     fn name(&self, id: u8) -> String {
@@ -824,123 +1052,87 @@ impl Puzzle {
         let k = self.k;
         let mut out = self.bg.clone();
         let mut texts: Vec<(usize, String, RECT, u32, bool)> = Vec::new();
-        self.btns.clear();
         let placed = self.board.placed_count();
         let n = self.board.pieces.len();
-        let mut order: Vec<usize> = (0..n).collect();
-        order.sort_by_key(|&i| (!self.board.placed(i), self.board.pieces[i].held.is_some(), self.board.pieces[i].z));
-        let fly = self.end.map(|t| ease((t / FLY_TIME).min(1.0)));
-        if fly.is_none() {
-            for &i in &order {
-                if self.mine.is_some_and(|m| m.0 == i) {
-                    continue;
-                }
-                let p = &self.board.pieces[i];
-                let (x, y, held) = match p.held {
-                    Some((_, x, y, _)) => (x, y, true),
-                    None => (p.x, p.y, false),
-                };
-                self.blit(&mut out, i, x, y, held);
-                if let Some((who, ..)) = p.held {
-                    let (tx, ty) = ((x * self.s) as i32, (y * self.s) as i32 + self.head - (18.0 * k) as i32);
-                    texts.push((1, self.name(who), RECT { left: tx, top: ty.max(self.head), right: tx + (160.0 * k) as i32, bottom: ty.max(self.head) + (16.0 * k) as i32 }, 0xFFD166, false));
-                }
-            }
-            if let Some((i, _, _, x, y)) = self.mine {
-                self.blit(&mut out, i, x, y, true);
-            }
-        } else if let (Some(f), Some(t)) = (fly, self.end) {
-            let fade = (t / FLY_TIME).min(1.0);
-            for c in out[(self.head * w) as usize..].iter_mut() {
-                *c = mix(*c, 0xFF14_2E29, fade);
-            }
-            // The finished picture rises from its place to just under the title bar.
-            let (bx, by) = (self.board.bx * self.s, self.board.by * self.s + self.head as f32);
-            let scale = 1.0;
-            let rise = f * (self.board.by * self.s - 14.0 * k).max(0.0);
-            let (pw, ph) = (self.pw as f32 * scale, self.ph as f32 * scale);
-            let (x0, y0) = (bx + self.pw as f32 / 2.0 - pw / 2.0, by + self.ph as f32 / 2.0 - ph / 2.0 - rise);
-            let frame = 4.0 * k;
-            for y in (y0 - frame) as i32..(y0 + ph + frame) as i32 {
-                if y < self.head || y >= h {
-                    continue;
-                }
-                for x in (x0 - frame) as i32..(x0 + pw + frame) as i32 {
-                    if x < 0 || x >= w {
-                        continue;
+
+        let bar = self.title_bar();
+        let pad = (10.0 * k) as i32;
+        let bh = (24.0 * k) as i32;
+        let mut right = bar.right - pad;
+        let top = bar.top + (self.head - bh) / 2 + self.edge / 4;
+        let btn = RECT { left: right - (78.0 * k) as i32, top, right, bottom: top + bh };
+        let (title, label, color) = if self.end.is_some() { ("Hoàn thành!".to_string(), "Xong", 0xFF06_D6A0) } else { (self.title.clone(), "Rời bàn", 0xFFFF_4D6D) };
+        pill(&mut out, w, h, btn, color);
+        texts.push((1, label.into(), btn, 0xFFFFFF, true));
+        self.leave_btn = btn;
+        right = btn.left - pad;
+        let count = format!("{placed}/{n} mảnh");
+        let (cw, _) = win::measure_text(self.win.dc(), self.fonts[1], &count, 4000);
+        texts.push((1, count, RECT { left: right - cw, top, right: right + 2, bottom: top + bh }, 0xFFD166, false));
+        texts.push((0, title, RECT { left: bar.left + pad, top, right: right - cw - pad, bottom: top + bh }, if self.end.is_some() { 0xFFD166 } else { 0xFFFFFF }, false));
+        write_texts(&mut self.win, &self.fonts, &mut out, &texts);
+
+        for i in (0..n).filter(|&i| self.board.placed(i) && self.board.pieces[i].held.is_none()) {
+            let (hx, hy) = self.board.home(i);
+            let sp = &self.sprites[i];
+            let (x, y) = ((hx * self.s).round() as i32 - sp.m, (hy * self.s).round() as i32 - sp.m + self.top());
+            sp.put(&mut out, w, h, x, y, None);
+        }
+
+        if let Some(t) = self.end {
+            let fade = (t / FADE_TIME).min(1.0);
+            let f = self.frame();
+            let (x0, y0) = ((f.left + self.edge) as usize, (f.top + self.head + self.edge) as usize);
+            for y in 0..self.ph {
+                for x in 0..self.pw {
+                    if let Some(o) = out.get_mut((y0 + y) * w as usize + x0 + x) {
+                        *o = mix(*o, self.pic[y * self.pw + x], fade);
                     }
-                    let (u, v) = ((x as f32 - x0) / scale, (y as f32 - y0) / scale);
-                    out[(y * w + x) as usize] = if u >= 0.0 && v >= 0.0 && (u as usize) < self.pw && (v as usize) < self.ph {
-                        self.pic[v as usize * self.pw + u as usize]
-                    } else {
-                        0xFFFF_FFFF
-                    };
                 }
             }
             for b in &self.confetti {
                 let (cw, ch) = ((5.0 * k) as i32, ((3.0 + 3.0 * b.spin.sin().abs()) * k) as i32);
-                for y in b.y as i32..b.y as i32 + ch {
-                    for x in b.x as i32..b.x as i32 + cw {
-                        if x >= 0 && x < w && y >= self.head && y < h {
-                            out[(y * w + x) as usize] = b.color;
-                        }
+                for y in (b.y as i32).max(0)..(b.y as i32 + ch).min(h) {
+                    for x in (b.x as i32).max(0)..(b.x as i32 + cw).min(w) {
+                        out[(y * w + x) as usize] = b.color;
                     }
                 }
             }
-            if t > FLY_TIME * 0.6 {
-                let ty = (y0 + ph + frame + 6.0 * k) as i32;
-                texts.push((2, "Hoàn thành!".into(), RECT { left: 0, top: ty, right: w, bottom: ty + (40.0 * k) as i32 }, 0xFFD166, true));
-                let (bw, bh) = ((120.0 * k) as i32, (34.0 * k) as i32);
-                let by2 = (ty + (44.0 * k) as i32).min(h - bh - (8.0 * k) as i32);
-                let r = RECT { left: w / 2 - bw / 2, top: by2, right: w / 2 + bw / 2, bottom: by2 + bh };
-                pill(&mut out, w, h, r, 0xFF06_D6A0);
-                texts.push((0, "Xong".into(), r, 0xFFFFFF, true));
-                self.btns.push((Btn::Done, r));
-            }
         }
-        // Header: title, count and buttons.
-        let pad = (10.0 * k) as i32;
-        let bh = (24.0 * k) as i32;
-        let top = (self.head - bh) / 2;
-        let mut right = w - pad;
-        for (b, label, color) in [(Btn::Leave, "Rời bàn", 0xFFFF_4D6D), (Btn::Hide, "Thu nhỏ", 0xFF6B_6377)] {
-            let bw = (78.0 * k) as i32;
-            let r = RECT { left: right - bw, top, right, bottom: top + bh };
-            pill(&mut out, w, h, r, color);
-            texts.push((1, label.into(), r, 0xFFFFFF, true));
-            self.btns.push((b, r));
-            right -= bw + pad / 2;
-        }
-        texts.push((0, self.title.clone(), RECT { left: pad, top: 0, right: right - pad, bottom: self.head }, 0xFFFFFF, false));
-        let count = format!("{placed}/{n} mảnh");
-        texts.push((1, count, RECT { left: right - (90.0 * k) as i32, top: 0, right: right - pad / 2, bottom: self.head }, 0xFFD166, false));
         self.win.buffer().copy_from_slice(&out);
-        let dc = self.win.dc();
-        for (f, text, r, color, center) in &texts {
-            let (tw, th) = win::measure_text(dc, self.fonts[*f], text, 4000);
-            let (cx, cy) = ((r.left + r.right) / 2, (r.top + r.bottom) / 2);
-            let r = if *center { RECT { left: cx - tw / 2, right: cx + tw / 2 + 2, top: cy - th / 2, bottom: cy + th / 2 + 2 } } else { RECT { top: cy - th / 2, bottom: cy + th / 2 + 2, ..*r } };
-            win::draw_text(dc, self.fonts[*f], text, r, *color);
-        }
-        // GDI leaves the alpha of the text at 0: everything here is opaque.
-        for c in self.win.buffer().iter_mut() {
-            *c |= 0xFF00_0000;
-        }
         self.win.present(self.pos.0, self.pos.1);
+        self.place_loose();
+    }
+}
+
+/// Writes `texts` (font, text, box, color, centered) into `out`, over opaque parts of it, using
+/// `win` of the same size to draw them.
+fn write_texts(win: &mut PetWindow, fonts: &[HFONT; 2], out: &mut [u32], texts: &[(usize, String, RECT, u32, bool)]) {
+    if texts.is_empty() {
+        return;
+    }
+    win.buffer().copy_from_slice(out);
+    let dc = win.dc();
+    for (f, text, r, color, center) in texts {
+        let (tw, th) = win::measure_text(dc, fonts[*f], text, 4000);
+        let (cx, cy) = ((r.left + r.right) / 2, (r.top + r.bottom) / 2);
+        let r = if *center { RECT { left: cx - tw / 2, right: cx + tw / 2 + 2, top: cy - th / 2, bottom: cy + th / 2 + 2 } } else { RECT { top: cy - th / 2, bottom: cy + th / 2 + 2, ..*r } };
+        win::draw_text(dc, fonts[*f], text, r, *color);
+    }
+    // GDI leaves the alpha of the text at 0: the alpha from before it is kept.
+    for (o, c) in out.iter_mut().zip(win.buffer().iter()) {
+        *o = (*o & 0xFF00_0000) | (c & 0x00FF_FFFF);
     }
 }
 
 impl Drop for Puzzle {
     fn drop(&mut self) {
+        self.loose.clear();
+        win::set_resize_grip(self.hwnd(), 0);
         for f in self.fonts {
             win::delete_font(f);
         }
     }
-}
-
-fn ease(t: f32) -> f32 {
-    let t = t - 1.0;
-    1.0 + 2.7 * t * t * t + 1.7 * t * t
 }
 
 fn shade(c: u32, f: f32) -> u32 {
@@ -1053,11 +1245,28 @@ mod tests {
         assert_eq!(c.state(), a.state());
     }
 
-    fn save_png(buf: &[u32], w: i32, h: i32, path: String) {
-        let img = image::RgbaImage::from_fn(w as u32, h as u32, |x, y| {
-            let c = buf[(y as i32 * w + x as i32) as usize];
-            image::Rgba([(c >> 16) as u8, (c >> 8) as u8, c as u8, 255])
-        });
+    impl Puzzle {
+        fn piece_hwnd(&self, i: usize) -> usize {
+            self.loose[i].as_ref().unwrap().win.hwnd as usize
+        }
+    }
+
+    /// The frame and the loose pieces as they lie on a 1920x1040 screen.
+    fn save_screen(p: &mut Puzzle, path: String) {
+        let mut img = image::RgbaImage::from_pixel(1920, 1040, image::Rgba([150, 180, 220, 255]));
+        let mut put = |win: &mut PetWindow, at: (i32, i32)| {
+            let (w, h) = (win.w as u32, win.h as u32);
+            let buf = win.buffer();
+            let part = image::RgbaImage::from_fn(w, h, |x, y| {
+                let c = buf[(y * w + x) as usize];
+                image::Rgba([(c >> 16) as u8, (c >> 8) as u8, c as u8, (c >> 24) as u8])
+            });
+            image::imageops::overlay(&mut img, &part, at.0 as i64, at.1 as i64);
+        };
+        put(&mut p.win, p.pos);
+        for l in p.loose.iter_mut().flatten() {
+            put(&mut l.win, l.at);
+        }
         img.save(path).unwrap();
     }
 
@@ -1081,11 +1290,35 @@ mod tests {
             p.board.apply(i, x, y, 1, 1);
         }
         p.board.pieces[10].held = Some((2, p.board.bx + 30.0, p.board.by + 200.0, 0.0));
-        p.mine = Some((11, 0.0, 0.0, p.board.bx + 220.0, p.board.by + 120.0));
+        let far = p.piece_hwnd(12);
+        let (x, y) = p.spots[12];
+        for (kind, c) in [(EvKind::LDown, (x + 9.0, y + 9.0)), (EvKind::Move, (109.0, 809.0)), (EvKind::LUp, (109.0, 809.0))] {
+            p.event(far, kind, c);
+        }
+        assert_eq!(p.spots[12], (100.0, 800.0), "a piece stays where it is put");
+        let (x, y) = p.on_screen(p.board.bx + 220.0, p.board.by + 120.0);
+        p.mine = Some((11, 0.0, 0.0, x, y));
         p.render();
-        let (w, h) = (p.win.w, p.win.h);
-        save_png(p.win.buffer(), w, h, format!("{dir}/puzzle_play.png"));
+        save_screen(&mut p, format!("{dir}/puzzle_play.png"));
         p.mine = None;
+        // Dragging the bottom-right corner in, as small as it goes.
+        let (w, h) = (p.win.w, p.win.h);
+        let f = p.frame();
+        let corner = ((p.pos.0 + f.right - 2) as f32, (p.pos.1 + f.bottom - 2) as f32);
+        let left_top = |p: &Puzzle| (p.pos.0 + p.frame().left, p.pos.1 + p.frame().top);
+        p.event(p.hwnd(), EvKind::LDown, corner);
+        for far in [300.0, 5000.0] {
+            let at = left_top(&p);
+            p.event(p.hwnd(), EvKind::Move, (corner.0 - far, corner.1 - far));
+            let t = std::time::Instant::now();
+            p.tick(0.02);
+            println!("{}x{} in {:?}", p.win.w, p.win.h, t.elapsed());
+            assert_eq!(left_top(&p), at, "the top-left corner stays");
+            assert!(p.win.w < w && p.win.h < h);
+        }
+        p.event(p.hwnd(), EvKind::LUp, corner);
+        assert_eq!(p.loose.iter().flatten().count(), p.board.pieces.len() - 8);
+        save_screen(&mut p, format!("{dir}/puzzle_small.png"));
         for i in 0..p.board.pieces.len() {
             let (x, y) = p.board.home(i);
             p.board.apply(i, x, y, 2, 1);
@@ -1095,8 +1328,8 @@ mod tests {
         for _ in 0..60 {
             p.tick(1.0 / 30.0);
         }
-        let (w, h) = (p.win.w, p.win.h);
-        save_png(p.win.buffer(), w, h, format!("{dir}/puzzle_done.png"));
+        assert!(p.loose.iter().all(Option::is_none));
+        save_screen(&mut p, format!("{dir}/puzzle_done.png"));
     }
 
     #[test]

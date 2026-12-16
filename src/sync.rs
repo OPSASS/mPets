@@ -23,6 +23,13 @@ const FX_PRANK: u8 = 6;
 const FX_GIFT: u8 = 7;
 /// Our pet punched or kicked that member's pet: it is knocked away on its own screen.
 const FX_KNOCK: u8 = 8;
+/// Our pet stands next to that member's pet and asks it to fight or kiss: what (`MEETS`
+/// index), and whether the pet asked wins. The answer, once it has started, says the same.
+const FX_MEET: u8 = 9;
+const FX_MEET_YES: u8 = 10;
+const MEETS: [pet::Social; 2] = [pet::Social::Fight, pet::Social::Kiss];
+/// Seconds an unanswered question to another pet is open.
+const ASK_TIME: f64 = 6.0;
 const PRANK_WHAT: [&str; 5] = ["nghịch chuột", "phá màn hình", "đuổi chuột", "che màn hình", "ném phân vào"];
 /// Seconds a pet's figure runs after the cursor, and carries it at most.
 const CHASE_TIME: f32 = 6.0;
@@ -40,6 +47,7 @@ pub(crate) struct Mirror {
     win: PetWindow,
     tag: NameTag,
     human: bool,
+    female: bool,
     state: Option<PetState>,
     /// Feet on screen, eased toward where the state puts them.
     x: f32,
@@ -75,6 +83,17 @@ struct Act {
     up: bool,
 }
 
+/// A fight or kiss between our pet and the pet of member `with`.
+pub(crate) struct Meet {
+    with: u8,
+    what: pet::Social,
+    /// Our pet wins the fight.
+    win: bool,
+    /// The fight is over: the loser is running off.
+    done: bool,
+    until: f64,
+}
+
 /// Keeping our pet and the room's other pets in step on every screen.
 #[derive(Default)]
 pub(crate) struct Sync {
@@ -92,6 +111,12 @@ pub(crate) struct Sync {
     pub stunt_to: Option<(u8, f64)>,
     /// Who the trick out now was shown to (0 = everyone).
     stunt_shown: u8,
+    pub meet: Option<Meet>,
+    /// How long our pet has been next to another one, and when that may set them off again.
+    close_t: f32,
+    meet_at: f64,
+    /// Who our pet asked to fight or kiss, and when.
+    asked: Option<(u8, f64)>,
 }
 
 fn trick_code(st: pet::Stunt) -> Option<u8> {
@@ -113,6 +138,12 @@ fn mirror_hands(m: &Mirror) -> (f32, f32) {
     let (bw, bh) = m.ch.body_px();
     let dir = if m.state.is_some_and(|s| s.yaw.cos() < 0.0) { -1.0 } else { 1.0 };
     (m.x + dir * bw * 0.3, m.y - bh * 0.25)
+}
+
+/// Another computer's pet as ours sees it.
+fn buddy_of(m: &Mirror, social: Option<pet::Social>) -> pet::Buddy {
+    let left = m.state.is_some_and(|s| s.yaw.cos() < 0.0);
+    pet::Buddy { x: m.x, y: m.y, half_w: m.ch.body_px().0 / 2.0, toy: None, facing: if left { -1.0 } else { 1.0 }, human: m.human, female: m.female, social }
 }
 
 fn unit(area: RECT, p: (f32, f32)) -> (f32, f32) {
@@ -203,7 +234,7 @@ impl App {
         let old = self.net.sync.mirrors.remove(&from);
         let (x, y, state, held) = old.as_ref().map_or((0.0, 0.0, None, None), |m| (m.x, m.y, m.state, m.held));
         let tag = NameTag::new(&who, 0x8E6BD9, self.win.dpi_scale());
-        let mut m = Mirror { ch, win, tag, human, state, x, y, last: None, pos: (i32::MIN, 0), shown: true, drag: None, giant: None, held, speech: crate::speech::Speech::new(self.win.dpi_scale()), act: None, own_giant: false };
+        let mut m = Mirror { ch, win, tag, human, female: l.female, state, x, y, last: None, pos: (i32::MIN, 0), shown: true, drag: None, giant: None, held, speech: crate::speech::Speech::new(self.win.dpi_scale()), act: None, own_giant: false };
         m.win.set_visible(false);
         m.tag.show(false);
         m.shown = false;
@@ -275,7 +306,15 @@ impl App {
             }
             return;
         }
-        if hidden || !m.shown {
+        if let (Some(&c @ (FX_MEET | FX_MEET_YES)), Some(&i), Some(&win)) = (d.first(), d.get(1), d.get(2)) {
+            let shown = m.shown;
+            if let Some(&what) = MEETS.get(i as usize).filter(|_| shown && !hidden) {
+                self.meet_answer(from, what, win == 1, c == FX_MEET);
+            }
+            return;
+        }
+        // Its pet may be out of its place, gone to fetch flowers.
+        if hidden || !(m.shown || d.first() == Some(&FX_LEAVE)) {
             return;
         }
         let mid = (area.left + area.right) as f32 / 2.0;
@@ -410,7 +449,8 @@ impl App {
 
     /// Our pet's trick shows on the other screens; here it holds the pose until the hand is
     /// due back.
-    pub(crate) fn send_stunt(&mut self, st: pet::Stunt, hold: f32) {
+    /// `busy`: seconds our pet is at it in all.
+    pub(crate) fn send_stunt(&mut self, st: pet::Stunt, hold: f32, busy: f32) {
         let Some(lan) = &self.net.lan else { return };
         let now = self.now();
         let to = self.net.sync.stunt_to.take().filter(|t| now - t.1 < 5.0).map_or(0, |t| t.0);
@@ -421,7 +461,7 @@ impl App {
         let Some(code) = trick_code(st) else { return };
         lan.effect_to(to, vec![FX_GIANT, code, (hold * 10.0).clamp(0.0, 255.0) as u8]);
         self.net.sync.stunt_shown = to;
-        self.net.sync.stunt_end = Some(now + hold as f64 + 1.5);
+        self.net.sync.stunt_end = Some(now + busy as f64 + 1.5);
         self.net.sync.sent = None;
     }
 
@@ -511,6 +551,7 @@ impl App {
         }
         self.sync_held();
         self.greet_tick(now);
+        self.meet_tick(dt, now);
         let area = self.home_area();
         let ease = 1.0 - (-dt * 14.0).exp();
         let k = self.win.dpi_scale();
@@ -610,8 +651,10 @@ impl App {
             return;
         }
         let Some(m) = self.net.sync.mirrors.get(&id).filter(|m| m.shown && m.act.is_none()) else { return };
-        let Some(s) = m.state else { return };
-        let buddy = pet::Buddy { x: m.x, y: m.y, half_w: m.ch.body_px().0 / 2.0, toy: None, facing: if s.yaw.cos() < 0.0 { -1.0 } else { 1.0 }, human: m.human, female: false, social: Some(pet::Social::Wave) };
+        if m.state.is_none() {
+            return;
+        }
+        let buddy = buddy_of(m, Some(pet::Social::Wave));
         if started {
             if self.pet.social() == Some(pet::Social::Wave) {
                 self.pet.buddy = Some(buddy);
@@ -627,11 +670,97 @@ impl App {
         }
     }
 
+    /// Our pet may start something with another one now.
+    fn free_to_meet(&self) -> bool {
+        let p = &self.pet;
+        self.net.sync.meet.is_none() && p.at_ease() && p.visible() && !self.hidden && self.giant.is_none()
+    }
+
+    /// Two pets of the room next to each other: animals growl and fight, a man kisses a woman.
+    /// One asks, the other starts and answers, so both do it or neither.
+    fn meet_tick(&mut self, dt: f32, now: f64) {
+        if let Some(mt) = &mut self.net.sync.meet {
+            let m = self.net.sync.mirrors.get(&mt.with).filter(|m| m.shown);
+            match (m, self.pet.social()) {
+                (Some(m), Some(_)) if now < mt.until => self.pet.buddy = Some(buddy_of(m, Some(mt.what))),
+                (Some(_), None) if mt.what == pet::Social::Fight && !mt.done && self.pet.activity == pet::Activity::None && self.pet.calm() => {
+                    // One gives up and runs off; the other is pleased with itself.
+                    mt.done = true;
+                    if mt.win {
+                        self.pet.set_happy(1.5);
+                    } else {
+                        self.pet.start_social(pet::Social::Flee, &mut self.props, &mut self.mis);
+                    }
+                }
+                _ => {
+                    if self.pet.social().is_some() {
+                        self.pet.end_activity(&mut self.props, &mut self.mis);
+                    }
+                    self.net.sync.meet = None;
+                }
+            }
+            return;
+        }
+        // Put there by someone: no waiting.
+        if self.pet.mode == Mode::Drag || self.net.sync.mirrors.values().any(|m| m.drag.is_some()) {
+            self.net.sync.meet_at = 0.0;
+        }
+        let near = if self.free_to_meet() {
+            let ready = |m: &&Mirror| m.shown && m.act.is_none() && m.drag.is_none() && m.giant.is_none();
+            self.net.sync.mirrors.iter().filter(|(_, m)| ready(m)).find_map(|(id, m)| Some((*id, self.pet.drawn_to(&buddy_of(m, None))?)))
+        } else {
+            None
+        };
+        let s = &mut self.net.sync;
+        let Some((id, what)) = near else {
+            s.close_t = 0.0;
+            return;
+        };
+        s.close_t += dt;
+        if s.close_t < CLOSE_TIME || now < s.meet_at {
+            return;
+        }
+        s.meet_at = now + ASK_TIME;
+        s.asked = Some((id, now));
+        let win = self.rng.chance(0.5);
+        self.send_meet(FX_MEET, id, what, win);
+    }
+
+    fn send_meet(&self, code: u8, to: u8, what: pet::Social, win: bool) {
+        if let (Some(lan), Some(i)) = (&self.net.lan, MEETS.iter().position(|w| *w == what)) {
+            lan.effect_to(to, vec![code, i as u8, win as u8]);
+        }
+    }
+
+    /// The pet of member `from` asks ours to fight or kiss (`asks`), or has agreed to.
+    /// `win`: the pet that was asked wins.
+    fn meet_answer(&mut self, from: u8, what: pet::Social, win: bool, asks: bool) {
+        let now = self.now();
+        let me = self.net.lan.as_ref().map_or(0, |l| l.me);
+        let pending = self.net.sync.asked.is_some_and(|(id, t)| id == from && now - t < ASK_TIME);
+        // Both asked at once: the question of the lower id counts.
+        if (asks && pending && me < from) || (!asks && !pending) || !self.free_to_meet() {
+            return;
+        }
+        let Some(m) = self.net.sync.mirrors.get(&from) else { return };
+        self.pet.buddy = Some(buddy_of(m, Some(what)));
+        self.pet.start_social(what, &mut self.props, &mut self.mis);
+        let s = &mut self.net.sync;
+        s.asked = None;
+        s.close_t = 0.0;
+        s.meet_at = now + self.rng.range(60.0, 120.0) as f64;
+        s.meet = Some(Meet { with: from, what, win: win == asks, done: false, until: now + 25.0 });
+        if asks {
+            self.send_meet(FX_MEET_YES, from, what, win);
+        }
+    }
+
     /// The other pets need drawing often while they move or hold out a hand.
     pub(crate) fn mirrors_busy(&self) -> bool {
         let area = self.home_area();
         self.net.sync.mirrors.values().any(|m| {
             m.act.is_some()
+                || self.net.sync.meet.is_some()
                 || m.giant.is_some()
                 || m.speech.active()
                 || m.state.is_some_and(|s| {
@@ -657,7 +786,7 @@ impl App {
         let k = self.win.dpi_scale();
         let area = self.home_area();
         for m in self.net.sync.mirrors.values_mut() {
-            let visible = !hidden && m.state.is_some_and(|s| s.visible);
+            let visible = !hidden && m.state.is_some_and(|s| s.visible) && !m.giant.as_ref().is_some_and(|g| g.away());
             if visible != m.shown {
                 m.shown = visible;
                 m.win.set_visible(visible);

@@ -69,16 +69,26 @@ pub struct Ev {
 }
 
 thread_local!(static EVENTS: RefCell<Vec<Ev>> = const { RefCell::new(Vec::new()) });
-// Windows whose edges resize them: (window, width of the band along the edges).
-thread_local!(static GRIPS: RefCell<Vec<(usize, i32)>> = const { RefCell::new(Vec::new()) });
+// Windows whose edges resize them: (window, width of the band along the edges, the part of the
+// window those edges belong to when it is not all of it).
+thread_local!(static GRIPS: RefCell<Vec<(usize, i32, Option<RECT>)>> = const { RefCell::new(Vec::new()) });
 
 /// Shows resize arrows along the edges of `hwnd` (a band `px` wide; 0 stops it).
 pub fn set_resize_grip(hwnd: usize, px: i32) {
+    set_grip(hwnd, px, None);
+}
+
+/// `set_resize_grip` along the edges of `frame`, a part of a see-through window.
+pub fn set_resize_frame(hwnd: usize, px: i32, frame: RECT) {
+    set_grip(hwnd, px, Some(frame));
+}
+
+fn set_grip(hwnd: usize, px: i32, frame: Option<RECT>) {
     GRIPS.with(|g| {
         let mut g = g.borrow_mut();
         g.retain(|e| e.0 != hwnd);
         if px > 0 {
-            g.push((hwnd, px));
+            g.push((hwnd, px, frame));
         }
     });
 }
@@ -92,9 +102,14 @@ pub fn resize_zone(x: i32, y: i32, w: i32, h: i32, grip: i32) -> (bool, bool, bo
 
 /// The resize arrow for the cursor over `hwnd`, if it is on a resizing edge.
 fn resize_cursor(hwnd: HWND) -> Option<windows_sys::core::PCWSTR> {
-    let grip = GRIPS.with(|g| g.borrow().iter().find(|e| e.0 == hwnd as usize).map(|e| e.1))?;
+    let (grip, frame) = GRIPS.with(|g| g.borrow().iter().find(|e| e.0 == hwnd as usize).map(|e| (e.1, e.2)))?;
     let (c, r) = (cursor(), window_rect(hwnd as usize));
-    let (l, rt, t, b) = resize_zone(c.0 as i32 - r.left, c.1 as i32 - r.top, r.right - r.left, r.bottom - r.top, grip);
+    let f = frame.unwrap_or(RECT { left: 0, top: 0, right: r.right - r.left, bottom: r.bottom - r.top });
+    let (x, y, w, h) = (c.0 as i32 - r.left - f.left, c.1 as i32 - r.top - f.top, f.right - f.left, f.bottom - f.top);
+    if x < 0 || y < 0 || x >= w || y >= h {
+        return None;
+    }
+    let (l, rt, t, b) = resize_zone(x, y, w, h, grip);
     match (l || rt, t || b) {
         (true, true) if (l && t) || (rt && b) => Some(IDC_SIZENWSE),
         (true, true) => Some(IDC_SIZENESW),
@@ -1106,6 +1121,11 @@ pub fn is_above(a: usize, b: usize) -> bool {
 /// Shows (without taking focus) or hides a window.
 pub fn show_window(hwnd: usize, show: bool) {
     unsafe { ShowWindow(hwnd as HWND, if show { SW_SHOWNOACTIVATE } else { SW_HIDE }) };
+}
+
+/// Keeps `hwnd` above `owner`; it is also destroyed with it.
+pub fn set_owner(hwnd: usize, owner: usize) {
+    unsafe { windows_sys::Win32::UI::WindowsAndMessaging::SetWindowLongPtrW(hwnd as HWND, windows_sys::Win32::UI::WindowsAndMessaging::GWLP_HWNDPARENT, owner as isize) };
 }
 
 /// Asks a window to close.

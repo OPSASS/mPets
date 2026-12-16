@@ -317,6 +317,8 @@ mod cmd {
     pub const GROUP_EXERCISE: u32 = 106;
     /// Things to do with another pet in the LAN room.
     pub const GROUP_FRIEND: u32 = 109;
+    /// The room's jigsaw.
+    pub const GROUP_PUZZLE: u32 = 176;
     pub const SUMMON: u32 = 20;
     pub const CHASE: u32 = 21;
     pub const STEAL: u32 = 22;
@@ -369,6 +371,10 @@ struct App {
     social_cd: f32,
     /// Both pets are in a fight that still needs a winner.
     fighting: bool,
+    /// How long the two pets have been next to each other, and the wait until that sets them
+    /// off again (none right after the user put one there).
+    close_t: f32,
+    close_cd: f32,
     cfg: Config,
     rng: Rng,
     props: Props,
@@ -550,14 +556,21 @@ fn stunt_shoulder(ch: &Character, human: bool, st: pet::Stunt, p: (f32, f32), to
     let (bw, bh) = ch.body_px();
     let (px, py) = p;
     let at = |(x, y): (f32, f32)| (px + toward * x, py - y);
+    // A photo whose arms do not move keeps them down: the arm leaves from the shoulder, never
+    // from a leg or a coat tail taken for the hand.
+    let shoulder = human.then(|| ch.shoulder());
+    let low = |y: f32| shoulder.is_some_and(|s| y < s.1 - bh * 0.15);
     match (st, human) {
         (pet::Stunt::Throw, _) => (px + toward * bw * 0.3, py - bh * 0.55),
         (pet::Stunt::Foot, true) => ch.leg_from.map_or((px + toward * bh * 0.12, py - bh * 0.3), at),
         (pet::Stunt::Foot, false) => (px, py - bh * 0.35),
-        _ => ch.reach_from.map_or_else(
+        _ => ch.reach_from.filter(|p| !low(p.1)).map_or_else(
             || {
                 // A pixel back from the tip, so the arm's thin end hides under the pet's hand.
                 let (hx, hy) = ch.hand_tip(Key::Reach);
+                if let Some(s) = shoulder.filter(|_| low(hy)) {
+                    return at(s);
+                }
                 let back = ch.scale as f32;
                 (px + toward * (hx - back), py - hy + back)
             },
@@ -566,13 +579,15 @@ fn stunt_shoulder(ch: &Character, human: bool, st: pet::Stunt, p: (f32, f32), to
     }
 }
 
+/// Seconds two pets stand side by side before they fight or kiss.
+const CLOSE_TIME: f32 = 1.0;
+
 /// The giant limb (or, for the bouquet, the zoomed head) a pet with feet at `p` holds out at
 /// the viewer for trick `st`, toward `toward`.
 fn make_giant(ch: &Character, human: bool, st: pet::Stunt, p: (f32, f32), toward: f32, area: RECT, hold: f32) -> giant::Giant {
-    // An animal brings the bouquet in its mouth; a person holds it out in a giant hand.
+    // An animal runs to get the bouquet and brings it in its mouth; a person holds it out in a giant hand.
     if st == pet::Stunt::Flowers && !human {
-        let head = (p.0, p.1 - ch.body_px().1 * 0.75);
-        return giant::Giant::head(&ch.face(), area, head, hold, ch.scale);
+        return giant::Giant::fetch(ch, area, p, hold, false);
     }
     let shoulder = stunt_shoulder(ch, human, st, p, toward);
     let (skin, sleeve) = limb_colors(ch, human, st);
@@ -837,6 +852,8 @@ impl App {
             friend: None,
             social_cd: 20.0,
             fighting: false,
+            close_t: 0.0,
+            close_cd: 0.0,
             cfg,
             rng,
             props: Props::new(),
@@ -991,8 +1008,9 @@ impl App {
         let toy_of = |p: &Props| p.ball.as_ref().map(|t| (t.x, t.y, t.grounded() && !t.held)).or(p.toy.as_ref().map(|t| (t.x, t.y, false)));
         let dot = self.props.laser.as_ref().and_then(|l| l.dot).map(|(x, y)| (x, y, false));
         let (toy_a, toy_b) = (dot.or(toy_of(&self.props)), toy_of(&f.props));
-        // A pet waving at a pet of the room keeps that one as its buddy (see `greet_tick`).
-        if a.social() != Some(Social::Wave) {
+        // A pet busy with a pet of the room keeps that one as its buddy (see `greet_tick` and
+        // `meet_tick`).
+        if a.social() != Some(Social::Wave) && self.net.sync.meet.is_none() {
             a.buddy = Some(pet::Buddy::of(b, toy_b));
         }
         b.buddy = Some(pet::Buddy::of(a, toy_a));
@@ -1023,6 +1041,21 @@ impl App {
                 win.set_happy(1.5);
                 lose.start_social(Social::Flee, &mut self.props, &mut self.mis);
             }
+            return;
+        }
+        // Side by side: two animals growl and fight, a man kisses a woman.
+        if a.mode == Mode::Drag || b.mode == Mode::Drag {
+            self.close_cd = 0.0;
+        }
+        self.close_cd -= dt;
+        let pull = a.drawn_to(&pet::Buddy::of(b, None)).filter(|_| a.at_ease() && b.at_ease());
+        self.close_t = if pull.is_some() { self.close_t + dt } else { 0.0 };
+        if let Some(s) = pull.filter(|_| self.close_t > CLOSE_TIME && self.close_cd <= 0.0) {
+            self.close_cd = self.rng.range(60.0, 120.0);
+            self.social_cd = self.social_cd.max(25.0);
+            self.fighting = s == Social::Fight;
+            a.start_social(s, &mut self.props, &mut self.mis);
+            b.start_social(s, &mut f.props, &mut self.mis);
             return;
         }
         self.social_cd -= dt;
@@ -2763,7 +2796,7 @@ impl App {
         }
 
         // The pet itself; when it sits in furniture it is drawn lower and cut off at the floor.
-        let visible = self.pet.visible();
+        let visible = self.pet.visible() && !self.giant.as_ref().is_some_and(|g| g.away());
         if visible != self.pet_shown {
             self.pet_shown = visible;
             self.win.set_visible(visible);
@@ -2986,6 +3019,11 @@ impl App {
         s
     }
 
+    /// Whether we are in a room, the server having let us in.
+    fn in_room(&self) -> bool {
+        self.net.lan.as_ref().is_some_and(|l| l.me != 0)
+    }
+
     /// Bubbles for one menu level: `None` = the group bubbles, `Some(group)` = that group's actions.
     fn bubble_items(&self, group: Option<u32>) -> Vec<BubbleItem> {
         let p = &self.pet;
@@ -3012,6 +3050,7 @@ impl App {
                 item(cmd::GROUP_POSE, mini(Key::Sit), true, 0xFF7C_E38B),
                 item(cmd::GROUP_EMOTE, Icon::Rows(scene::emote_rows(Emote::Happy)), true, 0xFFFF_D25A),
                 item(cmd::GROUP_FRIEND, Icon::Rows(bubble::ICON_FRIENDS), true, 0xFF8E_6BD9),
+                item(cmd::GROUP_PUZZLE, Icon::Rows(bubble::ICON_PUZZLE), self.in_room(), if self.net.puzzle.is_some() { 0xFFFF_B703 } else { 0xFF5A_A9E6 }),
                 item(cmd::SHOP, Icon::Rows(shop::ICON), true, 0xFFFF_D25A),
                 item(cmd::SETTINGS, Icon::Rows(bubble::ICON_GEAR), true, 0xFF9A_A0A6),
             ]
@@ -3097,6 +3136,11 @@ impl App {
             }
             Some(cmd::GROUP_FRIEND) => {
                 let mut v = self.friend_items();
+                v.push(back());
+                v
+            }
+            Some(cmd::GROUP_PUZZLE) => {
+                let mut v = self.puzzle_items();
                 v.push(back());
                 v
             }
@@ -3209,6 +3253,8 @@ impl App {
             }
             cmd::GROUP_EMOTE => "Biểu cảm",
             cmd::GROUP_FRIEND => "Tương tác với pet của bạn trong phòng",
+            cmd::GROUP_PUZZLE if !self.in_room() => "Ghép hình chỉ chơi được khi đã vào phòng",
+            cmd::GROUP_PUZZLE => "Ghép hình cùng cả phòng",
             cmd::SHOP => "Cửa hàng",
             cmd::SETTINGS => "Cài đặt",
             cmd::FEED if human => return format!("Cho ăn, tốn {} xu", needs::FOOD_PRICE),
@@ -3413,7 +3459,7 @@ impl App {
                     }
                 }
             }
-            cmd::GROUP_CARE | cmd::GROUP_CALM | cmd::GROUP_EMOTE | cmd::GROUP_POSE | cmd::GROUP_GAMES | cmd::GROUP_PLAY | cmd::GROUP_EXERCISE | cmd::GROUP_TRICKS | cmd::GROUP_GESTURES => {
+            cmd::GROUP_CARE | cmd::GROUP_CALM | cmd::GROUP_EMOTE | cmd::GROUP_POSE | cmd::GROUP_GAMES | cmd::GROUP_PLAY | cmd::GROUP_EXERCISE | cmd::GROUP_TRICKS | cmd::GROUP_GESTURES | cmd::GROUP_PUZZLE => {
                 self.show_bubble_level(Some(id))
             }
             cmd::BACK => self.show_bubble_level(None),
@@ -3958,11 +4004,16 @@ impl App {
         let toward = if self.pet.x < mid { 1.0 } else { -1.0 };
         let shoulder = stunt_shoulder(&self.ch, self.pet.human, st, (self.pet.x, self.pet.y), toward);
         let hold = if user { pet::STUNT_HOLD_USER } else { pet::STUNT_HOLD };
-        self.pet.act_stunt(st, toward, hold);
+        let fetches = st == pet::Stunt::Flowers && !self.pet.human;
+        let busy = if fetches { hold + giant::FETCH + giant::RUN_HOME } else { hold };
+        self.pet.act_stunt(st, toward, busy);
         // With pets of other computers shown here, the trick lands on their screens instead:
         // here the pet only strikes the pose.
         if self.synced() {
-            self.send_stunt(st, hold);
+            self.send_stunt(st, hold, busy);
+            if fetches {
+                self.giant = Some(giant::Giant::fetch(&self.ch, area, (self.pet.x, self.pet.y), hold, true));
+            }
             if let Some(l) = stunt_line(st) {
                 self.pet_says(l.into());
             }

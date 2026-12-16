@@ -1354,3 +1354,40 @@ fn the_pet_sits_under_the_theater_while_it_is_open() {
     s.run(1.0, |_, _, _, _| {});
     assert_eq!(s.pet.activity, Activity::None, "stops when the theater closes");
 }
+
+/// Two people next to each other: he kisses her, and both stop by themselves.
+#[test]
+fn a_man_kisses_the_woman_beside_him() {
+    let mut s = Sim::new(true);
+    let floor = s.world.surfaces.iter().find(|f| f.hwnd == 0).copied().unwrap();
+    let mut b = Pet::new(0.0, 0.0);
+    b.companion = true;
+    b.human = true;
+    b.set_body(60.0, 110.0);
+    b.put_on(floor, s.pet.x + 50.0);
+    assert_eq!(s.pet.drawn_to(&Buddy::of(&b, None)), None, "two men");
+    b.female = true;
+    assert_eq!(s.pet.drawn_to(&Buddy::of(&b, None)), Some(Social::Kiss));
+    b.human = false;
+    assert_eq!(s.pet.drawn_to(&Buddy::of(&b, None)), None, "a person and an animal");
+    b.human = true;
+    b.put_on(floor, s.pet.x + 400.0);
+    assert_eq!(s.pet.drawn_to(&Buddy::of(&b, None)), None, "too far");
+    b.put_on(floor, s.pet.x + 70.0);
+    let mut bp = Props::new();
+    bp.s = 5.0;
+    s.pet.start_social(Social::Kiss, &mut s.props, &mut s.mis);
+    b.start_social(Social::Kiss, &mut bp, &mut s.mis);
+    let (mut shy, mut hearts, mut t) = (false, false, 0.0);
+    while t < 16.0 && (s.pet.social().is_some() || b.social().is_some()) {
+        s.pet.buddy = Some(Buddy::of(&b, None));
+        b.buddy = Some(Buddy::of(&s.pet, None));
+        s.pet.update(0.05, &s.inp, &s.world, &mut s.props, &mut s.mis, &mut s.rng);
+        b.update(0.05, &s.inp, &s.world, &mut bp, &mut s.mis, &mut s.rng);
+        shy |= b.key() == Key::Shy;
+        hearts |= s.pet.particles.iter().any(|p| p.glyph == Glyph::Heart);
+        t += 0.05;
+    }
+    assert!(t < 12.0, "the kiss ends by itself");
+    assert!(shy && hearts);
+}

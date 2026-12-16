@@ -1073,6 +1073,8 @@ impl App {
             LAN_LEAVE => return "Rời phòng".into(),
             LAN_STEER if self.pet.manual => return "Đang tự điều khiển pet, bấm để pet tự đi lại".into(),
             LAN_STEER => return "Tự điều khiển pet bằng phím mũi tên".into(),
+            LAN_PUZZLE_SHOW => return "Mở lại bức đang ghép".into(),
+            c if (LAN_PUZZLE..LAN_PUZZLE + PUZZLE_LABELS.len() as u32).contains(&c) => return PUZZLE_LABELS[(c - LAN_PUZZLE) as usize].into(),
             _ => {}
         }
         let Some(lan) = &self.net.lan else { return String::new() };
@@ -1094,6 +1096,17 @@ impl App {
             A_CHAT => format!("Nhắn tin cho {who}"),
             _ => String::new(),
         }
+    }
+
+    /// Bubbles of the jigsaw: back to the one put away, or a new picture cut in so many pieces.
+    pub(crate) fn puzzle_items(&self) -> Vec<bubble::BubbleItem> {
+        let item = |id: u32, icon: &'static [&'static str], color: u32| bubble::BubbleItem { id, icon: Icon::Rows(icon), enabled: true, color };
+        let mut v = Vec::new();
+        if self.net.puzzle.is_some() {
+            v.push(item(LAN_PUZZLE_SHOW, bubble::ICON_PUZZLE, 0xFFFF_B703));
+        }
+        v.extend(bubble::ICON_PIECES.iter().zip([0xFF7C_E38B, 0xFF5A_A9E6, 0xFFF4_A259, 0xFFFF_7EB6]).enumerate().map(|(i, (icon, color))| item(LAN_PUZZLE + i as u32, icon, color)));
+        v
     }
 
     /// Bubbles for the picked pet: pet, heart, feed, bath, bed, ball, steer, pranks, flowers, chat.
@@ -1779,10 +1792,10 @@ impl App {
             }
             return true;
         }
-        if let Some(p) = self.net.puzzle.as_mut().filter(|p| p.hwnd() == hwnd) {
-            match p.event(kind, c) {
+        if let Some(p) = self.net.puzzle.as_mut().filter(|p| p.owns(hwnd)) {
+            match p.event(hwnd, kind, c) {
                 puzzle::Ui::Close => self.close_puzzle(),
-                puzzle::Ui::Hide => self.pet_says("Bức ghép hình vẫn chờ đó, mở lại trong menu phòng nhé.".into()),
+                puzzle::Ui::Hide => self.pet_says("Bức ghép hình vẫn chờ đó, mở lại bằng bong bóng Ghép hình nhé.".into()),
                 puzzle::Ui::None => {}
             }
             return true;

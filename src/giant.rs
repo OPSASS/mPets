@@ -1,3 +1,4 @@
+use crate::character::{Character, Key};
 use crate::rng::Rng;
 use crate::win::{EvKind, PetWindow, WinKind};
 use windows_sys::Win32::Foundation::RECT;
@@ -67,16 +68,231 @@ pub enum Show {
     Paw(Gesture),
     /// A bouquet of flowers.
     Flowers,
-    /// The pet's own head, face on, a bouquet in its mouth (see `Giant::head`).
-    Head,
+}
+
+/// Seconds an animal runs off into the distance, picks up the bouquet there, and runs back.
+const RUN_OUT: f32 = 1.3;
+const PICK_UP: f32 = 0.7;
+const RUN_BACK: f32 = 1.5;
+/// Seconds it takes before the bouquet is held out.
+pub const FETCH: f32 = RUN_OUT + PICK_UP + RUN_BACK;
+/// Seconds it then takes to run back to its place.
+pub const RUN_HOME: f32 = 1.0;
+/// Size of the pet in the distance, next to its own.
+const FAR: f32 = 0.4;
+/// Size of the bouquet in its mouth, next to the height of its body.
+const BUNCH: f32 = 0.75;
+
+/// Frames of the running pet.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Pace {
+    Run0,
+    Run1,
+    Sniff,
+    Stand,
+    Happy,
+}
+
+const PACES: [Key; 5] = [Key::Run0, Key::Run1, Key::Crouch, Key::Stand, Key::Happy];
+
+/// Feet of a running pet on screen, how much bigger than itself it is drawn, its frame, the
+/// way it faces (`Fetch::frames`), and whether it has the bouquet.
+#[derive(Clone, Copy, PartialEq)]
+struct Step {
+    at: P,
+    scale: f32,
+    pace: Pace,
+    way: usize,
+    has: bool,
+}
+
+/// An animal off to get its bouquet: it runs away from the viewer, smaller and smaller, takes
+/// the flowers in its mouth and runs back, growing until it is at the glass, and holds them out.
+/// Then it runs home, back to its own size.
+struct Fetch {
+    win: PetWindow,
+    flowers: PetWindow,
+    /// Frames of `PACES` running away, running back, then running home, `fw` x `fh` px each.
+    frames: Vec<Vec<u32>>,
+    fw: usize,
+    fh: usize,
+    /// Mouth in each frame running back, px from the feet.
+    mouths: [P; 5],
+    bunch: Bunch,
+    area: RECT,
+    body_h: f32,
+    home: P,
+    far: P,
+    near: P,
+    near_scale: f32,
+    /// Ways it runs out and back.
+    dirs: (f32, f32),
+    t: f32,
+    /// Running home: from where, how big, and since when.
+    going: Option<(P, f32, f32)>,
+    drawn: Option<Step>,
+}
+
+/// The bouquet upright, on a square of `n` px, and the tip of its cone.
+struct Bunch {
+    px: Vec<u32>,
+    n: usize,
+    tip: P,
+}
+
+impl Bunch {
+    fn new() -> Bunch {
+        let n = 96usize;
+        let mut c = Canvas::new(n, n, 0.9);
+        let tip = flowers(&mut c, (n as f32 / 2.0, n as f32 / 2.0), 80.0);
+        Bunch { px: c.px, n, tip }
+    }
+
+    /// Draws it into `out` (`w` px wide), `k` times its size, turned `a` about its tip at `at`.
+    fn draw(&self, out: &mut [u32], w: usize, at: P, k: f32, a: f32) {
+        let (sn, cs) = a.sin_cos();
+        let r = self.n as f32 * 1.1 * k;
+        let h = out.len() / w.max(1);
+        let span = |c: f32, hi: usize| ((c - r).max(0.0) as usize, ((c + r).max(0.0) as usize).min(hi));
+        let ((x0, x1), (y0, y1)) = (span(at.0, w), span(at.1, h));
+        for y in y0..y1 {
+            for x in x0..x1 {
+                let (dx, dy) = ((x as f32 + 0.5 - at.0) / k, (y as f32 + 0.5 - at.1) / k);
+                let src = nearest(&self.px, self.n, self.n, self.tip.0 + dx * cs + dy * sn, self.tip.1 - dx * sn + dy * cs);
+                if src != 0 {
+                    let o = &mut out[y * w + x];
+                    *o = over(*o, src);
+                }
+            }
+        }
+    }
+}
+
+impl Fetch {
+    /// `home`: the pet's feet. `near`: its feet once at the glass, `near_h` px tall; none when
+    /// it only comes back to where it was. `toward`: the side it runs off to.
+    fn new(ch: &Character, area: RECT, home: P, near: Option<(P, f32)>, toward: f32) -> Fetch {
+        let (aw, ah) = ((area.right - area.left) as f32, (area.bottom - area.top) as f32);
+        let body_h = ch.body_px().1;
+        let far_y = (home.1 - ah * 0.3).max(area.top as f32 + ah * 0.3).min(home.1);
+        let far = (area.left as f32 + aw * (0.5 + toward * 0.3), far_y);
+        let (near, near_scale) = near.map_or((home, 1.0), |(p, h)| (p, h / body_h.max(1.0)));
+        let back = if near.0 < far.0 { -1.0 } else { 1.0 };
+        let (fw, fh) = ch.window_size();
+        let mut frames = Vec::new();
+        let homeward = if home.0 < near.0 { -1.0 } else { 1.0 };
+        for (dir, deep) in [(toward, -0.9f32), (back, 0.9), (homeward, -0.5)] {
+            let view = ch.view_of(deep.atan2(dir));
+            for key in PACES {
+                let mut px = vec![0; fw * fh];
+                ch.compose(&mut px, fw, fh, key, view, &[], 0);
+                frames.push(px);
+            }
+        }
+        let mouths = PACES.map(|key| ch.muzzle(key, back, 0.9f32.atan2(back)));
+        Fetch { win: PetWindow::create(WinKind::Pet), flowers: PetWindow::create(WinKind::Pet), frames, fw, fh, mouths, bunch: Bunch::new(), area, body_h, home, far, near, near_scale, dirs: (toward, back), t: 0.0, going: None, drawn: None }
+    }
+
+    fn step(&self) -> Step {
+        let run = if (self.t * 9.0) as usize % 2 == 0 { Pace::Run0 } else { Pace::Run1 };
+        // Sizes go as one over the distance, so it shoots up as it nears the viewer.
+        let go = |a: P, sa: f32, b: P, sb: f32, u: f32| {
+            let scale = 1.0 / (1.0 / sa + (1.0 / sb - 1.0 / sa) * u);
+            let v = if (sb - sa).abs() < 1e-3 { u } else { (scale - sa) / (sb - sa) };
+            ((a.0 + (b.0 - a.0) * v, a.1 + (b.1 - a.1) * v), scale)
+        };
+        if let Some((from, size, since)) = self.going {
+            let (at, scale) = go(from, size, self.home, 1.0, ((self.t - since) / RUN_HOME).min(1.0));
+            return Step { at, scale, pace: run, way: 2, has: false };
+        }
+        if self.t < RUN_OUT {
+            let (at, scale) = go(self.home, 1.0, self.far, FAR, self.t / RUN_OUT);
+            Step { at, scale, pace: run, way: 0, has: false }
+        } else if self.t < RUN_OUT + PICK_UP {
+            let has = self.t >= RUN_OUT + PICK_UP * 0.6;
+            Step { at: self.far, scale: FAR, pace: if has { Pace::Happy } else { Pace::Sniff }, way: has as usize, has }
+        } else if self.t < FETCH {
+            let (at, scale) = go(self.far, FAR, self.near, self.near_scale, (self.t - RUN_OUT - PICK_UP) / RUN_BACK);
+            Step { at, scale, pace: run, way: 1, has: true }
+        } else {
+            let pace = if (self.t * 2.0) as usize % 2 == 0 { Pace::Happy } else { Pace::Stand };
+            Step { at: self.near, scale: self.near_scale, pace, way: 1, has: true }
+        }
+    }
+
+    /// Off home from wherever it is.
+    fn go_home(&mut self) {
+        if self.going.is_none() {
+            let st = self.step();
+            self.going = Some((st.at, st.scale, self.t));
+            self.flowers.set_visible(false);
+        }
+    }
+
+    /// Moves it along and draws it, holding the bouquet out for `hold` s; false once home.
+    fn tick(&mut self, dt: f32, hold: f32) -> bool {
+        let first = self.t == 0.0;
+        self.t += dt;
+        if self.t >= FETCH + hold {
+            self.go_home();
+        }
+        if self.going.is_some_and(|(at, _, since)| at == self.home || self.t - since >= RUN_HOME) {
+            return false;
+        }
+        let st = self.step();
+        if self.drawn == Some(st) {
+            return true;
+        }
+        self.drawn = Some(st);
+        let k = self.body_h * BUNCH / self.bunch.n as f32;
+        if first {
+            // The bouquet waits on the ground in the distance, leaning over.
+            let n = (self.body_h * BUNCH * FAR * 1.6).ceil().max(8.0);
+            self.flowers.resize(n as i32, n as i32);
+            let a = self.dirs.0 * 0.5;
+            let buf = self.flowers.buffer();
+            buf.fill(0);
+            self.bunch.draw(buf, n as usize, (n / 2.0 - self.dirs.0 * n * 0.15, n * 0.9), k * FAR, a);
+            let x = self.far.0 + self.dirs.0 * self.body_h * FAR * 0.7;
+            self.flowers.present((x - n / 2.0) as i32, (self.far.1 - n * 0.9) as i32);
+        }
+        if st.has {
+            self.flowers.set_visible(false);
+        }
+        // Only the part on its own screen is drawn.
+        let (w, h) = (self.fw as f32 * st.scale, self.fh as f32 * st.scale);
+        let bunch = if st.has { self.body_h * BUNCH * st.scale } else { 0.0 };
+        let l = (st.at.0 - w / 2.0 - bunch).max(self.area.left as f32).floor();
+        let r = (st.at.0 + w / 2.0 + bunch).min(self.area.right as f32).ceil();
+        let t = (st.at.1 - h).max(self.area.top as f32).floor();
+        let b = (st.at.1 + bunch * 0.3).min(self.area.bottom as f32).ceil();
+        let (ww, wh) = ((r - l).max(1.0) as usize, (b - t).max(1.0) as usize);
+        self.win.resize(ww as i32, wh as i32);
+        let frame = &self.frames[st.pace as usize + st.way * PACES.len()];
+        let buf = self.win.buffer();
+        for y in 0..wh {
+            let sy = (t + y as f32 + 0.5 - (st.at.1 - h)) / st.scale;
+            for x in 0..ww {
+                let sx = (l + x as f32 + 0.5 - (st.at.0 - w / 2.0)) / st.scale;
+                buf[y * ww + x] = nearest(frame, self.fw, self.fh, sx, sy);
+            }
+        }
+        if st.has {
+            let mouth = self.mouths[st.pace as usize];
+            let at = (st.at.0 + mouth.0 * st.scale - l, st.at.1 - mouth.1 * st.scale - t);
+            self.bunch.draw(buf, ww, at, k * st.scale, self.dirs.1 * 1.0);
+        }
+        self.win.present(l as i32, t as i32);
+        true
+    }
 }
 
 /// Seconds to reach out, and to pull back.
 const RISE: f32 = 0.4;
 const SINK: f32 = 0.3;
 /// Pixels across a hand's square canvas: the arm and the hand are drawn that coarse on one grid
-/// and blown up, about two of them to a pixel of the hand art.
-const GRAIN: f32 = 112.0;
+/// and blown up. An outline is one of them wide, so a coarser grid means thicker outlines.
+const GRAIN: f32 = 224.0;
 /// Outline of the giant hands, paws and bouquet: a dark reddish brown.
 const INK: u32 = 0xFF5E_3234;
 
@@ -102,6 +318,8 @@ pub struct Giant {
     hold: f32,
     leaving: bool,
     drawn: f32,
+    /// The animal running for its bouquet, shown in place of a hand.
+    fetch: Option<Fetch>,
 }
 
 impl Giant {
@@ -142,19 +360,32 @@ impl Giant {
             hold,
             leaving: false,
             drawn: -1.0,
+            fetch: None,
         }
     }
 
     pub fn hwnd(&self) -> usize {
-        self.win.hwnd as usize
+        self.fetch.as_ref().map_or(&self.win, |f| &f.win).hwnd as usize
     }
 
-    /// The pet's own head (see `Character::face`) zooming out of it at `from` to fill much of
-    /// the screen, face on, a bouquet in its mouth.
-    pub fn head(face: &(Vec<u32>, usize, usize), area: RECT, from: (f32, f32), hold: f32, px: usize) -> Giant {
-        let mut g = Giant::new(Show::Head, area, from, 0, None, hold, px);
-        g.sprite = head_sprite(face, g.sprite.s);
+    /// An animal with its feet at `feet` runs off for a bouquet, holds it out right at the glass,
+    /// and runs home. With `stays` it brings the bouquet back to where it was instead.
+    pub fn fetch(ch: &Character, area: RECT, feet: (f32, f32), hold: f32, stays: bool) -> Giant {
+        let mut g = Giant::new(Show::Flowers, area, feet, 0, None, hold, ch.scale);
+        let k = g.k as f32;
+        let toward = if g.from.0 < g.to.0 { 1.0 } else { -1.0 };
+        let (bw, bh) = ch.body_px();
+        let (aw, ah) = ((area.right - area.left) as f32, (area.bottom - area.top) as f32);
+        let tall = (ah * 0.5).min(aw * 0.5 * bh / bw.max(1.0));
+        let mid = (g.pos.0 as f32 + g.to.0 * k, area.top as f32 + ah * 0.55);
+        let near = (!stays).then_some(((mid.0, mid.1 + tall / 2.0), tall));
+        g.fetch = Some(Fetch::new(ch, area, feet, near, toward));
         g
+    }
+
+    /// The pet is out of its place, up at the glass or on its way: it is not shown there.
+    pub fn away(&self) -> bool {
+        self.fetch.is_some()
     }
 
     /// Holds out `img` (laid out like the hand templates) in place of the drawn hand; with
@@ -167,6 +398,9 @@ impl Giant {
 
     /// Pulls back into the pet now.
     pub fn leave(&mut self) {
+        if let Some(f) = &mut self.fetch {
+            f.go_home();
+        }
         if !self.leaving {
             let out = self.out();
             self.leaving = true;
@@ -188,6 +422,9 @@ impl Giant {
 
     /// Moves it along; false once it is back in the pet.
     pub fn tick(&mut self, dt: f32) -> bool {
+        if let Some(f) = &mut self.fetch {
+            return f.tick(dt, self.hold);
+        }
         self.t += dt;
         if !self.leaving && self.t > RISE + self.hold {
             self.leave();
@@ -243,8 +480,6 @@ fn motion(show: Show, calm: f32, wave: f32, away: f32, s: f32) -> (f32, f32, f32
     let gesture = match show {
         Show::Hand(g) | Show::Paw(g) => g,
         Show::Flowers => Gesture::Hi,
-        // A head nods gently from side to side.
-        Show::Head => return (wave * 0.06, 0.0, (calm * 3.0).sin() * 0.01 * s, 0.0),
     };
     let beat = (calm * 8.0).sin().abs() * calm.min(1.0);
     match gesture {
@@ -790,28 +1025,6 @@ fn nearest(px: &[u32], w: usize, h: usize, x: f32, y: f32) -> u32 {
     if x < 0.0 || y < 0.0 || x >= w as f32 || y >= h as f32 { 0 } else { px[y as usize * w + x as usize] }
 }
 
-/// Bilinear sample of a premultiplied picture at (x, y) px (pixel centers at .5).
-fn sample(px: &[u32], w: usize, h: usize, x: f32, y: f32) -> u32 {
-    let (x, y) = (x - 0.5, y - 0.5);
-    let (x0, y0) = (x.floor(), y.floor());
-    let (fx, fy) = (x - x0, y - y0);
-    let at = |xi: f32, yi: f32| {
-        if xi < 0.0 || yi < 0.0 || xi >= w as f32 || yi >= h as f32 { 0 } else { px[yi as usize * w + xi as usize] }
-    };
-    let (a, b, c, d) = (at(x0, y0), at(x0 + 1.0, y0), at(x0, y0 + 1.0), at(x0 + 1.0, y0 + 1.0));
-    if (a | b | c | d) == 0 {
-        return 0;
-    }
-    let ch = |s: u32| {
-        let v = |p: u32| ((p >> s) & 255) as f32;
-        let top = v(a) + (v(b) - v(a)) * fx;
-        let bot = v(c) + (v(d) - v(c)) * fx;
-        ((top + (bot - top) * fy).round() as u32).min(255)
-    };
-    let al = ch(24);
-    (al << 24) | (ch(16).min(al) << 16) | (ch(8).min(al) << 8) | ch(0).min(al)
-}
-
 fn mix(a: u32, b: u32, t: f32) -> u32 {
     let ch = |s: u32| {
         let (x, y) = (((a >> s) & 255) as f32, ((b >> s) & 255) as f32);
@@ -832,12 +1045,8 @@ const CUFF: f32 = 0.3;
 
 /// The arm from the pet to the giant hand, `s` px tall: as thin as the pet's own arm where it
 /// leaves the pet and thick near the viewer, sleeved at its base, shaded on its lower side.
-/// With `seam`, paints only the inside of its last stretch, fading out at `to`, over the hand
-/// already drawn and only where the hand covers: the wrist then runs into the hand with no
-/// outline across it.
-fn draw_arm(c: &mut Canvas, arm: &Arm, end: &Wrist, from: P, to: P, s: f32, seam: Option<&Cover>) {
+fn draw_arm(c: &mut Canvas, arm: &Arm, end: &Wrist, from: P, to: P) {
     let (ra, rb) = (arm.thin.max(0.6), end.r);
-    let lw_end = (s / 80.0).max(1.0);
     let ba = (to.0 - from.0, to.1 - from.1);
     let l2 = (ba.0 * ba.0 + ba.1 * ba.1).max(1e-6);
     let len_ = l2.sqrt();
@@ -853,29 +1062,11 @@ fn draw_arm(c: &mut Canvas, arm: &Arm, end: &Wrist, from: P, to: P, s: f32, seam
     for y in y0..y1 {
         for x in x0..x1 {
             let p = (x as f32 + 0.5 - from.0, y as f32 + 0.5 - from.1);
-            let along = (p.0 * ba.0 + p.1 * ba.1) / l2;
-            let fade_in = match seam {
-                Some(cover) => {
-                    let left = (1.0 - along) * len_;
-                    if !(0.0..=0.35 * s).contains(&left) {
-                        continue;
-                    }
-                    (left / (0.1 * s)).min(1.0) * cover.at(x, y)
-                }
-                None => 1.0,
-            };
-            if fade_in <= 0.0 {
-                continue;
-            }
-            let t = along.clamp(0.0, 1.0);
+            let t = ((p.0 * ba.0 + p.1 * ba.1) / l2).clamp(0.0, 1.0);
             let r = ra + (rb - ra) * t;
             let (ex, ey) = (p.0 - ba.0 * t, p.1 - ba.1 * t);
             let d = ex.hypot(ey) - r;
-            if d > 0.0 || fade_in < 0.5 {
-                continue;
-            }
-            let lw = 1.0 + (lw_end - 1.0) * t;
-            if seam.is_some() && d > -lw - 1.0 {
+            if d > 0.0 {
                 continue;
             }
             // Across the arm: -1 on its upper edge .. 1 on its lower one.
@@ -883,7 +1074,7 @@ fn draw_arm(c: &mut Canvas, arm: &Arm, end: &Wrist, from: P, to: P, s: f32, seam
             let shaded = across > 0.45;
             let base = match sleeve {
                 Some((sl, sh, cuff)) if t < CUFF => {
-                    if (CUFF - t) * len_ < lw_end * 2.5 {
+                    if (CUFF - t) * len_ < 2.5 {
                         cuff
                     } else if shaded {
                         sh
@@ -894,7 +1085,7 @@ fn draw_arm(c: &mut Canvas, arm: &Arm, end: &Wrist, from: P, to: P, s: f32, seam
                 _ if shaded => skin_shade,
                 _ => end.skin,
             };
-            c.px[y * c.w + x] = if -d < lw { end.ink } else { base };
+            c.px[y * c.w + x] = if -d < 1.0 { end.ink } else { base };
         }
     }
 }
@@ -918,8 +1109,6 @@ pub(crate) struct Sprite {
     pivot: P,
     joins: Vec<P>,
     lean: f32,
-    /// The arm runs into the hand with no outline across the wrist.
-    seam: bool,
     /// The wrist found in the hand art, which the arm matches.
     wrist: Option<Wrist>,
 }
@@ -981,20 +1170,10 @@ fn find_wrists(px: &[u32], n: usize, side: bool) -> Option<(Vec<P>, Wrist)> {
         }
     }
     let lum = |c: u32| ((c >> 16) & 255) + ((c >> 8) & 255) + (c & 255);
-    let mean = |cs: &mut dyn Iterator<Item = u32>| {
-        let (mut sum, mut k) = ([0u32; 3], 0u32);
-        for c in cs {
-            for (i, v) in sum.iter_mut().enumerate() {
-                *v += (c >> (16 - 8 * i)) & 255;
-            }
-            k += 1;
-        }
-        (k > 0).then(|| 0xFF00_0000 | ((sum[0] / k) << 16) | ((sum[1] / k) << 8) | (sum[2] / k))
-    };
     // Skin: the bright half of the wrist; outline: what is much darker than it.
     let top = band.iter().map(|&c| lum(c)).max()?;
-    let skin = mean(&mut band.iter().copied().filter(|&c| lum(c) * 10 >= top * 8))?;
-    let ink = mean(&mut band.iter().copied().filter(|&c| lum(c) * 10 < lum(skin) * 6)).unwrap_or(INK);
+    let skin = mean(band.iter().copied().filter(|&c| lum(c) * 10 >= top * 8))?;
+    let ink = mean(band.iter().copied().filter(|&c| lum(c) * 10 < lum(skin) * 6)).unwrap_or(INK);
     let r = runs.iter().map(|&(a, b)| (b - a) as f32).sum::<f32>() / runs.len() as f32 * 0.5;
     let joins = runs
         .iter()
@@ -1006,13 +1185,98 @@ fn find_wrists(px: &[u32], n: usize, side: bool) -> Option<(Vec<P>, Wrist)> {
     Some((joins, Wrist { r, skin, ink }))
 }
 
+/// Cuts the heel of the hand in `px` (`n` px square) round where the arm meets it at `join`: half
+/// an ellipse as wide as the palm above it, its gaps filled, with a thin outline. Returns where
+/// the arm's round end fits inside the hand, and its radius.
+fn round_base(px: &mut [u32], n: usize, join: P, w: &Wrist) -> (P, f32) {
+    let filled = |px: &[u32], x: usize, y: usize| px[y * n + x] >> 24 != 0;
+    let (jx, jy) = (join.0 as usize, join.1 as usize);
+    let Some(edge) = (jy..n).take_while(|&y| filled(px, jx, y)).last() else { return (join, w.r) };
+    let tall = (0..=edge).rev().take_while(|&y| filled(px, jx, y)).count() as f32;
+    let r = w.r.min(tall * 0.42);
+    let deep = ((r * 1.1) as usize).clamp(2, edge / 2);
+    let top = edge - deep;
+    // A thumb or another hand next to the wrist stays out of it.
+    let widest = (w.r * 1.7) as usize;
+    let a = (0..=jx).rev().take_while(|&x| filled(px, x, top)).last().unwrap_or(jx).max(jx.saturating_sub(widest));
+    let b = (jx..n).take_while(|&x| filled(px, x, top)).last().unwrap_or(jx).min(jx + widest);
+    let (mid, half) = ((a + b) as f32 / 2.0, (b - a) as f32 / 2.0 + 0.5);
+    let inside = |x: f32, y: f32| ((x - mid) / half).powi(2) + ((y - top as f32) / (deep as f32 + 0.5)).max(0.0).powi(2) <= 1.0;
+    let dark = |c: u32| c >> 24 == 0 || lum(c) * 100 < lum(w.skin) * 82;
+    let (lo, hi) = (a.saturating_sub(deep).max(1), (b + deep).min(n - 2));
+    // What is missing or was outline takes the colors around it, from the palm outward.
+    // Pixels next to those are half outline themselves.
+    let src = px.to_vec();
+    let mut gaps = Vec::new();
+    for y in top + 1..n {
+        for x in lo..=hi {
+            let i = y * n + x;
+            let near = [i, i - 1, i + 1, i - n, (i + n).min(n * n - 1)];
+            if !inside(x as f32, y as f32) {
+                px[i] = 0;
+            } else if near.iter().any(|&k| dark(src[k])) {
+                px[i] = 0;
+                gaps.push(i);
+            }
+        }
+    }
+    while !gaps.is_empty() {
+        let src = px.to_vec();
+        let before = gaps.len();
+        gaps.retain(|&i| {
+            let near = [i - 1, i + 1, i - n, i - n - 1, i - n + 1, (i + n).min(n * n - 1)].map(|k| src[k]);
+            let Some(c) = mean(near.into_iter().filter(|&c| !dark(c))) else { return true };
+            px[i] = c;
+            false
+        });
+        if gaps.len() == before {
+            for i in gaps.drain(..) {
+                px[i] = w.skin;
+            }
+        }
+    }
+    for y in top + 1..=edge {
+        for x in lo..=hi {
+            let (fx, fy) = (x as f32, y as f32);
+            if inside(fx, fy) && !(inside(fx + 1.0, fy) && inside(fx - 1.0, fy) && inside(fx, fy + 1.0)) {
+                px[y * n + x] = w.ink;
+            }
+        }
+    }
+    ((mid + 0.5, edge as f32 - r + 0.5), r)
+}
+
+/// The average of opaque colors.
+fn mean(cs: impl Iterator<Item = u32>) -> Option<u32> {
+    let (mut sum, mut k) = ([0u32; 3], 0u32);
+    for c in cs {
+        for (i, v) in sum.iter_mut().enumerate() {
+            *v += (c >> (16 - 8 * i)) & 255;
+        }
+        k += 1;
+    }
+    (k > 0).then(|| 0xFF00_0000 | ((sum[0] / k) << 16) | ((sum[1] / k) << 8) | (sum[2] / k))
+}
+
+/// Brightness as the eye sees it, black 0 .. white 2550.
+fn lum(c: u32) -> u32 {
+    ((c >> 16) & 255) * 3 + ((c >> 8) & 255) * 6 + (c & 255)
+}
+
 /// Joins the arm to the wrists of the hand art in `sp`, when it has any.
 fn fit_wrists(sp: &mut Sprite, show: Show) {
     let side = matches!(show, Show::Hand(Gesture::ThumbDown | Gesture::Flex));
-    if let Some((joins, w)) = find_wrists(&sp.px, sp.w, side) {
+    if let Some((mut joins, mut w)) = find_wrists(&sp.px, sp.w, side) {
+        if !side {
+            let found = w;
+            for j in &mut joins {
+                let (at, r) = round_base(&mut sp.px, sp.w, *j, &found);
+                *j = at;
+                w.r = w.r.min(r);
+            }
+        }
         sp.joins = joins;
         sp.wrist = Some(w);
-        sp.seam = true;
     }
 }
 
@@ -1055,7 +1319,6 @@ pub(crate) fn drawn_sprite(show: Show, skin: u32, s: f32) -> Sprite {
             c.u = u;
             (joins, 0.0)
         }
-        Show::Head => (Vec::new(), 0.0),
         Show::Paw(g) => {
             hand(&mut c, ctr, s, skin, true, 0.0, paw_toes(g));
             match g {
@@ -1075,7 +1338,7 @@ pub(crate) fn drawn_sprite(show: Show, skin: u32, s: f32) -> Sprite {
             (person_hand(&mut c, ctr, s, g), lean)
         }
     };
-    Sprite { px: c.px, w: n, h: n, s, pivot: at(0.0, 0.95), joins, lean, seam: matches!(show, Show::Hand(_) | Show::Flowers), wrist: None }
+    Sprite { px: c.px, w: n, h: n, s, pivot: at(0.0, 0.95), joins, lean, wrist: None }
 }
 
 /// Fur of the paws in the art files, turned into each pet's own fur.
@@ -1089,7 +1352,6 @@ pub fn art_name(show: Show) -> Option<String> {
         Show::Hand(g) => Some(format!("hands/hand_{}.png", snake(g))),
         Show::Paw(g) => Some(format!("hands/paw_{}.png", snake(g))),
         Show::Flowers => Some("hands/flowers.png".into()),
-        Show::Head => None,
     }
 }
 
@@ -1133,14 +1395,82 @@ fn drawn_over(mut img: image::RgbaImage, n: usize, fur: Option<u32>) -> Vec<u32>
             }
         }
     }
-    thin_outline(&mut out, n);
+    even_outline(&mut out, n);
     out
 }
 
-/// Drops the outer pixel of an outline two or more pixels thick, so every outline is one pixel.
+/// Makes the picture's outline one pixel wide all round: thick parts are thinned, then the
+/// rim gets the outline's own color, so it neither breaks nor fades.
+fn even_outline(px: &mut [u32], n: usize) {
+    let Some(ink) = outline_color(px, n) else { return };
+    thin_outline(px, n);
+    thin_outline(px, n);
+    close_slits(px, n, ink);
+    let clear = |px: &[u32], i: usize| {
+        let (x, y) = (i % n, i / n);
+        [x == 0 || px[i - 1] >> 24 == 0, x + 1 == n || px[i + 1] >> 24 == 0, y == 0 || px[i - n] >> 24 == 0, y + 1 == n || px[i + n] >> 24 == 0].iter().filter(|&&c| c).count()
+    };
+    for _ in 0..2 {
+        let src = px.to_vec();
+        for i in (0..n * n).filter(|&i| src[i] >> 24 != 0 && clear(&src, i) >= 3) {
+            px[i] = 0;
+        }
+    }
+    let src = px.to_vec();
+    for i in (0..n * n).filter(|&i| src[i] >> 24 != 0 && clear(&src, i) > 0) {
+        px[i] = ink;
+    }
+}
+
+/// Fills small holes inside the picture with its outline color: creases between fingers, not the
+/// ring of an OK sign.
+fn close_slits(px: &mut [u32], n: usize, ink: u32) {
+    let mut seen = vec![false; n * n];
+    for start in 0..n * n {
+        let (mut hole, mut todo, mut open) = (Vec::new(), vec![start], false);
+        while let Some(i) = todo.pop() {
+            if seen[i] || px[i] >> 24 != 0 {
+                continue;
+            }
+            seen[i] = true;
+            hole.push(i);
+            let (x, y) = (i % n, i / n);
+            if x == 0 || y == 0 || x + 1 == n || y + 1 == n {
+                open = true;
+                continue;
+            }
+            todo.extend([i - 1, i + 1, i - n, i + n]);
+        }
+        if !open && hole.len() * 300 < n * n {
+            for i in hole {
+                px[i] = ink;
+            }
+        }
+    }
+}
+
+/// The middle color of the dark pixels on the picture's rim; None when it has no dark outline.
+fn outline_color(px: &[u32], n: usize) -> Option<u32> {
+    let mut all: Vec<u32> = px.iter().filter(|&&c| c >> 24 != 0).map(|&c| lum(c)).collect();
+    if all.is_empty() {
+        return None;
+    }
+    let half = all.len() / 2;
+    let mid = *all.select_nth_unstable(half).1;
+    let open = |i: usize| px[i] >> 24 == 0;
+    let rim = |i: usize| i % n == 0 || i % n == n - 1 || i < n || i >= n * (n - 1) || open(i - 1) || open(i + 1) || open(i - n) || open(i + n);
+    let rims: Vec<u32> = (0..n * n).filter(|&i| !open(i) && rim(i)).map(|i| px[i]).collect();
+    let mut dark: Vec<u32> = rims.iter().copied().filter(|&c| lum(c) * 10 < mid * 6).collect();
+    if dark.len() * 4 < rims.len() {
+        return None;
+    }
+    dark.sort_unstable_by_key(|&c| lum(c));
+    Some(dark[dark.len() / 2])
+}
+
+/// Drops the outer pixel of an outline two or more pixels thick.
 /// Dark means well under the picture's middle brightness, so dark fur stays whole.
 fn thin_outline(px: &mut [u32], n: usize) {
-    let lum = |c: u32| ((c >> 16) & 255) * 3 + ((c >> 8) & 255) * 6 + (c & 255);
     let mut seen: Vec<u32> = px.iter().filter(|&&c| c >> 24 != 0).map(|&c| lum(c)).collect();
     if seen.is_empty() {
         return;
@@ -1176,7 +1506,7 @@ fn draw_frame(cv: &mut Canvas, sp: &Sprite, arm: &Arm, from: P, c: P, s: f32, ti
     };
     let end = sp.wrist.map_or(Wrist { r: s * 0.17, skin: arm.skin, ink: INK }, |w| Wrist { r: w.r * k, ..w });
     for &j in &sp.joins {
-        draw_arm(cv, arm, &end, from, fwd(j), s, None);
+        draw_arm(cv, arm, &end, from, fwd(j));
     }
     let corners = [(0.0, 0.0), (sp.w as f32, 0.0), (0.0, sp.h as f32), (sp.w as f32, sp.h as f32)].map(fwd);
     let lo = |f: fn(&P) -> f32| corners.iter().map(f).fold(f32::MAX, f32::min);
@@ -1185,7 +1515,6 @@ fn draw_frame(cv: &mut Canvas, sp: &Sprite, arm: &Arm, from: P, c: P, s: f32, ti
     let y0 = lo(|p| p.1).max(0.0) as usize;
     let x1 = (hi(|p| p.0).max(0.0) as usize + 1).min(cv.w);
     let y1 = (hi(|p| p.1).max(0.0) as usize + 1).min(cv.h);
-    let mut cover = Cover { a: vec![0.0; (x1.max(x0) - x0) * (y1.max(y0) - y0)], x0, y0, w: x1.max(x0) - x0 };
     for y in y0..y1 {
         for x in x0..x1 {
             let (dx, dy) = (x as f32 + 0.5 - wrist.0, y as f32 + 0.5 - wrist.1);
@@ -1193,33 +1522,10 @@ fn draw_frame(cv: &mut Canvas, sp: &Sprite, arm: &Arm, from: P, c: P, s: f32, ti
             let q = (sp.pivot.0 + lx * side / k, sp.pivot.1 + ly / k);
             let src = nearest(&sp.px, sp.w, sp.h, q.0, q.1);
             if src != 0 {
-                cover.a[(y - y0) * cover.w + x - x0] = (src >> 24) as f32 / 255.0;
                 let o = &mut cv.px[y * cv.w + x];
                 *o = over(*o, src);
             }
         }
-    }
-    if sp.seam {
-        for &j in &sp.joins {
-            draw_arm(cv, arm, &end, from, fwd(j), s, Some(&cover));
-        }
-    }
-}
-
-/// How much of each canvas pixel the hand sprite covered, over the rectangle it was blitted to.
-struct Cover {
-    a: Vec<f32>,
-    x0: usize,
-    y0: usize,
-    w: usize,
-}
-
-impl Cover {
-    fn at(&self, x: usize, y: usize) -> f32 {
-        if x < self.x0 || y < self.y0 || x >= self.x0 + self.w {
-            return 0.0;
-        }
-        self.a.get((y - self.y0) * self.w + x - self.x0).copied().unwrap_or(0.0)
     }
 }
 
@@ -1775,47 +2081,6 @@ fn flowers(c: &mut Canvas, ctr: P, s: f32) -> P {
     (cx, y(0.98))
 }
 
-/// The pet's head (`face`: its pixel art, see `Character::face`) blown up face on, `s` px
-/// tall, the bouquet's cone in its mouth and the flowers leaning off to one side.
-fn head_sprite(face: &(Vec<u32>, usize, usize), s: f32) -> Sprite {
-    let n = (s * 1.5).ceil() as usize;
-    let mut c = Canvas::new(n, n, s / 90.0);
-    let ctr = (n as f32 / 2.0, n as f32 / 2.0);
-    let at = |fx: f32, fy: f32| (ctr.0 + fx * s, ctr.1 + (fy - 0.5) * s);
-    let (px, fw, fh) = face;
-    let (fw, fh) = ((*fw).max(1), (*fh).max(1));
-    // Blocky pixels, as the pet is drawn.
-    let k = (0.7 * s / fh as f32).min(0.9 * s / fw as f32);
-    let (w, h) = (fw as f32 * k, fh as f32 * k);
-    let (x0, y0) = (ctr.0 - w / 2.0, at(0.0, 0.8).1 - h);
-    for y in 0..h as usize {
-        for x in 0..w as usize {
-            let (sx, sy) = (((x as f32 + 0.5) / k) as usize, ((y as f32 + 0.5) / k) as usize);
-            let col = px[sy.min(fh - 1) * fw + sx.min(fw - 1)];
-            let (tx, ty) = (x0 as usize + x, y0 as usize + y);
-            if col >> 24 != 0 && tx < n && ty < n {
-                c.px[ty * n + tx] = col;
-            }
-        }
-    }
-    // The bouquet, drawn upright, turned about the tip of its cone into the mouth: the flowers
-    // hang down beside the chin, the face stays clear.
-    let mouth = (ctr.0, y0 + h * 0.82);
-    let bs = s * 0.5;
-    let mut b = Canvas::new(n, n, c.u);
-    let tip = flowers(&mut b, ctr, bs);
-    let (sn, cs) = 2.4f32.sin_cos();
-    for (i, o) in c.px.iter_mut().enumerate() {
-        let (dx, dy) = ((i % n) as f32 + 0.5 - mouth.0, (i / n) as f32 + 0.5 - mouth.1);
-        let q = (tip.0 + dx * cs + dy * sn, tip.1 - dx * sn + dy * cs);
-        let src = sample(&b.px, n, n, q.0, q.1);
-        if src != 0 {
-            *o = over(*o, src);
-        }
-    }
-    Sprite { px: c.px, w: n, h: n, s, pivot: at(0.0, 0.95), joins: Vec::new(), lean: 0.0, seam: false, wrist: None }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1883,6 +2148,31 @@ mod tests {
         img.save(format!("{dir}/giant.png")).unwrap();
     }
 
+    /// Hands as big as on a 1920x1040 screen: `MPETS_PREVIEW=dir cargo test giant_size_preview -- --ignored`
+    #[test]
+    #[ignore]
+    fn giant_size_preview() {
+        let dir = std::env::var("MPETS_PREVIEW").expect("MPETS_PREVIEW");
+        let area = RECT { left: 0, top: 0, right: 1920, bottom: 1040 };
+        let shows = [Show::Hand(Gesture::Hi), Show::Hand(Gesture::Fist), Show::Paw(Gesture::Hi), Show::Hand(Gesture::Heart)];
+        let mut img = image::RgbaImage::from_pixel(1920, 1800, image::Rgba([90, 110, 140, 255]));
+        for (i, show) in shows.into_iter().enumerate() {
+            let mut g = Giant::new(show, area, (300.0, 900.0), HAND_SKIN, Some(0xFF5A_A9E6), 9.0, 3);
+            let t = std::time::Instant::now();
+            g.tick(RISE);
+            println!("{show:?}: {} px a dot, drawn in {:?}", g.k, t.elapsed());
+            let (w, h) = (g.win.w as u32, g.win.h as u32);
+            let buf = g.win.buffer();
+            let part = image::RgbaImage::from_fn(w, h, |x, y| {
+                let c = buf[(y * w + x) as usize];
+                image::Rgba([(c >> 16) as u8, (c >> 8) as u8, c as u8, (c >> 24) as u8])
+            });
+            let part = image::imageops::crop_imm(&part, w - 900, 0, 900, 880).to_image();
+            image::imageops::overlay(&mut img, &part, (i % 2 * 960) as i64, (i / 2 * 900) as i64);
+        }
+        img.save(format!("{dir}/giant_size.png")).unwrap();
+    }
+
     /// Pets holding out a hand and a foot, the limb leaving their body in a straight line:
     /// `MPETS_PREVIEW=dir cargo test reach_preview -- --ignored`
     #[test]
@@ -1931,28 +2221,109 @@ mod tests {
         img.save(format!("{dir}/reach.png")).unwrap();
     }
 
-    /// The bouquet in the mouth of zoomed heads: `MPETS_PREVIEW=dir cargo test head_preview -- --ignored`
+    /// A hand held out by the photo pet `MPETS_PHOTO`, to the left and to the right:
+    /// `MPETS_PREVIEW=dir cargo test photo_reach_preview -- --ignored`
     #[test]
     #[ignore]
-    fn head_preview() {
-        use crate::character::Character;
+    fn photo_reach_preview() {
+        let dir = std::env::var("MPETS_PREVIEW").expect("MPETS_PREVIEW");
+        let cut = image::open(std::env::var("MPETS_PHOTO").expect("MPETS_PHOTO")).unwrap().to_rgba8();
+        let pet = Character::from_cutout(&cut, crate::character::Style::Detail, 1);
+        println!("body {:?} root {:?} tip {:?} shoulder {:?}", pet.body_px(), pet.reach_from, pet.hand_tip(Key::Reach), pet.shoulder());
+        let area = RECT { left: 0, top: 0, right: 1920, bottom: 1040 };
+        let mut img = image::RgbaImage::from_pixel(1920, 2080, image::Rgba([90, 110, 140, 255]));
+        for (i, (x, toward)) in [(1500.0f32, -1.0f32), (400.0, 1.0)].into_iter().enumerate() {
+            let from = crate::stunt_shoulder(&pet, true, crate::pet::Stunt::Shush, (x, 900.0), toward);
+            let mut g = Giant::new(Show::Hand(Gesture::Shush), area, from, HAND_SKIN, Some(0xFF22_2226), 5.0, pet.scale);
+            g.tick(RISE);
+            let (w, h) = (g.win.w as usize, g.win.h as usize);
+            put(&mut img, g.win.buffer(), w, g.pos.0 as usize, g.pos.1 as usize + i * 1040);
+            assert!(h > 0);
+            let (fw, fh) = pet.window_size();
+            let mut px = vec![0; fw * fh];
+            pet.compose(&mut px, fw, fh, Key::Reach, pet.view_of(if toward < 0.0 { std::f32::consts::PI } else { 0.0 }), &[], 0);
+            put(&mut img, &px, fw, x as usize - fw / 2, 900 - fh + i * 1040);
+        }
+        img.save(format!("{dir}/photo_reach.png")).unwrap();
+    }
+
+    #[test]
+    fn an_arm_leaves_a_person_from_the_upper_body() {
+        use crate::look::Look;
+        for female in [false, true] {
+            let look = Look::for_gender(female);
+            for pet in [Character::person(1, &look), Character::person_3d(1, &look)] {
+                let h = pet.body_px().1;
+                let (_, y) = crate::stunt_shoulder(&pet, true, crate::pet::Stunt::Hi, (0.0, 0.0), 1.0);
+                assert!((0.3..1.0).contains(&(-y / h)), "{} of {h}", -y);
+                assert!((0.35..0.95).contains(&(pet.shoulder().1 / h)), "{:?} of {h}", pet.shoulder());
+            }
+        }
+    }
+
+    /// An animal running off for its bouquet and back, frame by frame:
+    /// `MPETS_PREVIEW=dir cargo test fetch_preview -- --ignored`
+    #[test]
+    #[ignore]
+    fn fetch_preview() {
         use crate::look::Wear;
         use crate::voxel::Species;
         let dir = std::env::var("MPETS_PREVIEW").expect("MPETS_PREVIEW");
-        let pets: Vec<Character> = [Species::Cat, Species::Dog]
-            .iter()
-            .flat_map(|&sp| [Character::animal_2d(sp, 1, Wear::default()), Character::animal_3d(sp, 1, Wear::default())])
-            .collect();
-        let (w, h) = (360usize, 360usize);
-        let mut img = image::RgbaImage::from_pixel((w * pets.len()) as u32, h as u32, image::Rgba([40, 44, 52, 255]));
+        let area = RECT { left: 0, top: 0, right: 1920, bottom: 1040 };
+        let pets = [Character::animal_2d(Species::Cat, 1, Wear::default()), Character::animal_3d(Species::Dog, 1, Wear::default())];
         for (i, pet) in pets.iter().enumerate() {
-            let mut cv = Canvas::new(w, h, 1.0);
-            let sp = head_sprite(&pet.face(), 240.0);
-            let arm = Arm { skin: HAND_SKIN, sleeve: None, thin: 1.0 };
-            draw_frame(&mut cv, &sp, &arm, (0.0, h as f32), (w as f32 / 2.0, h as f32 / 2.0), 240.0, 0.0);
-            put(&mut img, &cv.px, w, i * w, 0);
+            let mut img = image::RgbaImage::from_pixel(1920, 1740, image::Rgba([90, 110, 140, 255]));
+            let mut cell = 0;
+            let mut g = Giant::fetch(pet, area, (300.0, 1040.0), 5.0, false);
+            let mut worst = std::time::Duration::ZERO;
+            for n in 0..560 {
+                let t = std::time::Instant::now();
+                assert!(g.tick(1.0 / 60.0), "still out");
+                worst = worst.max(t.elapsed());
+                assert!(g.away());
+                if !matches!(n, 0 | 40 | 70 | 110 | 140 | 170 | 185 | 195 | 201 | 206 | 300 | 515 | 530 | 545 | 559) {
+                    continue;
+                }
+                let win = &mut g.fetch.as_mut().unwrap().win;
+                let r = crate::win::window_rect(win.hwnd as usize);
+                let (w, h) = (win.w as u32, win.h as u32);
+                let buf = win.buffer();
+                let part = image::RgbaImage::from_fn(w, h, |x, y| {
+                    let c = buf[(y * w + x) as usize];
+                    image::Rgba([(c >> 16) as u8, (c >> 8) as u8, c as u8, (c >> 24) as u8])
+                });
+                let mut screen = image::RgbaImage::from_pixel(1920, 1040, image::Rgba([90, 110, 140, 255]));
+                image::imageops::overlay(&mut screen, &part, r.left as i64, r.top as i64);
+                let small = image::imageops::thumbnail(&screen, 636, 344);
+                image::imageops::overlay(&mut img, &small, cell % 3 * 640, cell / 3 * 348);
+                cell += 1;
+            }
+            println!("slowest frame: {worst:?}");
+            img.save(format!("{dir}/fetch_{i}.png")).unwrap();
         }
-        img.save(format!("{dir}/head.png")).unwrap();
+    }
+
+    #[test]
+    fn a_fetched_bouquet_is_held_out_and_then_the_pet_is_back() {
+        let pet = Character::cat(1);
+        let area = RECT { left: 0, top: 0, right: 1920, bottom: 1040 };
+        for stays in [false, true] {
+            let mut g = Giant::fetch(&pet, area, (1500.0, 1040.0), 1.0, stays);
+            let (mut t, mut away) = (0.0, 0.0);
+            while g.tick(0.05) && t < 20.0 {
+                t += 0.05;
+                away += if g.away() { 0.05 } else { 0.0 };
+            }
+            let home = if stays { 0.0 } else { RUN_HOME };
+            assert!((away - FETCH - 1.0 - home).abs() < 0.2, "{away} s away");
+            assert!((t - away).abs() < 0.1, "{t} s in all");
+        }
+        // Called off on the way: it runs straight home.
+        let mut g = Giant::fetch(&pet, area, (1500.0, 1040.0), 1.0, false);
+        assert!(g.tick(0.05));
+        g.leave();
+        assert!(g.tick(RUN_HOME / 2.0));
+        assert!(!g.tick(RUN_HOME));
     }
 
     /// Three cracks: `MPETS_PREVIEW=dir cargo test crack_preview -- --ignored`

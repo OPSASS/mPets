@@ -191,6 +191,8 @@ pub enum Social {
     Argue,
     /// A couple's hug.
     Hug,
+    /// The man goes over and kisses the woman, who turns shy.
+    Kiss,
     /// Walks over to a pet that just came into the room and waves hello.
     Wave,
 }
@@ -416,8 +418,11 @@ const BACK_SIT: Seq = &[(Key::BackSit, 1.0)];
 const BELLY: Seq = &[(Key::Lie, 0.3), (Key::BellyUp, 2.6), (Key::Lie, 0.4)];
 /// Rolling about on its back with a toy between the paws.
 const TUSSLE: Seq = &[(Key::BellyUp, 0.35), (Key::Lie, 0.25), (Key::BellyUp, 0.3), (Key::Shake0, 0.15), (Key::BellyUp, 0.35), (Key::Lie, 0.2)];
-/// Back arched, fur up, ready to fight.
-const ARCH: Seq = &[(Key::Angry, 0.5), (Key::Crouch, 0.15), (Key::Angry, 0.5)];
+/// Growling at each other, ready to pounce.
+const GROWL: Seq = &[(Key::Angry, 0.45), (Key::Shake0, 0.08), (Key::Angry, 0.3), (Key::Shake1, 0.08), (Key::Crouch, 0.3)];
+const GROWL_TIME: f32 = 2.4;
+/// Same on both computers, so two pets of a room stop together.
+const FIGHT_TIME: f32 = 5.0;
 /// The tumble of a fight.
 const SCUFFLE: Seq = &[(Key::Shake0, 0.1), (Key::Air, 0.14), (Key::Shake1, 0.1), (Key::Crouch, 0.12), (Key::BellyUp, 0.16), (Key::Angry, 0.14)];
 /// Cat sitting down to bat at the yarn with a paw.
@@ -440,6 +445,8 @@ const SNIFF: Seq = &[(Key::Eat1, 0.6), (Key::Happy, 0.5), (Key::Eat1, 0.4), (Key
 const CHAT: Seq = &[(Key::Wave0, 0.3), (Key::Wave1, 0.3), (Key::Happy, 0.6), (Key::Nod, 0.5), (Key::Stand, 0.4)];
 const ARGUE: Seq = &[(Key::Angry, 0.5), (Key::Wave0, 0.25), (Key::Angry, 0.4), (Key::Wave1, 0.25), (Key::Pose, 0.5)];
 const HUG: Seq = &[(Key::Shy, 1.4), (Key::Happy, 0.8), (Key::Shy, 1.2)];
+const KISS: Seq = &[(Key::Tilt, 0.3), (Key::Nod, 1.1), (Key::Happy, 0.9)];
+const KISSED: Seq = &[(Key::Blink, 0.3), (Key::Shy, 1.6), (Key::Happy, 0.6)];
 const MAKE_UP: Seq = &[(Key::Shy, 1.0), (Key::Happy, 1.0)];
 const PRIMP: Seq = &[(Key::Comb, 1.2), (Key::Pose, 0.8), (Key::Selfie, 1.0), (Key::Tilt, 0.6), (Key::Comb, 0.8), (Key::Shy, 0.6)];
 const SHOP: Seq = &[(Key::Tilt, 0.8), (Key::Pose, 0.7), (Key::Nod, 0.5), (Key::Happy, 0.8)];
@@ -1531,8 +1538,8 @@ impl Pet {
         if self.petting > 0.0 && self.press.is_none() {
             return Some(Sfx::Purr);
         }
-        // Squaring up and scuffling with the other pet: a running cat-fight soundtrack.
-        if self.social() == Some(Social::Fight) && self.phase >= 1 {
+        // Scuffling with the other pet: a running cat-fight soundtrack.
+        if self.social() == Some(Social::Fight) && self.phase >= 2 {
             return Some(Sfx::Yowl);
         }
         match self.key() {
@@ -3875,6 +3882,11 @@ impl Pet {
         matches!(self.mode, Mode::Idle | Mode::Walk | Mode::Sit | Mode::Loaf | Mode::Lie | Mode::Groom)
     }
 
+    /// Doing nothing that a fight or a kiss may not break off.
+    pub fn at_ease(&self) -> bool {
+        self.activity == Activity::None && self.ground.is_some() && !self.manual && (self.calm() || matches!(self.mode, Mode::Happy | Mode::Alert))
+    }
+
     pub fn set_happy(&mut self, t: f32) {
         self.set_mode(Mode::Happy, t);
     }
@@ -3882,6 +3894,18 @@ impl Pet {
     /// Queues a speech line.
     pub fn say_topic(&mut self, t: Topic) {
         self.say(t);
+    }
+
+    /// What standing right next to `b` leads to: two animals fight, a man and a woman kiss.
+    pub fn drawn_to(&self, b: &Buddy) -> Option<Social> {
+        if (b.x - self.x).abs() > (self.half_w + b.half_w) * 1.35 || (b.y - self.y).abs() > self.body_h * 0.6 {
+            return None;
+        }
+        match (self.human, b.human) {
+            (false, false) => Some(Social::Fight),
+            (true, true) if self.female != b.female => Some(Social::Kiss),
+            _ => None,
+        }
     }
 
     /// What it is doing with the other pet, if anything.
@@ -4244,28 +4268,72 @@ impl Pet {
                     }
                 }
             },
+            Social::Kiss => match self.phase {
+                0 => {
+                    if self.female {
+                        // Waits for him, turned his way.
+                        if dx.abs() > gap * 0.8 && self.act_t < 8.0 {
+                            face(self);
+                            self.ensure(Mode::Idle);
+                            return;
+                        }
+                    } else if !self.meet(&b, gap * 0.6, dt, world, rng) {
+                        return;
+                    }
+                    self.roam_yaw = None;
+                    face(self);
+                    self.phase = 1;
+                    self.emit = 0.5;
+                    self.sfx(Sfx::Kiss);
+                    self.hearts(1, rng);
+                    self.play(if self.female { KISSED } else { KISS }, false, 0.0);
+                }
+                _ if self.act_over() => {
+                    self.end_activity(props, mis);
+                    self.set_mode(Mode::Happy, 1.2);
+                }
+                _ => {
+                    self.emit -= dt;
+                    if self.emit <= 0.0 {
+                        self.emit = 0.5;
+                        self.hearts(1, rng);
+                    }
+                }
+            },
             Social::Fight => match self.phase {
                 0 => {
-                    if level && dx.abs() > gap * 0.95 && self.act_t < 5.0 {
+                    if self.roam && !self.meet(&b, gap * 0.85, dt, world, rng) {
+                        return;
+                    }
+                    if !self.roam && level && dx.abs() > gap * 0.95 && self.act_t < 5.0 {
                         let to = b.x - dx.signum() * gap * 0.85;
                         self.go_toward(to, self.walk_speed() * 1.3, dt, world, rng, 0.0, Mode::Walk);
                         return;
                     }
+                    self.roam_yaw = None;
                     face(self);
                     self.phase = 1;
+                    self.emit = 0.0;
+                    self.play(GROWL, true, GROWL_TIME);
+                }
+                1 if !self.act_over() => {
+                    self.emit -= dt;
+                    if self.emit <= 0.0 {
+                        self.emit = 1.1;
+                        self.sfx(Sfx::Growl);
+                        self.spawn(Glyph::Anger, 2.0, -9.0, 0.0, -2.0, 1.0);
+                    }
+                }
+                1 => {
+                    face(self);
+                    self.phase = 2;
+                    self.emit = 0.3;
                     self.sfx(Sfx::Hiss);
                     self.sfx(Sfx::Yowl);
                     for i in 0..3 {
                         self.spawn(Glyph::Puff, -4.0 + i as f32 * 3.0, -6.0, 0.0, -2.0, 0.9);
                     }
-                    self.spawn(Glyph::Anger, 2.0, -9.0, 0.0, -2.0, 1.4);
-                    self.play(ARCH, false, 0.0);
-                }
-                1 if self.act_over() => {
-                    face(self);
-                    self.phase = 2;
-                    self.sfx(Sfx::Growl);
-                    self.play(SCUFFLE, true, rng.range(4.0, 6.5));
+                    self.play(SCUFFLE, true, FIGHT_TIME);
                 }
                 2 if !self.act_over() => {
                     self.emit -= dt;

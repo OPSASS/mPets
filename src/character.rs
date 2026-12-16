@@ -304,6 +304,37 @@ impl Character {
         ((tip.0 as f32 - f.w as f32 / 2.0) * s, (f.h - tip.1) as f32 * s)
     }
 
+    /// A standing person's shoulder on the front side, as screen px (forward, up) from the feet:
+    /// the edge of the body just under the neck, its narrowest row below the top of the head.
+    pub fn shoulder(&self) -> (f32, f32) {
+        let f = self.frame(Key::Stand);
+        let solid = |x: usize, y: usize| f.px[y * f.w + x] >> 24 >= 0x80;
+        let width = |y: usize| (0..f.w).filter(|&x| solid(x, y)).count();
+        let top = (0..f.h).find(|&y| width(y) > 0).unwrap_or(0);
+        let h = f.h - top;
+        let neck = (top + h / 9..top + h / 2).min_by_key(|&y| width(y)).unwrap_or(top);
+        let y = (neck + (h / 20).max(1)).min(f.h - 1);
+        let edge = (0..f.w).rev().find(|&x| solid(x, y)).unwrap_or(f.w / 2);
+        let s = self.scale as f32;
+        // A little inside the edge, so the arm's thin end hides under the pet.
+        let x = edge as f32 - f.w as f32 / 2.0 - f.w as f32 * 0.06;
+        (x * s, (f.h - y) as f32 * s)
+    }
+
+    /// Mouth of an animal in pose `key` facing `dir` (-1 left, 1 right), turned `yaw`: px from
+    /// its feet, right and up.
+    pub fn muzzle(&self, key: Key, dir: f32, yaw: f32) -> (f32, f32) {
+        let (f, _) = self.view_frame(key, self.view_of(yaw));
+        let s = self.scale as f32;
+        if self.turns() {
+            return (yaw.cos() * f.w as f32 * 0.3 * s, f.h as f32 * 0.45 * s);
+        }
+        // Side on: the foremost pixel of the upper half is the nose.
+        let nose = (0..f.h * 6 / 10).filter_map(|y| (0..f.w).rev().find(|&x| f.px[y * f.w + x] >> 24 != 0).map(|x| (x, y))).max_by_key(|&(x, y)| (x, y));
+        let (x, y) = nose.unwrap_or((f.w / 2, f.h / 2));
+        (dir * (x as f32 - f.w as f32 / 2.0 - f.w as f32 * 0.05) * s, (f.h - y) as f32 * s - f.h as f32 * 0.04 * s)
+    }
+
     /// Body size (screen px) in the standing pose.
     pub fn body_px(&self) -> (f32, f32) {
         let f = self.frame(Key::Stand);
@@ -606,54 +637,6 @@ impl Character {
         !self.turn.is_empty()
     }
 
-    /// View index for a yaw (0 = facing right, PI = facing left, PI/2 = facing the viewer).
-    /// Flat art has two views: 0 and 1 (mirrored).
-    /// The pet's head seen face on (a turning figure's front view), cropped from its standing
-    /// frame: pixels, width, height. A side-on animal gives the front end of its body.
-    pub fn face(&self) -> (Vec<u32>, usize, usize) {
-        let f = if self.turns() { self.view_frame(Key::Stand, (voxel::VIEWS / 4) as u8).0 } else { self.frame(Key::Stand) };
-        let span = |y: usize| {
-            let row = &f.px[y * f.w..(y + 1) * f.w];
-            let l = row.iter().position(|&c| c >> 24 != 0)?;
-            let r = row.iter().rposition(|&c| c >> 24 != 0)?;
-            Some((l, r))
-        };
-        let rows: Vec<usize> = (0..f.h).filter(|&y| span(y).is_some()).collect();
-        let (Some(&top), Some(&bottom)) = (rows.first(), rows.last()) else { return (f.px.clone(), f.w, f.h) };
-        let fh = bottom - top + 1;
-        let widest = rows.iter().filter_map(|&y| span(y)).map(|(l, r)| r - l + 1).max().unwrap_or(1);
-        let (x0, x1, top, y1) = if !self.turns() && widest as f32 > fh as f32 * 1.3 {
-            // Side on: the head at the front of the body, back from its foremost upper pixel.
-            let side = (fh as f32 * 0.8).round() as usize;
-            let front = (top..=top + fh / 2).filter_map(span).map(|(_, r)| r).max().unwrap_or(f.w - 1);
-            let x0 = (front + 1).saturating_sub(side * 4 / 5);
-            (x0, front, top, (top + side * 9 / 10).min(bottom))
-        } else {
-            // Face on: from the top of the head (past a tail or antenna sticking up behind it)
-            // down to the neck, else over its upper part when no neck narrows the outline.
-            let width = |y: usize| span(y).map_or(0, |(l, r)| r - l + 1);
-            let top = (top..=bottom).find(|&y| width(y) * 2 >= widest).unwrap_or(top);
-            let fh = bottom - top + 1;
-            let neck = (top + fh / 8..=top + fh * 55 / 100).min_by_key(|&y| width(y));
-            let above = neck.map_or(0, |n| (top..n).map(width).max().unwrap_or(0));
-            // Eyes found: the chin is about as far below them as the top of the head is above.
-            let eyes = find_eyes(f);
-            let end = match (eyes.first(), eyes.last(), neck) {
-                (Some(a), Some(b), _) => {
-                    let eye = a.3.max(b.3).max(0) as usize;
-                    (eye + eye.saturating_sub(top) * 9 / 10).min(bottom)
-                }
-                (_, _, Some(n)) if width(n) * 20 < above * 17 => n.saturating_sub(1).max(top),
-                _ => top + fh * 6 / 10,
-            };
-            let (l, r) = (top..=end).filter_map(span).fold((f.w, 0), |(a, b), (l, r)| (a.min(l), b.max(r)));
-            (l, r, top, end)
-        };
-        let (w, h) = (x1 + 1 - x0, y1 + 1 - top);
-        let px = (top..=y1).flat_map(|y| f.px[y * f.w + x0..=y * f.w + x1].iter().copied()).collect();
-        (px, w, h)
-    }
-
     /// The trousers' color of a standing person: the most common color inside the figure
     /// between the hips and the shoes.
     pub fn pants_color(&self) -> Option<u32> {
@@ -697,6 +680,8 @@ impl Character {
         count.into_iter().max_by_key(|&(c, n)| (n, c)).map(|(c, _)| c)
     }
 
+    /// View index for a yaw (0 = facing right, PI = facing left, PI/2 = facing the viewer).
+    /// Flat art has two views: 0 and 1 (mirrored).
     pub fn view_of(&self, yaw: f32) -> u8 {
         if self.turns() { voxel::view_of(yaw) as u8 } else { (yaw.cos() < 0.0) as u8 }
     }
@@ -2562,6 +2547,8 @@ fn strip_limbs(frames: &mut Vec<Frame>, map: &mut [u8; KEY_COUNT]) -> (LimbRoot,
                 .iter()
                 .filter_map(|&b| limb(&pose, &get(frames, map, b), rows.clone()))
                 .min_by_key(|(part, _)| part.len())
+                // An upright figure's arm never leaves it at the legs.
+                .filter(|&(_, root)| pose.h * 10 < pose.w * 13 || root / pose.w < pose.h * 6 / 10)
         })
         .flatten();
     let reach = cut(frames, map, Key::Reach, reach);
