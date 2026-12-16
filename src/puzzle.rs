@@ -30,6 +30,12 @@ const SEND_EVERY: f32 = 0.07;
 const SNAP: f32 = 0.3;
 /// A piece held by someone who has said nothing for this long is let go.
 const HOLD_LOST: f32 = 6.0;
+/// Seconds over which the pieces of a new puzzle start falling, one after another.
+const RAIN_TIME: f32 = 0.9;
+/// Pull on a falling piece, in pixels per second squared at 100% scale.
+const GRAVITY: f32 = 4200.0;
+/// How fast a gathered piece closes in on its place, per second.
+const SLIDE: f32 = 16.0;
 /// Seconds the seams of the finished picture take to fade away.
 const FADE_TIME: f32 = 1.6;
 /// Seconds the confetti keeps falling after the end.
@@ -328,6 +334,50 @@ fn from_unit(v: u16) -> f32 {
     v as f32 - 1000.0
 }
 
+/// Where `n` pieces of `cw` x `ch` come to rest, bottom ones first: a heap against the
+/// bottom-right corner of `area`, off `frame`.
+fn heap(n: usize, cw: f32, ch: f32, area: RECT, frame: RECT, rng: &mut Rng) -> Vec<(f32, f32)> {
+    let (left, top) = (area.left as f32, area.top as f32);
+    let (right, bottom) = ((area.right as f32 - cw).max(left), (area.bottom as f32 - ch).max(top));
+    let off_frame = |x: f32, y: f32| x + cw <= frame.left as f32 || x >= frame.right as f32 || y + ch <= frame.top as f32 || y >= frame.bottom as f32;
+    let base = (1..).find(|b| b * (b + 1) / 2 >= n).unwrap_or(1);
+    let mut out = Vec::with_capacity(n);
+    for row in 0.. {
+        let y = bottom - row as f32 * 0.7 * ch;
+        if y < top || out.len() >= n {
+            break;
+        }
+        for col in 0..base.saturating_sub(row).max(1) {
+            let x = right - (col as f32 * 0.85 + rng.range(0.0, 0.3)) * cw;
+            let y = (y - if row > 0 { rng.range(0.0, 0.2) * ch } else { 0.0 }).max(top);
+            if x >= left && off_frame(x, y) && out.len() < n {
+                out.push((x, y));
+            }
+        }
+    }
+    while out.len() < n {
+        out.push((rng.range(left, right), bottom));
+    }
+    out
+}
+
+/// Places of `n` pieces of `cw` x `ch` laid side by side in a block around `c`, kept in `area`
+/// when `c` is in it. Big blocks overlap rather than cover the screen.
+fn block(n: usize, c: (f32, f32), cw: f32, ch: f32, gap: f32, area: RECT) -> Vec<(f32, f32)> {
+    let (l, t, r, b) = (area.left as f32, area.top as f32, area.right as f32, area.bottom as f32);
+    let cols = ((n as f32 * ch / cw).sqrt().ceil() as usize).clamp(1, n.max(1));
+    let rows = n.div_ceil(cols).max(1);
+    let step = |count: usize, size: f32, room: f32| (size + gap).min(room / count as f32).max(size * 0.4);
+    let (sx, sy) = (step(cols, cw, (r - l) * 0.4), step(rows, ch, (b - t) * 0.5));
+    let (w, h) = (sx * (cols - 1) as f32 + cw, sy * (rows - 1) as f32 + ch);
+    let (mut x, mut y) = (c.0 - w / 2.0, c.1 - h / 2.0);
+    if c.0 >= l && c.0 < r && c.1 >= t && c.1 < b {
+        x = x.min(r - w).max(l);
+        y = y.min(b - h).max(t);
+    }
+    (0..n).map(|i| (x + (i % cols) as f32 * sx, y + (i / cols) as f32 * sy)).collect()
+}
+
 /// What the user did on the puzzle window.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Ui {
@@ -391,6 +441,18 @@ struct Loose {
     at: (i32, i32),
 }
 
+/// A loose piece on its way to its spot.
+#[derive(Clone, Copy)]
+struct Fly {
+    x: f32,
+    y: f32,
+    vy: f32,
+    /// Seconds before it starts.
+    wait: f32,
+    /// Falls and bounces, instead of sliding there.
+    falls: bool,
+}
+
 struct Bit {
     x: f32,
     y: f32,
@@ -416,6 +478,13 @@ pub struct Puzzle {
     /// Where each loose piece lies on this screen. The room only knows it relative to the
     /// frame and near it, as the other screens have their own sizes and frames.
     spots: Vec<(f32, f32)>,
+    fly: Vec<Option<Fly>>,
+    /// Pieces the user is sweeping together with the right button, and where the cursor is.
+    /// Tidying up is only seen on this screen, so the room is not told.
+    bunch: Vec<usize>,
+    hand: (f32, f32),
+    /// The user knows how to sweep pieces together.
+    swept: bool,
     /// Counts the sizings of the pieces, so their windows are drawn again after one.
     sizing: u32,
     area: RECT,
@@ -495,6 +564,10 @@ impl Puzzle {
             names,
             loose: (0..cols * rows).map(|_| None).collect(),
             spots: vec![(0.0, 0.0); cols * rows],
+            fly: vec![None; cols * rows],
+            bunch: Vec::new(),
+            hand: (0.0, 0.0),
+            swept: false,
             sizing: 0,
             area,
             win,
@@ -529,9 +602,7 @@ impl Puzzle {
         };
         p.fit(s);
         p.pos = (area.left + (aw as i32 - p.win.w) / 2, area.top + ((ah as i32 - p.win.h) / 2).max(0));
-        for i in 0..cols * rows {
-            p.find_spot(i);
-        }
+        p.rain();
         p.render();
         p.win.activate();
         Some(p)
@@ -561,8 +632,112 @@ impl Puzzle {
         ((x - self.pos.0 as f32) / self.s, (y - (self.pos.1 + self.top()) as f32) / self.s)
     }
 
+    /// Drops all the pieces from the top of the screen onto a heap in its corner.
+    fn rain(&mut self) {
+        let (cw, ch) = (self.board.cw * self.s, self.board.ch * self.s);
+        let f = self.frame();
+        let (x, y) = self.pos;
+        let frame = RECT { left: f.left + x, top: f.top + y, right: f.right + x, bottom: f.bottom + y };
+        let n = self.board.pieces.len();
+        let spots = heap(n, cw, ch, self.area, frame, &mut self.rng);
+        let mut order: Vec<usize> = (0..n).collect();
+        order.sort_by_key(|&i| self.board.pieces[i].z);
+        for (rank, (i, spot)) in order.into_iter().zip(spots).enumerate() {
+            self.spots[i] = spot;
+            let y = self.area.top as f32 - 2.0 * ch;
+            self.fly[i] = Some(Fly { x: spot.0, y, vy: 0.0, wait: RAIN_TIME * rank as f32 / n as f32, falls: true });
+        }
+    }
+
+    /// Where loose piece `i` is on the screen right now.
+    fn lies(&self, i: usize) -> (f32, f32) {
+        self.fly[i].map_or(self.spots[i], |f| (f.x, f.y))
+    }
+
+    fn fly_step(&mut self, dt: f32) {
+        let (g, k) = (GRAVITY * self.k, self.k);
+        for (fly, &(x, y)) in self.fly.iter_mut().zip(&self.spots) {
+            let Some(f) = fly else { continue };
+            if f.wait > 0.0 {
+                f.wait -= dt;
+                continue;
+            }
+            if f.falls {
+                f.x = x;
+                f.vy += g * dt;
+                f.y += f.vy * dt;
+                if f.y >= y {
+                    (f.y, f.vy) = (y, -0.25 * f.vy);
+                    if f.vy > -120.0 * k {
+                        *fly = None;
+                    }
+                }
+            } else {
+                let t = 1.0 - (-SLIDE * dt).exp();
+                (f.x, f.y) = (f.x + (x - f.x) * t, f.y + (y - f.y) * t);
+                if (x - f.x).hypot(y - f.y) < 1.0 {
+                    *fly = None;
+                }
+            }
+        }
+    }
+
+    /// Sends piece `i` sliding from where it is to `spot`.
+    fn slide(&mut self, i: usize, spot: (f32, f32)) {
+        let (x, y) = self.lies(i);
+        self.spots[i] = spot;
+        self.fly[i] = Some(Fly { x, y, vy: 0.0, wait: 0.0, falls: false });
+    }
+
+    /// Moves the sweeping hand to `c`, taking along every free piece on its way.
+    fn sweep(&mut self, c: (f32, f32)) {
+        let from = self.hand;
+        self.hand = c;
+        let (cw, ch) = (self.board.cw * self.s, self.board.ch * self.s);
+        let steps = ((c.0 - from.0).hypot(c.1 - from.1) / (0.2 * cw.min(ch)).max(1.0)).ceil().clamp(1.0, 400.0);
+        for i in 0..self.board.pieces.len() {
+            if self.loose[i].is_none() || self.board.pieces[i].held.is_some() || self.bunch.contains(&i) {
+                continue;
+            }
+            let (x, y) = self.lies(i);
+            let touched = (0..=steps as usize).any(|n| {
+                let t = n as f32 / steps;
+                let (px, py) = (from.0 + (c.0 - from.0) * t, from.1 + (c.1 - from.1) * t);
+                self.board.inside(i, (px - x) / self.s, (py - y) / self.s)
+            });
+            if touched {
+                self.zc += 1;
+                self.board.pieces[i].z = self.zc;
+                self.bunch.push(i);
+                self.slide(i, (x, y));
+            }
+        }
+        // A pile around the cursor, the pieces turned out like sunflower seeds.
+        for (n, &i) in self.bunch.iter().enumerate() {
+            let (a, r) = (n as f32 * 2.4, 0.14 * cw.min(ch) * (n as f32).sqrt());
+            self.spots[i] = (c.0 - cw / 2.0 + r * a.cos(), c.1 - ch / 2.0 + r * a.sin());
+        }
+    }
+
+    /// Lays the swept pieces out where the hand is.
+    fn lay_bunch(&mut self) {
+        let bunch = std::mem::take(&mut self.bunch);
+        if bunch.is_empty() {
+            return;
+        }
+        let (cw, ch) = (self.board.cw * self.s, self.board.ch * self.s);
+        let places = block(bunch.len(), self.hand, cw, ch, self.board.margin() * self.s * 1.2, self.area);
+        self.swept |= bunch.len() > 1;
+        for (i, at) in bunch.into_iter().zip(places) {
+            self.slide(i, at);
+        }
+        self.dirty = true;
+    }
+
     /// Lays piece `i` where the room has it, kept on the screen.
     fn find_spot(&mut self, i: usize) {
+        self.fly[i] = None;
+        self.bunch.retain(|&b| b != i);
         let (x, y) = self.on_screen(self.board.pieces[i].x, self.board.pieces[i].y);
         let (a, cw, ch) = (self.area, self.board.cw * self.s, self.board.ch * self.s);
         self.spots[i] = (x.min(a.right as f32 - cw).max(a.left as f32), y.min(a.bottom as f32 - ch).max(a.top as f32));
@@ -670,6 +845,8 @@ impl Puzzle {
         self.hidden = true;
         (self.drag_win, self.want) = (None, None);
         self.drop_mine();
+        self.lay_bunch();
+        self.fly.fill(None);
         self.loose.iter_mut().for_each(|l| *l = None);
         win::show_window(self.hwnd(), false);
     }
@@ -719,6 +896,7 @@ impl Puzzle {
                         self.mine = None;
                     }
                     if self.mine.is_none_or(|m| m.0 != i) {
+                        self.bunch.retain(|&b| b != i);
                         self.zc += 1;
                         let p = &mut self.board.pieces[i];
                         p.held = Some((from, x, y, 0.0));
@@ -780,7 +958,8 @@ impl Puzzle {
             EvKind::LDown => {
                 if let Some(i) = self.piece_of(hwnd) {
                     if self.board.pieces[i].held.is_none() {
-                        let (x, y) = self.spots[i];
+                        let (x, y) = self.lies(i);
+                        self.fly[i] = None;
                         self.mine = Some((i, c.0 - x, c.1 - y, x, y));
                         self.say_mine(GRAB);
                         self.place_loose();
@@ -809,9 +988,25 @@ impl Puzzle {
                     self.mine = Some((i, ox, oy, c.0 - ox, c.1 - oy));
                     self.moved = true;
                     self.place_loose();
+                } else if !self.bunch.is_empty() {
+                    self.sweep(c);
+                    self.place_loose();
                 }
             }
+            EvKind::RDown => {
+                if self.piece_of(hwnd).is_some() && self.mine.is_none() && self.drag_win.is_none() {
+                    self.hand = c;
+                    self.sweep(c);
+                    // By the frame's window: a piece's one goes when someone puts it in its place.
+                    win::capture_mouse(self.hwnd());
+                }
+            }
+            EvKind::RUp => {
+                self.lay_bunch();
+                win::release_mouse(self.hwnd());
+            }
             EvKind::LUp | EvKind::CaptureLost => {
+                self.lay_bunch();
                 if self.drag_win.is_some() {
                     self.resize_step();
                     self.drag_win = None;
@@ -865,6 +1060,7 @@ impl Puzzle {
 
     pub fn tick(&mut self, dt: f32) {
         self.resize_step();
+        self.fly_step(dt);
         self.send_t -= dt;
         if self.moved && self.send_t <= 0.0 {
             self.say_mine(DRAG);
@@ -980,9 +1176,9 @@ impl Puzzle {
             let (x, y) = match (mine, held) {
                 (Some(m), _) => (m.3, m.4),
                 (_, Some((_, x, y, _))) => self.on_screen(x, y),
-                _ => self.spots[i],
+                _ => self.lies(i),
             };
-            let lifted = mine.is_some() || held.is_some();
+            let lifted = mine.is_some() || held.is_some() || self.bunch.contains(&i);
             let name = if mine.is_some() { None } else { held.map(|h| self.name(h.0)) };
             let look = (self.sizing, lifted, name);
             let fresh = self.loose[i].is_none();
@@ -1070,6 +1266,13 @@ impl Puzzle {
         let (cw, _) = win::measure_text(self.win.dc(), self.fonts[1], &count, 4000);
         texts.push((1, count, RECT { left: right - cw, top, right: right + 2, bottom: top + bh }, 0xFFD166, false));
         texts.push((0, title, RECT { left: bar.left + pad, top, right: right - cw - pad, bottom: top + bh }, if self.end.is_some() { 0xFFD166 } else { 0xFFFFFF }, false));
+        if placed == 0 && !self.swept && self.end.is_none() {
+            let f = self.frame();
+            let hint = "Giữ chuột phải quét qua các mảnh để gom";
+            if win::measure_text(self.win.dc(), self.fonts[1], hint, 4000).0 < self.pw as i32 {
+                texts.push((1, hint.into(), RECT { top: f.top + self.head, ..f }, 0xBFE3D8, true));
+            }
+        }
         write_texts(&mut self.win, &self.fonts, &mut out, &texts);
 
         for i in (0..n).filter(|&i| self.board.placed(i) && self.board.pieces[i].held.is_none()) {
@@ -1245,6 +1448,38 @@ mod tests {
         assert_eq!(c.state(), a.state());
     }
 
+    #[test]
+    fn new_pieces_heap_up_in_the_corner_off_the_frame() {
+        let area = RECT { left: 100, top: 0, right: 2020, bottom: 1040 };
+        let frame = RECT { left: 660, top: 230, right: 1460, bottom: 810 };
+        for (n, cw, ch) in [(12, 190.0, 170.0), (24, 130.0, 130.0), (48, 95.0, 90.0), (96, 66.0, 65.0)] {
+            let spots = heap(n, cw, ch, area, frame, &mut Rng::seeded(3));
+            assert_eq!(spots.len(), n);
+            for &(x, y) in &spots {
+                assert!(x >= 100.0 && x + cw <= 2020.0 && y >= 0.0 && y + ch <= 1040.0, "{n}: {x},{y} is off the screen");
+                assert!(x >= 1460.0 || y >= 810.0 || x + cw <= 660.0 || y + ch <= 230.0, "{n}: {x},{y} is on the frame");
+            }
+            let mid = spots.iter().fold((0.0, 0.0), |m, p| (m.0 + p.0 / n as f32, m.1 + p.1 / n as f32));
+            assert!(mid.0 > 1300.0 && mid.1 > 600.0, "{n}: the heap is around {mid:?}");
+        }
+    }
+
+    #[test]
+    fn swept_pieces_lie_side_by_side_on_the_screen() {
+        let area = RECT { left: 0, top: 0, right: 1920, bottom: 1040 };
+        let at = block(6, (900.0, 500.0), 100.0, 90.0, 30.0, area);
+        for (i, a) in at.iter().enumerate() {
+            for b in &at[..i] {
+                assert!((a.0 - b.0).abs() >= 100.0 || (a.1 - b.1).abs() >= 90.0, "{a:?} covers {b:?}");
+            }
+        }
+        for n in [1, 2, 24, 96] {
+            for (x, y) in block(n, (1910.0, 1030.0), 66.0, 65.0, 25.0, area) {
+                assert!(x >= 0.0 && x + 66.0 <= 1920.5 && y >= 0.0 && y + 65.0 <= 1040.5, "{n}: {x},{y}");
+            }
+        }
+    }
+
     impl Puzzle {
         fn piece_hwnd(&self, i: usize) -> usize {
             self.loose[i].as_ref().unwrap().win.hwnd as usize
@@ -1285,6 +1520,37 @@ mod tests {
         let start = Msg::Start { id: 1, cols, rows, seed: 42, jpeg }.encode();
         let area = RECT { left: 0, top: 0, right: 1920, bottom: 1040 };
         let mut p = Puzzle::open(&start, 2, "Mèo", 1, vec![(1, "Tôi".into()), (2, "Mèo".into())], area, 1.25).unwrap();
+        for (frames, name) in [(18, "fall"), (60, "heap")] {
+            for _ in 0..frames {
+                p.tick(1.0 / 40.0);
+            }
+            save_screen(&mut p, format!("{dir}/puzzle_{name}.png"));
+        }
+        assert!(p.fly.iter().all(Option::is_none), "the pieces have landed");
+        // A sweep from the bottom right corner to the left, let go at the left of the screen.
+        let first = (0..24).max_by(|&a, &b| p.spots[a].0.total_cmp(&p.spots[b].0)).unwrap();
+        let (hwnd, (x, y)) = (p.piece_hwnd(first), p.spots[first]);
+        p.take_out();
+        p.event(hwnd, EvKind::RDown, (x + 30.0, y + 30.0));
+        p.event(p.hwnd(), EvKind::Move, (1300.0, y + 30.0));
+        p.event(p.hwnd(), EvKind::Move, (250.0, 500.0));
+        let n = p.bunch.len();
+        assert!(n >= 4, "{n} pieces swept");
+        for _ in 0..20 {
+            p.tick(1.0 / 40.0);
+        }
+        save_screen(&mut p, format!("{dir}/puzzle_sweep.png"));
+        let taken = p.bunch[0];
+        p.receive(2, Msg::Move { id: 1, piece: taken as u16, phase: GRAB, x: unit(50.0), y: unit(50.0), ver: 0 });
+        assert!(!p.bunch.contains(&taken), "someone else took it");
+        p.receive(2, Msg::Leave { id: 1 });
+        p.event(p.hwnd(), EvKind::RUp, (250.0, 500.0));
+        for _ in 0..40 {
+            p.tick(1.0 / 40.0);
+        }
+        assert!(p.bunch.is_empty() && p.take_out().is_empty());
+        assert_eq!(p.spots.iter().filter(|s| s.0 < 700.0).count(), n, "all of them lie there");
+        save_screen(&mut p, format!("{dir}/puzzle_swept.png"));
         for i in 0..8 {
             let (x, y) = p.board.home(i);
             p.board.apply(i, x, y, 1, 1);

@@ -195,6 +195,12 @@ impl Canvas {
         c
     }
 
+    /// Lets the mouse draw on the open canvas.
+    pub fn take_pen(&mut self) {
+        self.set_drawing(true);
+        self.bar_dirty = true;
+    }
+
     pub fn owns(&self, hwnd: usize) -> bool {
         hwnd == self.win.hwnd as usize || hwnd == self.bar.hwnd as usize
     }

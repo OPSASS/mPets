@@ -41,6 +41,7 @@ pub enum EvKind {
     LUp,
     Move,
     CaptureLost,
+    RDown,
     RUp,
     TrayMenu,
     TrayClick,
@@ -157,6 +158,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             }
             WM_CAPTURECHANGED => {
                 push(EvKind::CaptureLost, hwnd);
+                0
+            }
+            WM_RBUTTONDOWN => {
+                push(EvKind::RDown, hwnd);
                 0
             }
             WM_RBUTTONUP => {
@@ -847,6 +852,19 @@ impl DimWindow {
 impl Drop for DimWindow {
     fn drop(&mut self) {
         unsafe { DestroyWindow(self.hwnd) };
+    }
+}
+
+/// Sends the mouse to `hwnd` wherever it goes, until `release_mouse`.
+pub fn capture_mouse(hwnd: usize) {
+    unsafe { SetCapture(hwnd as HWND) };
+}
+
+pub fn release_mouse(hwnd: usize) {
+    unsafe {
+        if GetCapture() == hwnd as HWND {
+            ReleaseCapture();
+        }
     }
 }
 

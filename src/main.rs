@@ -434,8 +434,10 @@ struct App {
     updater: update::Updater,
     /// Seconds until the next automatic update check.
     update_t: f32,
-    /// The user started this check, so "already up to date" and errors are reported too.
+    /// The user started this check or install, so "already up to date" and errors are reported too.
     update_manual: bool,
+    /// A version found by itself waits until the user is done playing or leaves the room.
+    update_waits: bool,
     quit: bool,
     sound: Sound,
     night: Night,
@@ -578,6 +580,9 @@ fn stunt_shoulder(ch: &Character, human: bool, st: pet::Stunt, p: (f32, f32), to
         ),
     }
 }
+
+/// Seconds between two automatic looks for a new version while the app stays open.
+const UPDATE_EVERY: f32 = 24.0 * 3600.0;
 
 /// Seconds two pets stand side by side before they fight or kiss.
 const CLOSE_TIME: f32 = 1.0;
@@ -894,8 +899,11 @@ impl App {
             editor: None,
             import_friend: None,
             updater: update::Updater::new(),
-            update_t: 90.0,
+            // Once at every start, but not right after an update: a release that still calls
+            // itself old would be installed over and over.
+            update_t: if std::env::args().any(|a| a == update::UPDATED_FLAG) { UPDATE_EVERY } else { 5.0 },
             update_manual: false,
+            update_waits: false,
             quit: false,
             sound,
             night: Night::new(),
@@ -3050,7 +3058,6 @@ impl App {
                 item(cmd::GROUP_POSE, mini(Key::Sit), true, 0xFF7C_E38B),
                 item(cmd::GROUP_EMOTE, Icon::Rows(scene::emote_rows(Emote::Happy)), true, 0xFFFF_D25A),
                 item(cmd::GROUP_FRIEND, Icon::Rows(bubble::ICON_FRIENDS), true, 0xFF8E_6BD9),
-                item(cmd::GROUP_PUZZLE, Icon::Rows(bubble::ICON_PUZZLE), self.in_room(), if self.net.puzzle.is_some() { 0xFFFF_B703 } else { 0xFF5A_A9E6 }),
                 item(cmd::SHOP, Icon::Rows(shop::ICON), true, 0xFFFF_D25A),
                 item(cmd::SETTINGS, Icon::Rows(bubble::ICON_GEAR), true, 0xFF9A_A0A6),
             ]
@@ -3080,6 +3087,8 @@ impl App {
                 item(cmd::GROUP_GAMES, Icon::Rows(bubble::ICON_PAD), true, 0xFFFF_7EB6),
                 item(cmd::THROW_BALL, Icon::Rows(props::BALL), true, 0xFFF4_A259),
                 item(cmd::BEAUTY, Icon::Rows(bubble::ICON_MIRROR), true, busy(Activity::Beauty, 0xFFFF_7EB6)),
+                item(cmd::GROUP_PUZZLE, Icon::Rows(bubble::ICON_PUZZLE), self.in_room(), if self.net.puzzle.is_some() { 0xFFFF_B703 } else { 0xFF5A_A9E6 }),
+                item(net::LAN_DRAW, Icon::Rows(bubble::ICON_PENCIL), self.in_room(), if self.net.drawing() { 0xFFFF_B703 } else { 0xFFFF_8FAB }),
                 item(cmd::GROUP_TRICKS, Icon::Rows(bubble::ICON_HAND), true, 0xFFF4_A259),
                 back(),
             ],
@@ -3088,6 +3097,8 @@ impl App {
                 item(cmd::THROW_BALL, Icon::Rows(props::BALL), true, 0xFFF4_A259),
                 item(cmd::TOY_MOUSE, Icon::Rows(props::TOY_MOUSE), !p.human, 0xFF9A_A0A6),
                 item(cmd::LASER, Icon::Rows(props::LASER_PEN), !p.human, 0xFFFF_4D6D),
+                item(cmd::GROUP_PUZZLE, Icon::Rows(bubble::ICON_PUZZLE), self.in_room(), if self.net.puzzle.is_some() { 0xFFFF_B703 } else { 0xFF5A_A9E6 }),
+                item(net::LAN_DRAW, Icon::Rows(bubble::ICON_PENCIL), self.in_room(), if self.net.drawing() { 0xFFFF_B703 } else { 0xFFFF_8FAB }),
                 item(cmd::GROUP_TRICKS, Icon::Rows(bubble::ICON_PAW), true, 0xFFF4_A259),
                 back(),
             ],
@@ -3255,6 +3266,9 @@ impl App {
             cmd::GROUP_FRIEND => "Tương tác với pet của bạn trong phòng",
             cmd::GROUP_PUZZLE if !self.in_room() => "Ghép hình chỉ chơi được khi đã vào phòng",
             cmd::GROUP_PUZZLE => "Ghép hình cùng cả phòng",
+            net::LAN_DRAW if !self.in_room() => "Vẽ lên màn hình chỉ dùng được khi đã vào phòng",
+            net::LAN_DRAW if self.net.drawing() => "Cất bút vẽ",
+            net::LAN_DRAW => "Vẽ lên màn hình, cả phòng cùng thấy",
             cmd::SHOP => "Cửa hàng",
             cmd::SETTINGS => "Cài đặt",
             cmd::FEED if human => return format!("Cho ăn, tốn {} xu", needs::FOOD_PRICE),
@@ -3840,6 +3854,7 @@ impl App {
                 self.save();
             }
             cmd::UPDATE_INSTALL => {
+                self.update_manual = true;
                 self.updater.install(self.win.hwnd as usize);
                 self.tray.notify("MPets", "Đang tải bản mới, app sẽ tự khởi động lại khi xong.");
             }
@@ -3928,7 +3943,7 @@ impl App {
         }
         let checking = self.updater.busy() && !self.updater.installing;
         v.push(Item::Cmd(cmd::UPDATE_CHECK, if checking { "Đang kiểm tra" } else { "Kiểm tra cập nhật" }, false));
-        v.push(Item::Cmd(cmd::UPDATE_AUTO, "Tự kiểm tra mỗi ngày", self.cfg.update_check));
+        v.push(Item::Cmd(cmd::UPDATE_AUTO, "Tự động cập nhật", self.cfg.update_check));
         v
     }
 
@@ -4046,13 +4061,21 @@ impl App {
         self.win.keep_on_top();
     }
 
+    /// A restart now would cut the user off from a room, a game, a quiet scene or their own work.
+    fn in_the_middle(&self) -> bool {
+        self.net.lan.is_some() || self.game.is_some() || self.calm.is_some() || self.editor.is_some() || self.importing.is_some() || self.importing_sheet.is_some()
+    }
 
     fn update_tick(&mut self, dt: f32) {
+        if self.update_waits && self.cfg.update_check && !self.in_the_middle() && !self.updater.busy() {
+            self.update_waits = false;
+            self.updater.install(self.win.hwnd as usize);
+        }
         self.update_t -= dt;
         if self.update_t > 0.0 {
             return;
         }
-        self.update_t = 24.0 * 3600.0;
+        self.update_t = UPDATE_EVERY;
         if self.cfg.update_check && self.updater.found.is_none() && !second_copy() {
             self.update_manual = false;
             self.updater.check(self.win.hwnd as usize);
@@ -4067,19 +4090,31 @@ impl App {
         match msg {
             update::Msg::Found(r) => {
                 let what = if r.notes.is_empty() { String::new() } else { format!("{}\n", r.notes) };
-                let text = format!("Phiên bản {} đã sẵn sàng. {what}Chuột phải pet → Cài đặt → Cập nhật để cài.", r.version);
-                self.tray.notify("MPets có bản mới", &text);
-                if self.pet.human {
-                    self.pet_says(format!("Có phiên bản mới {} rồi nè! Vào Cài đặt → Cập nhật nha.", r.version));
+                if manual || !self.in_the_middle() {
+                    self.update_waits = false;
+                    self.update_manual = manual;
+                    self.updater.install(self.win.hwnd as usize);
+                    self.tray.notify("MPets", &format!("Đang tải phiên bản {}, app sẽ tự mở lại khi xong. {what}", r.version));
+                    return;
                 }
+                let text = format!("Phiên bản {} sẽ tự cài khi bạn chơi xong hoặc rời phòng. {what}", r.version);
+                self.tray.notify("MPets có bản mới", &text);
+                self.update_waits = true;
             }
             update::Msg::Latest if manual => {
                 self.tray.notify("MPets", &format!("Bạn đang dùng bản mới nhất (v{}).", env!("CARGO_PKG_VERSION")));
             }
             update::Msg::Latest => {}
+            update::Msg::Installed if !manual && self.in_the_middle() => {
+                self.tray.notify("MPets", "Đã tải xong bản mới, lần mở app sau sẽ dùng bản này.");
+            }
             update::Msg::Installed => {
                 update::restart();
                 self.quit = true;
+            }
+            update::Msg::Failed(e) if installing && !manual => {
+                let page = self.updater.found.as_ref().map(|r| r.page.clone()).unwrap_or_default();
+                self.tray.notify("MPets chưa tự cập nhật được", &format!("{e}\n{page}"));
             }
             update::Msg::Failed(e) if installing => {
                 let page = self.updater.found.as_ref().map(|r| r.page.clone()).unwrap_or_default();

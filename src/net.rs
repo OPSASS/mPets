@@ -39,7 +39,7 @@ pub(crate) const LAN_STEER: u32 = 869;
 /// A new jigsaw for the room: `LAN_PUZZLE + i` for `puzzle::SIZES[i]` pieces.
 const LAN_PUZZLE: u32 = 870;
 const LAN_PUZZLE_SHOW: u32 = 874;
-const LAN_DRAW: u32 = 875;
+pub(crate) const LAN_DRAW: u32 = 875;
 pub(crate) const LAN_LAST: u32 = 875;
 
 /// Steering another pet: walk left, walk right (each lasts a moment, resent while held), jump, sit.
@@ -229,6 +229,13 @@ fn move_order(key: PadKey) -> Option<lan::Order> {
         PadKey::Up => Some(ORDER_NORTH),
         PadKey::Down => Some(ORDER_SOUTH),
         _ => None,
+    }
+}
+
+impl Net {
+    /// The user holds the pen on the room's canvas.
+    pub fn drawing(&self) -> bool {
+        self.canvas.as_ref().is_some_and(|c| c.drawing)
     }
 }
 
@@ -1503,7 +1510,7 @@ impl App {
             jigsaw.extend([Item::Cmd(LAN_PUZZLE_SHOW, "Mở lại bức đang ghép", false), Item::Sep]);
         }
         jigsaw.extend(PUZZLE_LABELS.iter().enumerate().map(|(i, t)| Item::Cmd(LAN_PUZZLE + i as u32, t, false)));
-        v.extend([Item::Sep, Item::Sub("Ghép hình cả phòng", jigsaw), Item::Cmd(LAN_DRAW, "Vẽ lên màn hình", self.net.canvas.is_some())]);
+        v.extend([Item::Sep, Item::Sub("Ghép hình cả phòng", jigsaw), Item::Cmd(LAN_DRAW, "Vẽ lên màn hình", self.net.drawing())]);
 
         v.extend([Item::Sep, Item::Cmd(LAN_LEAVE, if lan.hosting { "Đóng phòng" } else { "Rời phòng" }, false)]);
         v
@@ -1538,7 +1545,9 @@ impl App {
                 return;
             }
             LAN_DRAW => {
-                match &self.net.canvas {
+                match &mut self.net.canvas {
+                    // Open to show someone else's drawing: the user gets a pen too.
+                    Some(c) if !c.drawing => c.take_pen(),
                     Some(_) => {
                         self.net.canvas = None;
                         self.net.canvas_off = true;
@@ -1795,7 +1804,7 @@ impl App {
         if let Some(p) = self.net.puzzle.as_mut().filter(|p| p.owns(hwnd)) {
             match p.event(hwnd, kind, c) {
                 puzzle::Ui::Close => self.close_puzzle(),
-                puzzle::Ui::Hide => self.pet_says("Bức ghép hình vẫn chờ đó, mở lại bằng bong bóng Ghép hình nhé.".into()),
+                puzzle::Ui::Hide => self.pet_says("Bức ghép hình vẫn chờ đó, mở lại trong Vui chơi, Ghép hình nhé.".into()),
                 puzzle::Ui::None => {}
             }
             return true;

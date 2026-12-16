@@ -266,6 +266,8 @@ pub const ICON_PIECES: [&[&str]; 4] = [
     &["KKK.KKK", "K.K.K..", "KKK.KKK", "..K.K.K", "KKK.KKK"],
 ];
 
+pub const ICON_PENCIL: &[&str] = &[".......KK..", "......KRRK.", ".....KORRRK", "....KOOORK.", "...KOOOOK..", "..KOOOOK...", ".KFOOOK....", ".KFFOK.....", "KKFFK......", "KKKK...uuuu", "....uuuu..."];
+
 /// Room bar icons: create, join, leave.
 pub const ICON_CREATE: &[&str] = &["...KKK...", "...KHK...", "...KHK...", "KKKKHKKKK", "KHHHHHHHK", "KKKKHKKKK", "...KHK...", "...KHK...", "...KKK..."];
 pub const ICON_JOIN: &[&str] = &["....K....", "....KK...", "KKKKKHK..", "KHHHHHHK.", "KHHHHHHHK", "KHHHHHHK.", "KKKKKHK..", "....KK...", "....K...."];
@@ -1059,6 +1061,7 @@ mod preview {
             it(2, "Tắm", Icon::Rows(ICON_BATH), true, 0xFF5A_A9E6),
             it(100, "Quay lại", Icon::Rows(ICON_BACK), true, 0xFF9A_A0A6),
             it(176, "Ghép hình", Icon::Rows(ICON_PUZZLE), true, 0xFF5A_A9E6),
+            it(875, "Vẽ", Icon::Rows(ICON_PENCIL), true, 0xFFFF_8FAB),
             it(870, "12", Icon::Rows(ICON_PIECES[0]), true, 0xFF7C_E38B),
             it(871, "24", Icon::Rows(ICON_PIECES[1]), true, 0xFF5A_A9E6),
             it(872, "48", Icon::Rows(ICON_PIECES[2]), true, 0xFFF4_A259),
@@ -1068,7 +1071,7 @@ mod preview {
         for (name, center, range) in [
             ("bubble_top", (900.0, 1010.0), 0..4),
             ("bubble_care", (900.0, 1010.0), 4..7),
-            ("bubble_puzzle", (900.0, 1010.0), 7..12),
+            ("bubble_puzzle", (900.0, 1010.0), 7..13),
             ("bubble_left", (40.0, 1000.0), 0..7),
             ("bubble_right", (1890.0, 600.0), 0..7),
             ("bubble_topleft", (50.0, 40.0), 0..7),
