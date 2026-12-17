@@ -127,6 +127,8 @@ pub struct Config {
     pub dead: bool,
     /// The pet came back out of its grave as bones.
     pub skeleton: bool,
+    /// The fish tank is the pet: nobody walks about on the desktop.
+    pub tank_pet: bool,
 }
 
 pub fn data_dir() -> PathBuf {
@@ -199,6 +201,7 @@ impl Default for Config {
             starve: 0.0,
             dead: false,
             skeleton: false,
+            tank_pet: false,
         }
     }
 }
@@ -209,6 +212,17 @@ fn clean(s: &str) -> String {
 }
 
 impl Config {
+    /// Nobody walks on the desktop: the pet is dead, or it is a fish tank.
+    pub fn no_pet(&self) -> bool {
+        self.dead || self.tank_pet
+    }
+
+    /// A new character was chosen: no bones and no fish tank in its place.
+    pub fn fresh_character(&mut self) {
+        self.skeleton = false;
+        self.tank_pet = false;
+    }
+
     pub fn load() -> Self {
         let mut cfg = Config::default();
         let Ok(text) = std::fs::read_to_string(data_dir().join("config.txt")) else {
@@ -279,6 +293,7 @@ impl Config {
                 "starve" => cfg.starve = v.parse::<f32>().ok().filter(|s| s.is_finite()).unwrap_or(0.0).max(0.0),
                 "dead" => cfg.dead = v == "1",
                 "skeleton" => cfg.skeleton = v == "1",
+                "tank_pet" => cfg.tank_pet = v == "1",
                 _ => {}
             }
         }
@@ -339,6 +354,7 @@ impl Config {
             format!("starve={:.0}", self.starve),
             format!("dead={}", self.dead as u8),
             format!("skeleton={}", self.skeleton as u8),
+            format!("tank_pet={}", self.tank_pet as u8),
         ];
         lines.push(String::new());
         let _ = std::fs::write(dir.join("config.txt"), lines.join("\n"));

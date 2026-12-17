@@ -253,6 +253,220 @@ pub const KINDS: &[Kind] = &[
         ],
         colors: &[[0xE0453A, 0xFFB347, 0xC42848], [0xE8B83D, 0xFFE9A8, 0xD89A20], [0xC8D4E0, 0xF4FAFF, 0xA8B8CC]],
     },
+    Kind {
+        id: "shrimp",
+        name: "Tép cảnh",
+        price: 5,
+        speed: 8.0,
+        zone: 1.0,
+        school: true,
+        wag: 0.6,
+        art: &[
+            "..........F.F",
+            "...AAAAA..F.F",
+            "..ACAACAAAAF.",
+            "FAAAAAAAAEAA.",
+            "FFa.aaCAAAAA.",
+            "F...f.f.f.F..",
+            ".....f.f.f...",
+        ],
+        colors: &[[0xE8453A, 0xFFB0A0, 0xFF8A7A], [0x3F7BE8, 0xBFE0FF, 0x7CB0FF], [0xFFD23D, 0xFFF3B0, 0xFFE78A]],
+    },
+    Kind {
+        id: "crab",
+        name: "Cua",
+        price: 14,
+        speed: 5.0,
+        zone: 1.0,
+        school: false,
+        wag: 0.0,
+        art: &[
+            ".AA...........AA.",
+            "AA.A.........A.AA",
+            "AAAA..H...H..AAAA",
+            ".AA...E...E...AA.",
+            "..A..AAAAAAA..A..",
+            "..AAAAAAAAAAAAA..",
+            "....ACAAAAACA....",
+            "..AAAAAAAAAAAAA..",
+            ".A..AaaaaaaaA..A.",
+            "A..A..A...A..A..A",
+        ],
+        colors: &[[0xE8552E, 0xFFB347, 0xE8552E], [0x3F8CC8, 0xFFD9A0, 0x3F8CC8]],
+    },
+    Kind {
+        id: "jellyfish",
+        name: "Sứa",
+        price: 22,
+        speed: 3.5,
+        zone: 0.35,
+        school: false,
+        wag: 0.0,
+        art: &[
+            "...AAAAAA...",
+            "..AHAAAAAA..",
+            ".AHAAAAAAAA.",
+            "AAACAACAACAA",
+            "AAAAAAAAAAAA",
+            "FAFFAFFAFFAF",
+            ".F..F..F..F.",
+            ".F..F..F..F.",
+            "F..F..F..F..",
+            "F..F..F..F..",
+            ".F..F..F..F.",
+            ".F..F..F..F.",
+            "...F.....F..",
+        ],
+        colors: &[[0xF0A8E8, 0xFFFFFF, 0xD880D8], [0x9AD0FF, 0xFFFFFF, 0x6FB0F0], [0xFFC890, 0xFFFFFF, 0xF0A060]],
+    },
+    Kind {
+        id: "eel",
+        name: "Lươn",
+        price: 30,
+        speed: 8.0,
+        zone: 0.95,
+        school: false,
+        wag: 2.4,
+        art: &[
+            "......................AAAA....",
+            "FFAACAAACAAACAAACAAACAAAAAEA..",
+            ".FFAAAAAAAAAAAAAAAAAAAAAAAAAA.",
+            "..FFHHHHHHHHHHHHHHHHHHHHHHHH..",
+        ],
+        colors: &[[0x7A6A34, 0x4A3E1C, 0x8F7E44], [0xE8B83D, 0x5C4A1E, 0xF0CE70], [0x4A5068, 0x7CD8FF, 0x666E8C]],
+    },
+    Kind {
+        id: "turtle",
+        name: "Rùa",
+        price: 38,
+        speed: 4.5,
+        zone: 0.7,
+        school: false,
+        wag: 0.5,
+        art: &[
+            "......CCCCCCC.......",
+            "....CCCcCCCcCCC.....",
+            "...CCcCCCcCCCcCC.AAA",
+            "..CCCCCcCCCcCCCCAAEA",
+            "..CcCCCCCcCCCCcCAAAA",
+            "AA.FFFFFFFFFFFFFAAA.",
+            ".AAHHHHHHHHHHHHAA...",
+            "...AAA......AAAA....",
+            "..AAA........AAAA...",
+            "..A............AA...",
+        ],
+        colors: &[[0x8CC864, 0x4E7A3A, 0xC8B26A], [0x9AD0A0, 0x8B5A2B, 0xE0C890]],
+    },
+    Kind {
+        id: "axolotl",
+        name: "Kỳ giông Mexico",
+        price: 40,
+        speed: 5.0,
+        zone: 0.9,
+        school: false,
+        wag: 1.2,
+        art: &[
+            "..............F.F...",
+            "..FFFFF......FFF.F..",
+            ".FFFFFFFAAAA..FAAAA.",
+            "FFFAAAAAAAAAAAAAAAAA",
+            ".FAAAAAAAAAAAAAAEAAA",
+            "...AAAAAAAAAAAAAACA.",
+            "....A.A....A.A..F.F.",
+            "....A.A....A.A......",
+        ],
+        colors: &[[0xFFC8D4, 0xE8607A, 0xFF7A9A], [0x6A6478, 0xC8B8D8, 0x9A88B0], [0xFFE9A8, 0xE8A03D, 0xFFB86A]],
+    },
+    Kind {
+        id: "octopus",
+        name: "Bạch tuộc",
+        price: 45,
+        speed: 5.0,
+        zone: 0.85,
+        school: false,
+        wag: 0.0,
+        art: &[
+            "....AAAAAA....",
+            "..AAAAAAAAAA..",
+            ".AAAAAAAAAAAA.",
+            ".AACAAAAAACAA.",
+            ".AAAAAAAAAAAA.",
+            ".AAHEAAAHEAAA.",
+            ".AAHEAAAHEAAA.",
+            "..AAAAAAAAAA..",
+            "..AAAACCAAAA..",
+            ".AAAAAAAAAAAA.",
+            "AAaAA.AA.AAaAA",
+            "Aa.AA.aA..AA.A",
+            "A..Aa..A..aA.A",
+            "AA..A..AA..A..",
+            ".A..AA..A..AA.",
+        ],
+        colors: &[[0xE8604A, 0xFFB0A0, 0xE8604A], [0x8E6BD9, 0xC8B0FF, 0x8E6BD9], [0x2EB8A6, 0xA0F0E0, 0x2EB8A6]],
+    },
+    Kind {
+        id: "stingray",
+        name: "Cá đuối",
+        price: 65,
+        speed: 7.0,
+        zone: 0.9,
+        school: false,
+        wag: 1.4,
+        art: &[
+            "..........AAAAA.......",
+            "........AAAAAAAAA.....",
+            "......AACAAAACAAAAA...",
+            "FFFAAAAAAAACAAAAAAEAA.",
+            "...FFFAACAAAAACAAAAAAA",
+            "......AAAAAAAAAAAAEAA.",
+            "........AAACAAAAAA....",
+            "..........AAAAA.......",
+        ],
+        colors: &[[0xA8875C, 0x6FC0F0, 0x86683F], [0x3A3A4A, 0xF4F4FA, 0x55556A]],
+    },
+    Kind {
+        id: "dolphin",
+        name: "Cá heo",
+        price: 100,
+        speed: 15.0,
+        zone: 0.35,
+        school: false,
+        wag: 1.8,
+        art: &[
+            "............FF...........",
+            "...........FFF...........",
+            ".......AAAAAAAAAAA.......",
+            "FF...AAAAAAAAAAAAAAA.....",
+            ".FFAAAAAAAAAAAAAAAEAAAAA.",
+            ".FFAAHHHHHHHHHHHAAAAAAAAA",
+            "FF...HHHHHHHHHHHHHHH.....",
+            ".........FFF.............",
+            "........FF...............",
+        ],
+        colors: &[[0x6F9CC8, 0xFFFFFF, 0x587FA8], [0xF0A8C0, 0xFFFFFF, 0xD888A4]],
+    },
+    Kind {
+        id: "crocodile",
+        name: "Cá sấu",
+        price: 110,
+        speed: 6.0,
+        zone: 0.85,
+        school: false,
+        wag: 2.0,
+        art: &[
+            "........f.f.f.f.f.f...AA..........",
+            ".....f.AAAAAAAAAAAAA.AAEA.........",
+            "...f.AAAACAAACAAACAAAAAAAAAAAAA.A.",
+            ".f.AAACAAAAAAAAAAAAACAAAAAAAAAAAAA",
+            "AAAAAAAACAAACAAACAAAAAAHAHAHAHAHAH",
+            "aAAaaaAAAAAAAAAAAAAAAAAAAAAAAAAAA.",
+            "......HHHHHHHHHHHHHHHHaaaaaaaaaa..",
+            ".......AAA.HHHHHHHH.AAA...........",
+            "......aAAa.........aAAa...........",
+            "......H.H.H........H.H.H..........",
+        ],
+        colors: &[[0x6A9A42, 0x3F6628, 0x4E7A34], [0xF4EAD0, 0xDCC898, 0xE8D9B4]],
+    },
 ];
 
 pub fn kind_index(id: &str) -> Option<usize> {
@@ -271,6 +485,27 @@ impl Kind {
             10..=13 => 2.0,
             14..=18 => 3.0,
             _ => 5.0,
+        }
+    }
+
+    /// Fine out of the water too.
+    pub fn amphibious(&self) -> bool {
+        matches!(self.id, "turtle" | "crab" | "crocodile")
+    }
+
+    /// Eats small neighbours when starving.
+    pub fn hunter(&self) -> bool {
+        self.id == "crocodile"
+    }
+
+    /// What to know before buying one, to go after its size.
+    pub fn habit(&self) -> &'static str {
+        if self.hunter() {
+            ", đói quá sẽ đớp cá nhỏ, lên cạn được"
+        } else if self.amphibious() {
+            ", lên cạn được"
+        } else {
+            ""
         }
     }
 
@@ -294,6 +529,8 @@ pub struct Sprite {
     pub w: i32,
     pub h: i32,
     px: Vec<u32>,
+    /// The whole body winds, not only the tail.
+    snaky: bool,
 }
 
 impl Sprite {
@@ -335,7 +572,7 @@ impl Sprite {
                 }
             }
         }
-        Sprite { w, h, px }
+        Sprite { w, h, px, snaky: kind.id == "eel" }
     }
 
     /// Draws the fish centered at (`cx`, `cy`). `turn` goes from -1 (facing left) to 1 (right) and
@@ -354,7 +591,8 @@ impl Sprite {
             }
             // The wave grows toward the tail (the left end of the art).
             let back = 1.0 - sx as f32 / self.w as f32;
-            let sway = ((phase - back * 2.5).sin() * wag * back * back).round() as i32;
+            let bend = if self.snaky { (phase - back * 7.0).sin() * (0.35 + 0.65 * back) } else { (phase - back * 2.5).sin() * back * back };
+            let sway = (bend * wag).round() as i32;
             for sy in 0..self.h {
                 let row = if belly_up { self.h - 1 - sy } else { sy };
                 let c = self.px[(row * self.w + sx) as usize];

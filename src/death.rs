@@ -69,8 +69,7 @@ impl App {
     /// Mouse events on the tank, its fish or a grave; true when `ev` was one.
     pub(crate) fn place_event(&mut self, ev: &Ev, c: (f32, f32)) -> bool {
         if self.tank.owns(ev.hwnd) {
-            let area = self.world.monitor_at(c.0 as i32, c.1 as i32).map_or_else(win::work_area, |m| m.work);
-            if let aquarium::Ui::Open(level) = self.tank.event(ev.hwnd, ev.kind, c, area) {
+            if let aquarium::Ui::Open(level) = self.tank.event(ev.hwnd, ev.kind, c) {
                 self.tank_bubble(level);
             }
             return true;
@@ -90,9 +89,12 @@ impl App {
         self.bubble = Some(BubbleMenu::open_panel(panel, at, area, self.win.dpi_scale()));
     }
 
-    /// Opens one level of the tank's bubbles.
+    /// Opens one level of the tank's buttons, along its edges.
     pub(crate) fn tank_bubble(&mut self, level: u32) {
-        self.open_panel(self.tank.panel(level, self.pet.needs.coins), self.tank.anchor(level));
+        self.bubble = None;
+        let thing = self.tank.anchor(level);
+        let area = self.world.monitor_at((thing.left + thing.right) / 2, (thing.top + thing.bottom) / 2).map_or_else(win::work_area, |m| m.work);
+        self.bubble = Some(BubbleMenu::open_dock(self.tank.panel(level, self.pet.needs.coins), thing, area, self.win.dpi_scale()));
     }
 
     /// Opens the bubbles of the grave chosen last.
@@ -109,6 +111,7 @@ impl App {
                 self.tank_bubble(id);
                 return true;
             }
+            aquarium::TOGGLE if self.cfg.tank_pet => return true,
             aquarium::FIRST..=aquarium::LAST => {
                 self.tank.command(id, &mut self.pet.needs.coins);
                 if let Some(level) = aquarium::Tank::level_after(id) {
@@ -151,8 +154,8 @@ impl App {
         }
     }
 
-    /// The pet dies: it leaves the desktop and a grave comes up where it was.
-    fn die(&mut self) {
+    /// Takes the pet and all it was doing off the desktop.
+    fn leave_desktop(&mut self) {
         self.end_calm();
         self.stop_game();
         if self.net.lan.is_some() {
@@ -174,7 +177,34 @@ impl App {
         self.night.clear();
         self.speech = Speech::new(win::system_scale());
         self.sound.set_loop(None);
+        self.win.set_visible(false);
+        self.pet_shown = false;
+    }
 
+    /// Follows a change of `cfg.tank_pet`: the tank takes the pet's place, or makes way for it.
+    pub(crate) fn settle_kind(&mut self) {
+        let tank = self.cfg.tank_pet;
+        self.tank.main = tank;
+        self.tank.title = if tank { self.pet_name() } else { "Bể cá".into() };
+        if self.tank_main == tank {
+            return;
+        }
+        self.tank_main = tank;
+        if tank {
+            self.leave_desktop();
+            self.intro = false;
+        }
+        if self.tank.on != tank {
+            self.tank.command(aquarium::TOGGLE, &mut self.pet.needs.coins);
+        }
+        if !tank && !self.cfg.dead {
+            self.stand_at(None);
+        }
+    }
+
+    /// The pet dies: it leaves the desktop and a grave comes up where it was.
+    fn die(&mut self) {
+        self.leave_desktop();
         let area = self.world.monitor_at(self.pet.x as i32, self.pet.y as i32 - 1).map_or_else(win::work_area, |m| m.work);
         let mut x = self.pet.x as i32;
         let room = (80.0 * self.win.dpi_scale()) as i32;
@@ -190,15 +220,13 @@ impl App {
         self.graves.sounds.push(Sfx::Dig);
         self.cfg.dead = true;
         self.cfg.starve = 0.0;
-        self.win.set_visible(false);
-        self.pet_shown = false;
         self.tray.set_tip(&format!("MPets - {name} đã mất"));
         self.tray.notify("MPets", &format!("{name} đã chết vì bị bỏ đói quá lâu. Bấm chuột phải vào mộ để thắp hương và dọn cỏ."));
         self.save();
         self.graves.save();
     }
 
-    /// One loop turn without a pet: only its friend, the speech bubbles and the timers run.
+    /// One loop turn with no pet on the desktop: only its friend, the speech bubbles and the timers run.
     pub(crate) fn tick_dead(&mut self, dt: f32) {
         if self.friend.is_some() {
             let cursor = win::cursor();
@@ -228,6 +256,12 @@ impl App {
         let n = &mut self.pet.needs;
         (n.hunger, n.dirt, n.mood) = (30.0, 0.0, 65.0);
         self.reload_character();
+        self.stand_at(at);
+        self.save();
+    }
+
+    /// Puts the pet on the floor at screen position `at`, or where it was last.
+    fn stand_at(&mut self, at: Option<(i32, i32)>) {
         self.world.refresh();
         let x = at.map_or(self.pet.x, |p| p.0 as f32);
         let m = self.world.monitor_at(x as i32, at.map_or(self.pet.y as i32, |p| p.1) - 10).map_or_else(win::work_area, |m| m.work);
@@ -236,7 +270,6 @@ impl App {
             None => self.pet.summon(x, m.top as f32),
         }
         self.last_content = None;
-        self.save();
     }
 
     /// The pet digs itself out of its neglected grave, nothing but bones.
@@ -257,11 +290,11 @@ impl App {
             self.graves.keep_ours();
             return;
         };
-        self.cfg.skeleton = false;
+        self.cfg.fresh_character();
         self.cfg.mod_char = None;
         apply_profile(&mut self.cfg, &p);
         self.pet.brain = Brain::new(Personality::from_index(p.personality), 80.0, 50.0);
-        self.intro = true;
+        self.intro = !self.cfg.tank_pet;
         self.live_again(None);
     }
 }

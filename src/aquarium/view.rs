@@ -72,14 +72,15 @@ impl Tank {
     /// What stands still in the tank: water, the landscape and the sand.
     fn backdrop(&self, w: i32, h: i32, top: i32, sand: i32, grime: f32, lit: f32) -> Cells {
         let mut c = Cells::new(w, h);
-        // Water, murkier with dirt; a faint sheen over the empty part of the glass.
+        // Clean water is nearly clear glass, dirt makes it murky; a faint sheen over the empty part of the glass.
         c.fill(2, GLASS_TOP, w - 4, h - 2 - GLASS_TOP, 0xE8F6FF, 0.12);
+        let body = (0.26 + grime * 0.64 + (1.0 - lit) * 0.5).min(0.9);
         for y in top..h - 2 {
             let d = (y - top) as f32 / (h - top) as f32;
-            let blue = mix(0x7FD6F2, 0x1F6FB0, d);
+            let blue = mix(0xEFFBFF, 0xC4EAF7, d);
             let row = dim(mix(blue, 0x6E7434, grime * 0.8), lit);
             for x in 2..w - 2 {
-                c.blend(x, y, row, 0.9);
+                c.blend(x, y, row, body);
             }
         }
         if let Some(i) = self.scene {
@@ -90,7 +91,7 @@ impl Tank {
                 for x in 2..w - 2 {
                     let p = land.get(x, y);
                     if p >> 24 != 0 {
-                        let hazy = if y > top { mix(p, 0x3F8FC4, 0.22) } else { p };
+                        let hazy = if y > top { mix(p, 0xC4EAF7, 0.08) } else { p };
                         c.set(x, y, dim(mix(hazy, 0x6E7434, grime * 0.55), lit));
                     }
                 }

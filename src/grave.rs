@@ -694,7 +694,7 @@ impl Graves {
 
     /// The bubbles of the chosen grave, and what the info card beside them says.
     pub fn panel(&self, coins: u32) -> Panel {
-        let Some(g) = self.list.get(self.menu_of) else { return Panel { items: Vec::new(), stats: Vec::new(), card: Vec::new() } };
+        let Some(g) = self.list.get(self.menu_of) else { return Panel { items: Vec::new(), stats: Vec::new(), card: Vec::new(), split: 0 } };
         let now = now_secs();
         let item = |id: u32, icon: &'static [&'static str], on: bool, color: u32, tip: &str| PanelItem {
             id,
@@ -734,7 +734,7 @@ impl Graves {
         if g.fate == Fate::None && g.ours && g.weeds > 0.85 {
             card.push("Để thêm nữa là có chuyện lạ xảy ra đó.".into());
         }
-        Panel { items, stats, card }
+        Panel { items, stats, card, split: 0 }
     }
 
     /// Runs menu command `id` on the grave whose menu was opened.

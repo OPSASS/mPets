@@ -15,7 +15,7 @@ use crate::win::{self, Dib, EvKind, PetWindow, WinKind};
 #[derive(Clone, PartialEq)]
 pub struct Profile {
     pub name: String,
-    /// 0 = person, 1 = built-in animal (`species`), 2 = keep the photo character.
+    /// 0 = person, 1 = built-in animal (`species`), 2 = keep the photo character, 3 = fish tank.
     pub kind: usize,
     pub species: Species,
     /// Drawn as a turning 3D figure.
@@ -65,6 +65,8 @@ const ROW: i32 = 17;
 const LABEL_X: i32 = 12;
 const BOX_X: i32 = 96;
 const BOX_W: i32 = 120;
+/// Index of the fish tank in `Form::kinds`.
+const TANK: usize = Species::ALL.len() + 1;
 const PANEL: (i32, i32, i32, i32) = (228, 48, 82, 197);
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -115,7 +117,7 @@ enum Hit {
 
 struct Form {
     name: String,
-    /// Index into `kinds`: 0 person, then the animals of `Species::ALL`, then the photo.
+    /// Index into `kinds`: 0 person, then the animals of `Species::ALL`, the fish tank, the photo.
     kind: usize,
     kinds: Vec<&'static str>,
     three_d: bool,
@@ -150,6 +152,7 @@ impl Form {
     fn enabled(&self, f: Field) -> bool {
         match f {
             Field::Hair | Field::Color | Field::Outfit | Field::Hat | Field::Acc | Field::Glasses => self.kind == 0,
+            Field::Gender | Field::Pers | Field::Addr | Field::Me => self.kind != TANK,
             Field::View => self.species().is_some() || self.kind == 0,
             Field::Coat => self.species().is_some_and(|s| crate::voxel::coats(s).len() > 1),
             _ => true,
@@ -259,6 +262,7 @@ impl Form {
         let kind = match self.kind {
             0 => 0,
             k if k <= Species::ALL.len() => 1,
+            TANK => 3,
             _ => 2,
         };
         Profile {
@@ -516,12 +520,14 @@ pub fn run(current: &Profile, photo: Option<(usize, usize, Vec<u32>)>, first: bo
     let hwnd = window.hwnd as usize;
     let mut kinds = vec!["Người"];
     kinds.extend(Species::ALL.iter().map(|s| s.name()));
+    kinds.push("Bể cá");
     if photo.is_some() {
         kinds.push("Nhân vật từ ảnh");
     }
     let kind = match current.kind {
         0 => 0,
         1 => 1 + Species::ALL.iter().position(|s| *s == current.species).unwrap_or(0),
+        3 => TANK,
         _ => kinds.len() - 1,
     };
     let mut form = Form {
@@ -560,6 +566,9 @@ pub fn run(current: &Profile, photo: Option<(usize, usize, Vec<u32>)>, first: bo
                 return Character::preview_3d(Some(&form.look), Species::Cat, crate::look::Wear::default(), &keys, box_w, box_h);
             }
             return Character::person(1, &form.look).pictures(&keys, box_w, box_h);
+        }
+        if form.kind == TANK {
+            return crate::aquarium::preview(box_w);
         }
         let p = photo.clone().unwrap_or((1, 1, vec![0]));
         vec![p.clone(), p]
@@ -669,7 +678,7 @@ pub fn run(current: &Profile, photo: Option<(usize, usize, Vec<u32>)>, first: bo
         if dirty {
             dirty = false;
             let caret = (started.elapsed().as_millis() / 450) % 2 == 0;
-            ui.draw(&form, hover, tab_hover, caret, &previews[wave as usize], form.kind > Species::ALL.len());
+            ui.draw(&form, hover, tab_hover, caret, &previews[wave as usize], form.kind > TANK);
             ui.win.present(wx, wy);
             if !shown {
                 shown = true;
@@ -726,7 +735,7 @@ mod live {
         });
         let p = Profile {
             name: "Mi".into(),
-            kind: 0,
+            kind: std::env::var("MPETS_KIND").ok().and_then(|v| v.parse().ok()).unwrap_or(0),
             species: Species::Cat,
             three_d: false,
             wear: crate::look::Wear::default(),

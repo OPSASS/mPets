@@ -30,12 +30,6 @@ const ICON_FILTER: &[&str] = &["KKKKKKK..", "KUUUUUKK.", "KUkUkUKGK", "KUUUUUKGK
 const ICON_AIR: &[&str] = &["...uu....", "...uu..u.", ".u.......", "....uuu..", "....uHu..", ".uu.uuu..", ".uu......", "...KKKK..", "..KGGGGK.", "..KKKKKK."];
 const ICON_PLACE: &[&str] = &["KKKKKKKKK", "KHHHHHHHK", "KHHHHHHHK", "KHHHHHHHK", "KHHHHHUUK", "KHHHHHUUK", "KKKKKKKKK", "...KKK...", "..KKKKK.."];
 const ICON_BOX: &[&str] = &["KKKKKKKKKK", "KwwwyywwwK", "KKKKKKKKKK", ".KwwyywwK.", ".KwwyywwK.", ".KwwwwwwK.", ".KwwwwwwK.", ".KKKKKKKK."];
-const CORNER_ART: [&[&str]; 4] = [
-    &["KKKKKKKKK", "KHHHHHHHK", "KHHHHHHHK", "KHHHHHUUK", "KHHHHHUUK", "KKKKKKKKK"],
-    &["KKKKKKKKK", "KHHHHHHHK", "KHHHHHHHK", "KUUHHHHHK", "KUUHHHHHK", "KKKKKKKKK"],
-    &["KKKKKKKKK", "KHHHHHUUK", "KHHHHHUUK", "KHHHHHHHK", "KHHHHHHHK", "KKKKKKKKK"],
-    &["KKKKKKKKK", "KUUHHHHHK", "KUUHHHHHK", "KHHHHHHHK", "KHHHHHHHK", "KKKKKKKKK"],
-];
 const SIZE_ART: [&[&str]; 3] = [
     &[".........", "..KKKKK..", "..KuuuK..", "..KBBBK..", "..KKKKK.."],
     &["KKKKKKK..", "KuuuuuK..", "KBBBBBK..", "KBBBBBK..", "KKKKKKK.."],
@@ -123,7 +117,7 @@ impl Tank {
                     })
                     .collect();
                 items.push(back());
-                Panel { items, stats: Vec::new(), card: vec!["Tiểu cảnh".into(), have, "Mua một lần, đổi qua lại thoải mái.".into()] }
+                Panel { items, stats: Vec::new(), split: 0, card: vec!["Tiểu cảnh".into(), have, "Mua một lần, đổi qua lại thoải mái.".into()] }
             }
             L_DECOR | L_GEAR => {
                 let (range, title) = if level == L_GEAR { (0..MACHINES, "Thiết bị") } else { (MACHINES..GEAR.len(), "Đồ trang trí") };
@@ -146,19 +140,16 @@ impl Tank {
                     })
                     .collect();
                 items.push(back());
-                Panel { items, stats: Vec::new(), card: vec![title.into(), have, "Viền vàng là đang đặt trong bể.".into()] }
+                Panel { items, stats: Vec::new(), split: 0, card: vec![title.into(), have, "Viền vàng là đang đặt trong bể.".into()] }
             }
             L_PLACE => {
-                let pick = |on: bool, color: u32| if on { GOLD } else { color };
-                let mut items: Vec<PanelItem> = ["Góc dưới phải", "Góc dưới trái", "Góc trên phải", "Góc trên trái"]
-                    .iter()
-                    .enumerate()
-                    .map(|(i, t)| item(CORNER0 + i as u32, Icon::Rows(CORNER_ART[i]), pick(self.corner == i, BLUE), t))
-                    .collect();
-                items.extend(["Bể nhỏ", "Bể vừa", "Bể lớn"].iter().enumerate().map(|(i, t)| item(SIZE0 + i as u32, Icon::Rows(SIZE_ART[i]), pick(self.size == i, GREEN), t)));
-                items.push(item(TOGGLE, Icon::Rows(ICON_BOX), PINK, "Cất bể cá"));
+                let pick = |on: bool| if on { GOLD } else { GREEN };
+                let mut items: Vec<PanelItem> = ["Bể nhỏ", "Bể vừa", "Bể lớn"].iter().enumerate().map(|(i, t)| item(SIZE0 + i as u32, Icon::Rows(SIZE_ART[i]), pick(self.size == i), t)).collect();
+                if !self.main {
+                    items.push(item(TOGGLE, Icon::Rows(ICON_BOX), PINK, "Cất bể cá"));
+                }
                 items.push(back());
-                Panel { items, stats: Vec::new(), card: vec!["Vị trí và cỡ bể".into(), "Dùng chuột kéo bể cũng đổi được góc.".into()] }
+                Panel { items, stats: Vec::new(), split: 0, card: vec!["Cỡ bể".into(), "Kéo bể bằng chuột để đặt ở bất kỳ đâu.".into()] }
             }
             _ => match self.fish.get(level.wrapping_sub(FISH0) as usize) {
                 Some(f) => self.fish_panel(level - FISH0, f),
@@ -179,20 +170,25 @@ impl Tank {
         if self.fish.iter().any(|f| f.dead) {
             items.push(item(BURY, rows(ICON_SKULL), GRAY, "Vớt cá chết"));
         }
+        // Looking after the fish along the top, the rest along the bottom.
+        items.push(item(LIGHT, rows(ICON_LAMP), lit(self.light, GRAY), if self.light { "Tắt đèn" } else { "Bật đèn" }));
+        let split = items.len();
         items.extend([
             item(L_BUY, rows(ICON_COIN), GOLD, "Mua cá"),
             item(L_SCHOOL, rows(ICON_FISH), PINK, "Đàn cá: xem từng con, bán cá"),
             item(L_SCENE, rows(ICON_PLANT), GREEN, "Tiểu cảnh"),
             item(L_DECOR, rows(ICON_CASTLE), 0xFF8E_6BD9, "Đồ trang trí"),
             item(L_GEAR, rows(ICON_FILTER), BLUE, "Thiết bị: máy lọc, sục khí, ốc, trai"),
-            item(LIGHT, rows(ICON_LAMP), lit(self.light, GRAY), if self.light { "Tắt đèn" } else { "Bật đèn" }),
-            item(L_PLACE, rows(ICON_PLACE), GRAY, "Vị trí, cỡ bể, cất bể"),
+            item(L_PLACE, rows(ICON_PLACE), GRAY, if self.main { "Cỡ bể" } else { "Cỡ bể, cất bể" }),
         ]);
+        if self.main {
+            items.push(item(crate::cmd::SETTINGS, rows(bubble::ICON_GEAR), GRAY, "Cài đặt"));
+        }
         let n = self.living().count();
         let mean = |f: fn(&Fish) -> f32| self.living().map(f).sum::<f32>() / n.max(1) as f32;
         let (clean, full, health) = (100.0 - self.dirt, 100.0 - mean(|f| f.hunger), mean(|f| f.health));
         let mut stats = vec![Stat { value: clean / 100.0, color: BLUE, icon: bubble::STAT_CLEAN }];
-        let mut card = vec!["Bể cá".to_string(), format!("{}/{MAX_FISH} con, bạn có {coins} xu", self.fish.len()), format!("Nước sạch {clean:.0}%")];
+        let mut card = vec![self.title.clone(), format!("{}/{MAX_FISH} con, bạn có {coins} xu", self.fish.len()), format!("Nước sạch {clean:.0}%")];
         if n > 0 {
             stats.push(Stat { value: full / 100.0, color: ORANGE, icon: bubble::STAT_FOOD });
             stats.push(Stat { value: health / 100.0, color: RED, icon: STAT_HEALTH });
@@ -202,7 +198,7 @@ impl Tank {
         if self.pearl_ready() {
             card.push("Trai đang mở, bấm vào để lấy ngọc.".into());
         }
-        Panel { items, stats, card }
+        Panel { items, stats, card, split }
     }
 
     fn buy_panel(&self, coins: u32) -> Panel {
@@ -215,13 +211,13 @@ impl Tank {
                 icon: fish_icon(&Sprite::new(k, 0, 1.0, false), false),
                 enabled: !full && coins >= k.price,
                 color: BLUE,
-                tip: format!("{}, cỡ {}", k.name, k.size_name()),
+                tip: format!("{}, cỡ {}{}", k.name, k.size_name(), k.habit()),
                 label: format!("{} xu", k.price),
             })
             .collect();
         items.push(back());
-        let note = if full { "Bể đã đủ cá, bán bớt để mua thêm." } else { "Cá to làm nước bẩn nhanh hơn cá nhỏ." };
-        Panel { items, stats: Vec::new(), card: vec!["Mua cá".into(), format!("{}/{MAX_FISH} con, bạn có {coins} xu", self.fish.len()), note.into()] }
+        let note = if full { "Bể đã đầy, bán bớt để mua thêm." } else { "Con to làm nước bẩn nhanh hơn con nhỏ." };
+        Panel { items, stats: Vec::new(), split: 0, card: vec!["Mua cá".into(), format!("{}/{MAX_FISH} con, bạn có {coins} xu", self.fish.len()), note.into()] }
     }
 
     fn school_panel(&self) -> Panel {
@@ -252,7 +248,7 @@ impl Tank {
         if self.fish.is_empty() {
             card.push("Chưa có con nào.".into());
         }
-        Panel { items, stats: Vec::new(), card }
+        Panel { items, stats: Vec::new(), split: 0, card }
     }
 
     fn fish_panel(&self, i: u32, f: &Fish) -> Panel {
@@ -275,8 +271,8 @@ impl Tank {
         if f.dead {
             card.push("Đã chết".into());
         } else if let Some(o) = &f.out {
-            card.push(format!("Đang ở ngoài nước, còn {}:{:02}. Kéo vào bể ngay!", o.left as u32 / 60, o.left as u32 % 60));
+            card.push(if f.info().amphibious() { "Đang dạo chơi bên ngoài, kéo vào bể lúc nào cũng được.".into() } else { format!("Đang ở ngoài nước, còn {}:{:02}. Kéo vào bể ngay!", o.left as u32 / 60, o.left as u32 % 60) });
         }
-        Panel { items, stats, card }
+        Panel { items, stats, card, split: 0 }
     }
 }

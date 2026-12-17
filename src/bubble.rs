@@ -329,6 +329,9 @@ pub struct Panel {
     pub items: Vec<PanelItem>,
     pub stats: Vec<Stat>,
     pub card: Vec<String>,
+    /// Docked to a thing: this many of the items go along its top edge, the rest along the
+    /// bottom one.
+    pub split: usize,
 }
 
 struct Laid {
@@ -374,6 +377,8 @@ pub struct BubbleMenu {
     labels: Vec<String>,
     small: HFONT,
     card: Option<PetWindow>,
+    /// Set when the items lie in strips along the edges of something instead of a ring.
+    dock: Option<Dock>,
     /// The bubble (false) or bar button (true) under the cursor and how long it has been there.
     tip_on: Option<(bool, usize)>,
     tip_t: f32,
@@ -391,6 +396,26 @@ const ARC_FROM: f32 = 180.0;
 const ARC_TO: f32 = 360.0;
 const STAGGER: f32 = 0.03;
 const CLOSE_TIME: f32 = 0.14;
+
+/// Strips of buttons along the edges of a thing, with a box of information. Rectangles are
+/// (left, top, width, height) in the menu's window.
+struct Dock {
+    strips: Vec<(f32, f32, f32, f32)>,
+    info: (f32, f32, f32, f32),
+    lines: Vec<(String, i32)>,
+    title: HFONT,
+    /// Size of a button.
+    tile: (f32, f32),
+}
+
+/// Width of a gauge in the box of information, and the height of its row.
+const GAUGE: (f32, f32) = (74.0, 20.0);
+
+impl Drop for Dock {
+    fn drop(&mut self) {
+        win::delete_font(self.title);
+    }
+}
 
 impl Drop for BubbleMenu {
     fn drop(&mut self) {
@@ -602,6 +627,7 @@ impl BubbleMenu {
             labels: Vec::new(),
             small: win::font((11.0 * k) as i32, true),
             card: None,
+            dock: None,
             tip_on: None,
             tip_t: 0.0,
             tip_win: None,
@@ -647,6 +673,204 @@ impl BubbleMenu {
             image::Rgba([c(16), c(8), c(0), 255])
         });
         img.save(path).unwrap();
+    }
+
+    /// Opens a panel as strips along the top and bottom edges of `thing` (screen px).
+    pub fn open_dock(panel: Panel, thing: RECT, area: RECT, k: f32) -> Self {
+        let Panel { items, stats, card, split } = panel;
+        let mut win = PetWindow::create(WinKind::Menu);
+        let font = win::font((13.0 * k) as i32, false);
+        let title = win::font((15.0 * k) as i32, true);
+        let labelled = items.iter().any(|i| !i.label.is_empty());
+        let tile = (44.0 * k, if labelled { 56.0 * k } else { 44.0 * k });
+        let (gap, pad, between) = (5.0 * k, 7.0 * k, 5.0 * k);
+
+        // Size of each block: the box of information, then the strips.
+        let line_gap = 2.0 * k;
+        let lines: Vec<(String, i32, i32)> = card
+            .into_iter()
+            .enumerate()
+            .map(|(i, t)| {
+                let (w, h) = win::measure_text(win.dc(), if i == 0 { title } else { font }, &t, (460.0 * k) as i32);
+                (t, w, h)
+            })
+            .collect();
+        let gauges = stats.len() as f32 * GAUGE.0 * k;
+        let info_w = lines.iter().map(|l| l.1 as f32).fold(gauges, f32::max) + 4.0 * pad;
+        let info_h = lines.iter().map(|l| l.2 as f32 + line_gap).sum::<f32>() + if stats.is_empty() { 0.0 } else { GAUGE.1 * k } + 2.0 * pad;
+        let wide = (thing.right - thing.left) as f32;
+        let most = (((wide - 2.0 * pad + gap) / (tile.0 + gap)) as usize).clamp(9, 12);
+        let split = if split == 0 { items.len() } else { split.min(items.len()) };
+        let shape = |n: usize| {
+            let rows = n.div_ceil(most).max(1);
+            let cols = n.div_ceil(rows);
+            (cols, cols as f32 * (tile.0 + gap) - gap + 2.0 * pad, rows as f32 * (tile.1 + gap) - gap + 2.0 * pad)
+        };
+        let (upper, lower) = (shape(split), shape(items.len() - split));
+        let has_lower = split < items.len();
+
+        // Top and bottom edges first; what does not fit on one side moves to the other.
+        let (top, bottom) = (thing.top as f32, thing.bottom as f32);
+        let (a_top, a_bottom) = (area.top as f32, area.bottom as f32);
+        let below = has_lower && bottom + between + lower.2 <= a_bottom;
+        let mut stack = vec![(0, info_h)];
+        if has_lower && !below {
+            stack.push((2, lower.2));
+        }
+        stack.push((1, upper.2));
+        let tall = stack.iter().map(|b| b.1 + between).sum::<f32>();
+        let mut y = top - tall;
+        if y < a_top {
+            let start = bottom + between + if below { lower.2 + between } else { 0.0 };
+            if start + tall <= a_bottom {
+                stack.reverse();
+                y = start;
+            } else {
+                y = a_top;
+            }
+        }
+        let mid = (thing.left + thing.right) as f32 / 2.0;
+        let place = |w: f32, h: f32, y: f32| {
+            let lo = area.left as f32 + 4.0 * k;
+            ((mid - w / 2.0).clamp(lo, (area.right as f32 - w - 4.0 * k).max(lo)), y, w, h)
+        };
+        let mut blocks = [(0.0f32, 0.0f32, 0.0f32, 0.0f32); 3];
+        for (i, h) in stack {
+            blocks[i] = place([info_w, upper.1, lower.1][i], h, y);
+            y += h + between;
+        }
+        if below {
+            blocks[2] = place(lower.1, lower.2, bottom + between);
+        }
+
+        let used = || blocks.iter().filter(|b| b.2 > 0.0);
+        let edge = 6.0 * k;
+        let left = used().map(|b| b.0).fold(f32::MAX, f32::min) - edge;
+        let up = used().map(|b| b.1).fold(f32::MAX, f32::min) - edge;
+        let right = used().map(|b| b.0 + b.2).fold(f32::MIN, f32::max) + edge;
+        let down = used().map(|b| b.1 + b.3).fold(f32::MIN, f32::max) + edge;
+        let (left, up) = (left.floor(), up.floor());
+        win.resize((right - left).ceil() as i32, (down - up).ceil() as i32);
+        let local = |b: (f32, f32, f32, f32)| (b.0 - left, b.1 - up, b.2, b.3);
+
+        let (mut tips, mut labels) = (Vec::new(), Vec::new());
+        let laid: Vec<Laid> = items
+            .into_iter()
+            .enumerate()
+            .map(|(i, it)| {
+                let (b, cols, j) = if i < split { (local(blocks[1]), upper.0, i) } else { (local(blocks[2]), lower.0, i - split) };
+                let dx = b.0 + pad + tile.0 / 2.0 + (j % cols) as f32 * (tile.0 + gap);
+                let dy = b.1 + pad + tile.1 / 2.0 + (j / cols) as f32 * (tile.1 + gap);
+                tips.push(it.tip);
+                labels.push(it.label);
+                let icon = icon_pixels(&it.icon, (30.0 * k) as usize);
+                Laid { dx, dy, icon, item: BubbleItem { id: it.id, icon: it.icon, enabled: it.enabled, color: it.color }, hover: 0.0 }
+            })
+            .collect();
+        let mut strips = vec![local(blocks[1])];
+        if has_lower {
+            strips.push(local(blocks[2]));
+        }
+        let dock = Dock { strips, info: local(blocks[0]), lines: lines.into_iter().map(|l| (l.0, l.2)).collect(), title, tile };
+        let mut m = BubbleMenu {
+            win,
+            items: laid,
+            stat_icons: stats.iter().map(|st| icon_pixels(&Icon::Rows(st.icon), 7 * (1.6 * k).round().max(2.0) as usize)).collect(),
+            stats,
+            bars: (0.0, 0.0, 0.0),
+            cx: 0.0,
+            cy: 0.0,
+            r: tile.1 / 2.0,
+            k,
+            t: 0.0,
+            closing: None,
+            hovered: None,
+            dirty: true,
+            bar: None,
+            bar_rect: (0.0, 0.0, 0.0, 0.0),
+            field: (0.0, 0.0, 0.0, 0.0),
+            bar_buttons: Vec::new(),
+            bar_icons: Vec::new(),
+            hovered_bar: None,
+            text: String::new(),
+            font,
+            tips,
+            bar_tips: Vec::new(),
+            labels,
+            small: win::font((11.0 * k) as i32, true),
+            card: None,
+            dock: Some(dock),
+            tip_on: None,
+            tip_t: 0.0,
+            tip_win: None,
+            area,
+        };
+        m.render();
+        m.win.present(left as i32, up as i32);
+        m.win.activate();
+        m
+    }
+
+    /// The strips, their buttons and the box of information.
+    fn render_dock(&mut self) {
+        const INK: u32 = 0xFF2B_2233;
+        const PAPER: u32 = 0xFFFF_F7E6;
+        let Some(dock) = self.dock.take() else { return };
+        let k = self.k;
+        let (w, h) = (self.win.w as usize, self.win.h as usize);
+        let fade = (self.t / OPEN_TIME).min(1.0) * self.closing.map_or(1.0, |c| (1.0 - c / CLOSE_TIME).max(0.0));
+        let grown = 1.0 - (1.0 - (self.t / (OPEN_TIME * 2.0)).min(1.0)).powi(3);
+        let pops: Vec<f32> = (0..self.items.len()).map(|i| self.appear(i)).collect();
+        let buf = self.win.buffer();
+        buf.fill(0);
+        for (x, y, bw, bh) in dock.strips.iter().chain([&dock.info]).copied() {
+            rounded(buf, w, h, x + 1.5 * k, y + 2.5 * k, bw, bh, 12.0 * k, 0xFF00_0000, 0.22 * fade);
+            rounded(buf, w, h, x, y, bw, bh, 12.0 * k, INK, fade);
+            rounded(buf, w, h, x + 2.0 * k, y + 2.0 * k, bw - 4.0 * k, bh - 4.0 * k, 10.0 * k, PAPER, fade);
+        }
+        for (i, l) in self.items.iter().enumerate() {
+            let pop = pops[i] * (1.0 + 0.08 * l.hover);
+            if pop <= 0.01 {
+                continue;
+            }
+            let (tw, th) = (dock.tile.0 * pop, dock.tile.1 * pop);
+            let (x, y) = (l.dx - tw / 2.0, l.dy - th / 2.0);
+            let fill = if l.item.enabled { 0xFFFF_FFFF } else { 0xFFDC_D8DC };
+            rounded(buf, w, h, x, y, tw, th, 9.0 * k * pop, l.item.color, fade);
+            rounded(buf, w, h, x + 2.5 * k, y + 2.5 * k, tw - 5.0 * k, th - 5.0 * k, 7.0 * k * pop, fill, fade);
+            let (iw, ih, ipx) = &l.icon;
+            let lift = if dock.tile.1 > dock.tile.0 { 6.0 * k } else { 0.0 };
+            blit_scaled(buf, w, h, ipx, *iw, *ih, l.dx, l.dy - lift, pop, fade * if l.item.enabled { 1.0 } else { 0.45 });
+        }
+        let (ix, iy, _, ih) = dock.info;
+        let pad = 14.0 * k;
+        for (i, st) in self.stats.iter().enumerate() {
+            let (x, y) = (ix + pad + i as f32 * GAUGE.0 * k, iy + ih - 7.0 * k - GAUGE.1 * k / 2.0);
+            let (bx, bw, bh) = (x + 17.0 * k, 48.0 * k, 8.0 * k);
+            pill(buf, w, h, bx, y - bh / 2.0, bw, bh, 0xFFD8_CCC0, fade);
+            let v = (st.value * grown).clamp(0.0, 1.0);
+            if v > 0.02 {
+                pill(buf, w, h, bx, y - bh / 2.0, (bw * v).max(bh), bh, st.color, fade);
+            }
+            let (pw, ph, px) = &self.stat_icons[i];
+            blit_scaled(buf, w, h, px, *pw, *ph, x + 7.0 * k, y, 1.0, fade);
+        }
+        if fade >= 1.0 {
+            let mut y = (iy + 7.0 * k) as i32;
+            for (i, (text, th)) in dock.lines.iter().enumerate() {
+                let clip = RECT { left: (ix + pad) as i32, top: y, right: (ix + dock.info.2 - 4.0 * k) as i32, bottom: y + th };
+                win::draw_text(self.win.dc(), if i == 0 { dock.title } else { self.font }, text, clip, if i == 0 { 0x2B2233 } else { 0x5A5266 });
+                let buf = self.win.buffer();
+                for yy in clip.top.max(0)..clip.bottom.min(h as i32) {
+                    for xx in clip.left.max(0)..clip.right.min(w as i32) {
+                        buf[yy as usize * w + xx as usize] |= 0xFF00_0000;
+                    }
+                }
+                y += th + (2.0 * k) as i32;
+            }
+        }
+        self.dock = Some(dock);
+        self.render_labels();
     }
 
     fn show_card(&mut self, lines: &[String]) {
@@ -741,8 +965,12 @@ impl BubbleMenu {
     fn hit(&self, cursor: (f32, f32)) -> Option<usize> {
         let (ox, oy) = self.origin();
         let (x, y) = (cursor.0 - ox, cursor.1 - oy);
+        let tile = self.dock.as_ref().map(|d| d.tile);
         self.items.iter().position(|l| {
             let (dx, dy) = (x - (self.cx + l.dx), y - (self.cy + l.dy));
+            if let Some((w, h)) = tile {
+                return dx.abs() < w / 2.0 && dy.abs() < h / 2.0;
+            }
             dx * dx + dy * dy < (self.r * 1.15).powi(2)
         })
     }
@@ -913,6 +1141,10 @@ impl BubbleMenu {
     }
 
     fn render(&mut self) {
+        if self.dock.is_some() {
+            self.render_dock();
+            return;
+        }
         let (w, h) = (self.win.w as usize, self.win.h as usize);
         let k = self.k;
         let rb = self.r;
@@ -980,13 +1212,14 @@ impl BubbleMenu {
     fn render_labels(&mut self) {
         let k = self.k;
         let (w, h) = (self.win.w, self.win.h);
+        let drop = if self.dock.is_some() { self.r - 11.0 * k } else { self.r * 0.9 };
         for i in 0..self.labels.len().min(self.items.len()) {
             if self.labels[i].is_empty() || self.appear(i) < 1.0 {
                 continue;
             }
             let (tw, th) = win::measure_text(self.win.dc(), self.small, &self.labels[i], 1000);
             let l = &self.items[i];
-            let (cx, cy) = (self.cx + l.dx, self.cy + l.dy + self.r * 0.9 * (1.0 + 0.15 * l.hover));
+            let (cx, cy) = (self.cx + l.dx, self.cy + l.dy + drop * (1.0 + 0.1 * l.hover));
             let (pw, ph) = (tw as f32 + 12.0 * k, th as f32 + k);
             let color = if l.item.enabled { 0xFF2B_2233 } else { 0xFF8A_8494 };
             pill(self.win.buffer(), w as usize, h as usize, cx - pw / 2.0, cy - ph / 2.0, pw, ph, color, 1.0);

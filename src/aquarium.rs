@@ -36,7 +36,6 @@ const SPONGE: u32 = 1403;
 const CHANGE: u32 = 1404;
 const LIGHT: u32 = 1405;
 const BURY: u32 = 1406;
-const CORNER0: u32 = 1410;
 const SIZE0: u32 = 1415;
 const BUY0: u32 = 1420;
 const GEAR0: u32 = 1450;
@@ -183,6 +182,9 @@ impl Fish {
             return format!("{who}, đã chết");
         }
         if let Some(o) = &self.out {
+            if self.info().amphibious() {
+                return format!("{who}, đang dạo bên ngoài");
+            }
             return format!("{who}, đang ở ngoài, còn {}:{:02}", o.left as u32 / 60, o.left as u32 % 60);
         }
         let age = if self.growth < 0.5 {
@@ -234,7 +236,7 @@ pub enum Ui {
     Open(u32),
 }
 
-/// The fish tank in a corner of the screen.
+/// The fish tank.
 pub struct Tank {
     pub on: bool,
     fish: Vec<Fish>,
@@ -251,8 +253,14 @@ pub struct Tank {
     scenes: [bool; SCENES.len()],
     light: bool,
     size: usize,
-    /// 0 bottom right, 1 bottom left, 2 top right, 3 top left.
-    corner: usize,
+    /// It stands in the right half of the screen.
+    right_side: bool,
+    /// It is the user's pet itself, not just company for it.
+    pub main: bool,
+    /// What its information starts with.
+    pub title: String,
+    /// Where its window was last drawn.
+    shown_at: (i32, i32),
     food: Vec<Pellet>,
     bubbles: Vec<(f32, f32, f32)>,
     /// Seconds into a water change, and the dirt when it began.
@@ -316,7 +324,10 @@ impl Tank {
             scenes: std::array::from_fn(|i| SCENES[i].2 == 0),
             light: true,
             size: 1,
-            corner: 0,
+            right_side: true,
+            main: false,
+            title: "Bể cá".into(),
+            shown_at: (i32::MIN, 0),
             food: Vec::new(),
             bubbles: Vec::new(),
             change: None,
@@ -383,12 +394,12 @@ impl Tank {
     fn to_text(&self) -> String {
         let flags = |f: &[bool; GEAR.len()]| GEAR.iter().zip(f).filter(|(_, on)| **on).map(|(g, _)| g.1).collect::<Vec<_>>().join(",");
         let mut s = format!(
-            "on={}\ndirt={:.1}\nlight={}\nsize={}\ncorner={}\nowned={}\nplaced={}\npearl={:.0}\nalgae={}\nscene={}\nscenes={}\n",
+            "on={}\ndirt={:.1}\nlight={}\nsize={}\npos={}\nowned={}\nplaced={}\npearl={:.0}\nalgae={}\nscene={}\nscenes={}\n",
             self.on as u8,
             self.dirt,
             self.light as u8,
             self.size,
-            self.corner,
+            self.pos.map_or(String::new(), |p| format!("{},{}", p.0, p.1)),
             flags(&self.owned),
             flags(&self.placed),
             self.pearl_t,
@@ -431,7 +442,13 @@ impl Tank {
                 "dirt" => t.dirt = number(v, 0.0, 100.0),
                 "light" => t.light = v == "1",
                 "size" => t.set_size(v.parse().unwrap_or(1)),
-                "corner" => t.corner = v.parse().unwrap_or(0).min(3),
+                "pos" => t.pos = v.split_once(',').and_then(|(x, y)| Some((x.parse().ok()?, y.parse().ok()?))),
+                // Older versions kept it in a corner: 0 bottom right, 1 bottom left, 2 top right, 3 top left.
+                "corner" => {
+                    let a = win::work_area();
+                    let c: u32 = v.parse().unwrap_or(0);
+                    t.pos = Some((if c % 2 == 0 { a.right } else { a.left }, if c < 2 { a.bottom } else { a.top }));
+                }
                 "owned" => t.owned = flags(),
                 "placed" => t.placed = flags(),
                 "pearl" => t.pearl_t = number(v, 0.0, PEARL_TIME),
@@ -574,6 +591,7 @@ impl Tank {
                 self.swim(i, dt);
             }
         }
+        self.hunt(slow);
         if self.dirt > 70.0 && !self.warned.0 {
             self.warned.0 = true;
             self.notes.push("Nước bể cá bẩn lắm rồi, thay nước kẻo cá nhảy ra ngoài.".into());
@@ -582,7 +600,7 @@ impl Tank {
         }
         if !self.warned.1 && self.living().any(|f| f.hunger > 90.0) {
             self.warned.1 = true;
-            self.notes.push("Cá trong bể đói meo rồi, cho cá ăn đi.".into());
+            self.notes.push("Trong bể đói meo rồi, cho ăn đi.".into());
         } else if !self.living().any(|f| f.hunger > 60.0) {
             self.warned.1 = false;
         }
@@ -620,7 +638,7 @@ impl Tank {
 
     fn jump(&mut self, i: usize) {
         let k = self.k;
-        let inward = if self.corner % 2 == 0 { -1.0 } else { 1.0 };
+        let inward = if self.right_side { -1.0 } else { 1.0 };
         let v = (inward * self.rng.range(160.0, 320.0) * k, -self.rng.range(420.0, 560.0) * k);
         let x = self.fish[i].x;
         let at = self.to_screen(x, self.surface());
@@ -628,7 +646,8 @@ impl Tank {
         self.fish[i].face = inward;
         self.sounds.push(Sfx::Splash);
         self.splash(x, 6);
-        self.notes.push(format!("{} nhảy ra ngoài vì nước bẩn quá! Kéo cá vào bể trong 5 phút nhé.", self.fish[i].name));
+        let name = &self.fish[i].name;
+        self.notes.push(if self.fish[i].info().amphibious() { format!("{name} chê nước bẩn, bò ra ngoài chơi rồi.") } else { format!("{name} nhảy ra ngoài vì nước bẩn quá! Kéo vào bể trong 5 phút nhé.") });
         self.changed = true;
     }
 
@@ -830,6 +849,26 @@ impl Tank {
         }
     }
 
+    /// A starving hunter snaps up a small neighbour when no food is left.
+    fn hunt(&mut self, dt: f32) {
+        let Some(h) = self.fish.iter().position(|f| f.info().hunter() && !f.dead && f.out.is_none() && f.hunger > 92.0) else { return };
+        if !self.food.is_empty() || !self.rng.chance(dt * 0.004) {
+            return;
+        }
+        let (x, y) = (self.fish[h].x, self.fish[h].y);
+        let far = |f: &Fish| (f.x - x).powi(2) + (f.y - y).powi(2);
+        let prey = (0..self.fish.len()).filter(|&i| i != h && self.fish[i].out.is_none() && self.fish[i].info().load() <= 1.0).min_by(|&a, &b| far(&self.fish[a]).total_cmp(&far(&self.fish[b])));
+        if let Some(i) = prey {
+            self.fish[h].hunger = 40.0;
+            self.notes.push(format!("{} đói quá nên đớp mất {} rồi! Nhớ cho ăn đều nhé.", self.fish[h].name, self.fish[i].name));
+            self.sounds.push(Sfx::Splash);
+            let x = self.fish[i].x;
+            self.fish.remove(i);
+            self.splash(x, 8);
+            self.changed = true;
+        }
+    }
+
     fn feed(&mut self) {
         let mid = self.rng.range(0.3, 0.7) * self.cells.w as f32;
         for _ in 0..12 {
@@ -877,12 +916,17 @@ impl Tank {
         x >= 0.0 && y >= 0.0 && x < self.cells.w as f32 && y < self.cells.h as f32
     }
 
-    fn corner_pos(&self, area: RECT) -> (i32, i32) {
+    /// `p` moved so that the whole tank lies inside `area`.
+    fn inside(&self, p: (i32, i32), area: RECT) -> (i32, i32) {
         let (w, h) = (self.cells.w * self.ps, self.cells.h * self.ps);
-        let gap = (6.0 * self.k) as i32;
-        let x = if self.corner % 2 == 0 { area.right - w - gap } else { area.left + gap };
-        let y = if self.corner < 2 { area.bottom - h } else { area.top + gap };
-        (x, y)
+        (p.0.clamp(area.left, (area.right - w).max(area.left)), p.1.clamp(area.top, (area.bottom - h).max(area.top)))
+    }
+
+    /// Puts the middle of the tank at screen point `at`, as far as the screen allows.
+    pub fn move_to(&mut self, at: (f32, f32)) {
+        self.pos = Some((at.0 as i32 - self.cells.w * self.ps / 2, at.1 as i32 - self.cells.h * self.ps / 2));
+        self.frame_t = 0.0;
+        self.changed = true;
     }
 
     /// Runs the tank and its windows. `area_at` gives the work area around a screen point,
@@ -899,19 +943,20 @@ impl Tank {
             self.restack = true;
         }
         if !matches!(self.drag, Drag::Tank { .. }) {
-            // Follows its corner when the taskbar or the screen changes.
-            let mid = match self.pos {
-                Some(_) => self.to_screen(self.cells.w as f32 / 2.0, self.cells.h as f32 / 2.0),
-                None => {
-                    let a = win::work_area();
-                    (a.left as f32 + 1.0, a.top as f32 + 1.0)
-                }
-            };
-            let pos = Some(self.corner_pos(area_at(mid.0, mid.1)));
-            if pos != self.pos {
-                self.pos = pos;
+            let p = self.pos.unwrap_or_else(|| {
+                let a = win::work_area();
+                (a.right, a.bottom)
+            });
+            self.pos = Some(p);
+            let mid = self.to_screen(self.cells.w as f32 / 2.0, self.cells.h as f32 / 2.0);
+            let area = area_at(mid.0, mid.1);
+            self.right_side = mid.0 > (area.left + area.right) as f32 / 2.0;
+            let fit = self.inside(p, area);
+            if fit != self.shown_at {
+                self.shown_at = fit;
                 self.frame_t = 0.0;
             }
+            self.pos = Some(fit);
         }
         self.sim(dt);
         self.move_out(dt, cursor, area_at);
@@ -952,7 +997,7 @@ impl Tank {
     /// Fish on the desktop: falling, flopping about, carried, running out of time.
     fn move_out(&mut self, dt: f32, cursor: (f32, f32), area_at: &dyn Fn(f32, f32) -> RECT) {
         let (k, ps) = (self.k, self.ps);
-        let beside = self.to_screen(self.cells.w as f32 * if self.corner % 2 == 0 { -0.15 } else { 1.15 }, self.cells.h as f32 * 0.5);
+        let beside = self.to_screen(self.cells.w as f32 * if self.right_side { -0.15 } else { 1.15 }, self.cells.h as f32 * 0.5);
         for f in &mut self.fish {
             let Some(o) = &mut f.out else { continue };
             let mut x = match o.x {
@@ -998,7 +1043,11 @@ impl Tank {
                 }
             }
             o.x = Some(x);
-            if !f.dead {
+            let dry = !f.dead && !KINDS[f.kind].amphibious();
+            if !f.dead && !dry {
+                f.phase = (f.phase + dt * 6.0) % std::f32::consts::TAU;
+            }
+            if dry {
                 o.left -= dt;
                 if o.left <= 0.0 {
                     f.dead = true;
@@ -1022,7 +1071,7 @@ impl Tank {
                 let mut c = Cells::new(w, h);
                 let (wag, gray) = if f.dead { (0.0, 0.6) } else { (2.5, 0.0) };
                 f.sprite.draw(&mut c, w as f32 / 2.0, 6.0 + f.sprite.h as f32 / 2.0, f.face, f.phase, wag, f.dead, (0x8A8F98, gray));
-                if !f.dead {
+                if dry && !f.dead {
                     // Time left, as a bar that turns from blue to red.
                     let (len, part) = (w - 4, o.left / OUT_LIFE);
                     c.fill(1, 0, len + 2, 4, 0x2B2233, 1.0);
@@ -1121,8 +1170,8 @@ impl Tank {
         self.win.as_ref().is_some_and(|w| w.hwnd as usize == hwnd) || self.out_fish(hwnd).is_some()
     }
 
-    /// A mouse event on one of the tank's windows; `area` is the work area under the cursor.
-    pub fn event(&mut self, hwnd: usize, kind: EvKind, c: (f32, f32), area: RECT) -> Ui {
+    /// A mouse event on one of the tank's windows.
+    pub fn event(&mut self, hwnd: usize, kind: EvKind, c: (f32, f32)) -> Ui {
         if let Some(i) = self.out_fish(hwnd) {
             match kind {
                 EvKind::LDown => {
@@ -1163,11 +1212,6 @@ impl Tank {
             }
             EvKind::LUp | EvKind::CaptureLost => match std::mem::replace(&mut self.drag, Drag::None) {
                 Drag::Tank { moved: true, .. } => {
-                    // Settles in the nearest corner.
-                    let mid = self.to_screen(self.cells.w as f32 / 2.0, self.cells.h as f32 / 2.0);
-                    let right = mid.0 > (area.left + area.right) as f32 / 2.0;
-                    let low = mid.1 > (area.top + area.bottom) as f32 / 2.0;
-                    self.corner = !right as usize + 2 * !low as usize;
                     self.frame_t = 0.0;
                     self.changed = true;
                 }
@@ -1207,12 +1251,15 @@ impl Tank {
         self.fish.iter().rposition(|f| f.out.is_none() && (f.x - x).abs() < f.sprite.w as f32 / 2.0 && (f.y - y).abs() < f.sprite.h as f32 / 2.0)
     }
 
-    /// Where the bubbles of `level` open: over the fish it is about, else over the tank.
-    pub fn anchor(&self, level: u32) -> (f32, f32) {
-        match self.fish.get(level.wrapping_sub(Tank::fish_level(0)) as usize) {
-            Some(Fish { out: Some(Out { x: Some(x), y, .. }), .. }) => (*x, *y),
-            Some(f) => self.to_screen(f.x, f.y),
-            None => self.to_screen(self.cells.w as f32 / 2.0, self.cells.h as f32 / 2.0),
+    /// What the strips of `level` lie around: a fish on the desktop, else the tank.
+    pub fn anchor(&self, level: u32) -> RECT {
+        let out = self.fish.get(level.wrapping_sub(Tank::fish_level(0)) as usize).and_then(|f| f.out.as_ref()?.win.as_ref());
+        match out {
+            Some(w) => w.rect(),
+            None => {
+                let (x, y) = self.pos.unwrap_or_default();
+                RECT { left: x, top: y, right: x + self.cells.w * self.ps, bottom: y + self.cells.h * self.ps }
+            }
         }
     }
 
@@ -1266,8 +1313,12 @@ impl Tank {
                     f.goal_t = 0.0;
                 }
             }
-            c if (CORNER0..CORNER0 + 4).contains(&c) => self.corner = (c - CORNER0) as usize,
-            c if (SIZE0..SIZE0 + 3).contains(&c) => self.set_size((c - SIZE0) as usize),
+            c if (SIZE0..SIZE0 + 3).contains(&c) => {
+                let (w, h) = (self.cells.w, self.cells.h);
+                self.set_size((c - SIZE0) as usize);
+                // It grows from the middle of its base.
+                self.pos = self.pos.map(|p| (p.0 + (w - self.cells.w) * self.ps / 2, p.1 + (h - self.cells.h) * self.ps));
+            }
             c if (BUY0..BUY0 + KINDS.len() as u32).contains(&c) => {
                 let kind = (c - BUY0) as usize;
                 let price = KINDS[kind].price;
@@ -1348,6 +1399,30 @@ impl Tank {
     }
 }
 
+/// Two pictures of a little tank for the window a pet is chosen in, at most `w` px wide.
+pub fn preview(w: usize) -> Vec<(usize, usize, Vec<u32>)> {
+    let mut t = Tank::empty();
+    t.rng = Rng::seeded(11);
+    t.set_size(0);
+    for id in ["clown", "guppy", "turtle", "angel"] {
+        t.add_fish(fish::kind_index(id).unwrap_or(0), 1.0);
+    }
+    for _ in 0..60 {
+        t.sim(0.1);
+    }
+    (0..2)
+        .map(|_| {
+            for _ in 0..4 {
+                t.sim(0.1);
+            }
+            t.draw();
+            let (cw, ch) = (t.cells.w as usize, t.cells.h as usize);
+            let h = w * ch / cw;
+            (w, h, (0..w * h).map(|i| t.cells.px[i / w * ch / h * cw + i % w * cw / w]).collect())
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1404,7 +1479,7 @@ mod tests {
     #[test]
     fn a_fish_put_back_lives_and_one_left_out_dies() {
         let mut t = tank(&["goldfish", "betta"]);
-        t.pos = Some(t.corner_pos(AREA));
+        t.pos = Some(t.inside((AREA.right, AREA.bottom), AREA));
         t.take_out(0, (500.0, 500.0), (0.0, 0.0));
         t.take_out(1, (700.0, 500.0), (0.0, 0.0));
         for f in &mut t.fish {
@@ -1502,7 +1577,7 @@ mod tests {
         save(&mut t, "tank_big");
         t.light = false;
         save(&mut t, "tank_night");
-        let mut c = Cells::new(220, 330);
+        let mut c = Cells::new(220, 380);
         let mut y = 2;
         for k in KINDS {
             let mut x = 2;
@@ -1516,7 +1591,7 @@ mod tests {
             y += tall + 3;
         }
         t.cells = c;
-        let img = image::RgbaImage::from_fn(880, 1320, |x, y| {
+        let img = image::RgbaImage::from_fn(880, 1520, |x, y| {
             let c = t.cells.get(x as i32 / 4, y as i32 / 4);
             if c == 0 { image::Rgba([120, 190, 220, 255]) } else { image::Rgba([(c >> 16) as u8, (c >> 8) as u8, c as u8, 255]) }
         });
@@ -1538,8 +1613,31 @@ mod tests {
         t.fish[2].dead = true;
         t.take_out(1, (500.0, 900.0), (0.0, 0.0));
         for l in [0, 1, 2, 3, 4, 5, 6, 10, 11] {
-            crate::bubble::BubbleMenu::open_panel(t.panel(LEVEL0 + l, 40), (1700.0, 900.0), AREA, 1.25).shot(&format!("{dir}/panel_{l}.png"));
+            crate::bubble::BubbleMenu::open_dock(t.panel(LEVEL0 + l, 40), RECT { left: 1400, top: 500, right: 1760, bottom: 740 }, AREA, 1.25).shot(&format!("{dir}/panel_{l}.png"));
         }
+    }
+
+    #[test]
+    fn the_tank_stays_where_it_is_put() {
+        let mut t = tank(&["guppy"]);
+        (t.ps, t.pos) = (3, Some((700, 300)));
+        assert_eq!(Tank::parse(&t.to_text()).pos, Some((700, 300)));
+        assert_eq!(t.inside((700, 300), AREA), (700, 300));
+        assert_eq!(t.inside((5000, -90), AREA), (1920 - 360, 0), "never off the screen");
+        let base = 300 + t.cells.h * 3;
+        t.command(SIZE0 + 2, &mut 0);
+        assert_eq!(t.pos.unwrap().1 + t.cells.h * 3, base);
+    }
+
+    #[test]
+    fn a_starving_crocodile_eats_only_small_fish() {
+        let mut t = tank(&["crocodile", "koi", "guppy"]);
+        t.fish[0].hunger = 95.0;
+        for _ in 0..4000 {
+            t.hunt(1.0);
+        }
+        assert_eq!(t.fish.iter().map(|f| f.info().id).collect::<Vec<_>>(), ["crocodile", "koi"]);
+        assert!(t.fish[0].hunger < 50.0);
     }
 
     #[test]
