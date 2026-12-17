@@ -456,6 +456,9 @@ const CLICKS_HAPPY: &[&str] = &["Tắc tắc tắc!", "*ngoe nguẩy đuôi*", "
 const RUSTLES: &[&str] = &["*sột soạt*", "*vẫy râu*", "Xì xì!", "*rột roạt*", "*ngó nghiêng*"];
 const RUSTLES_SAD: &[&str] = &["*cụp râu*", "*sột... soạt...*", "Xì..."];
 const RUSTLES_HAPPY: &[&str] = &["*vẫy râu lia lịa*", "*chạy vòng vòng*", "Xì xì xì!"];
+const HISSES: &[&str] = &["Xì xì~", "*thè lưỡi*", "Xìììì!", "*trườn trườn*", "Xì?"];
+const HISSES_SAD: &[&str] = &["*cuộn tròn lại*", "Xì...", "*gục đầu lên đuôi*"];
+const HISSES_HAPPY: &[&str] = &["*lắc lư đầu*", "Xì xì xì~!", "*quấn lấy tay bạn*"];
 
 fn lines(t: Topic) -> &'static [&'static str] {
     use Topic::*;
@@ -723,6 +726,7 @@ impl Talker {
             Species::Rabbit => (SQUEAKS, SQUEAKS_SAD, SQUEAKS_HAPPY),
             Species::Lizard => (CLICKS, CLICKS_SAD, CLICKS_HAPPY),
             Species::Roach => (RUSTLES, RUSTLES_SAD, RUSTLES_HAPPY),
+            Species::Snake => (HISSES, HISSES_SAD, HISSES_HAPPY),
         };
         let l = if sad { sadl } else if happy { happyl } else { plain };
         self.pick(9000 + self.persona.species as usize * 3 + sad as usize + 2 * happy as usize, l, rng)

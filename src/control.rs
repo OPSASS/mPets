@@ -38,6 +38,8 @@ impl App {
         if let Some(f) = &self.friend {
             avoid.push(f.win.rect());
         }
+        avoid.extend(self.tank.rects());
+        avoid.extend(self.graves.rects());
         avoid
     }
 

@@ -13,7 +13,7 @@ Mọi thứ đều nằm trong menu: **chuột phải vào pet**.
 ## Chọn pet
 
 - **Người**: nam hoặc nữ, nhiều kiểu tóc, màu tóc, trang phục và phụ kiện.
-- **Thú cưng**: mèo, chó, thỏ, thằn lằn, gián. Mèo, chó, thỏ có nhiều màu lông.
+- **Thú cưng**: mèo, chó, thỏ, thằn lằn, gián, rắn. Mèo, chó, thỏ, rắn có nhiều màu. Cá thì sống trong **bể cá** (xem bên dưới).
 - **Tạo từ ảnh**: dùng ảnh thú cưng hoặc ảnh người thật của bạn. App tự tách nền và cho nhân vật cử động. Có hướng dẫn từng bước và câu lệnh mẫu để nhờ ChatGPT hoặc Gemini vẽ nhân vật theo kiểu **chibi** hoặc **thật** (tỉ lệ như người, vật thật), kể cả ảnh nhiều góc nhìn cho bản 3D. Ảnh 8 góc nhìn được tự nhận ra, kể cả khi bạn nhập ở thẻ 2D. App tự tìm tay, chân và mắt trên ảnh để nhân vật vẫy tay, giơ tay, bước đi và chớp mắt. Câu lệnh mẫu đã kèm quy ước dáng đứng (tay buông hở khỏi thân, hai chân hơi dang, mắt mở) để ảnh tạo ra ghép hoạt ảnh chuẩn.
 - **2D hoặc 3D**: bật **Hiển thị 3D** để pet quay đủ mọi hướng. Lăn chuột trên pet để xoay.
 - **Tính cách**: lười biếng, năng động, tinh nghịch, nhút nhát, bám người, kiêu kỳ. Tính cách ảnh hưởng tới việc pet thích làm gì và phản ứng ra sao.
@@ -65,6 +65,28 @@ Khi bạn để yên, pet tự sống cuộc đời của nó:
 **Bút laze**: cầm bút chiếu chấm đỏ, mèo sẽ đuổi theo bắt. Bút dựng đứng khi cầm và nằm xuống khi rơi.
 
 **Minigame** (pet người): đánh cầu với pet bằng con trỏ, xếp hình, bắn máy bay. Bấm phím để giành quyền điều khiển, bỏ tay ra thì pet chơi tiếp.
+
+## Bể cá
+
+Bấm bong bóng **Bể cá** trong nhóm Vui chơi để đặt một bể cá ở góc màn hình. Bể có sẵn 3 con cá nhỏ, nuôi được tối đa 10 con. Bấm chuột phải vào bể để mở các bong bóng lựa chọn kèm thông tin của bể, bấm chuột phải vào một con cá để xem riêng con đó.
+
+- **Mua cá** bằng xu: 17 loài từ nhỏ như cá bảy màu, neon tới to như koi, cá mập cảnh, cá rồng, giá 5 tới 120 xu. Cá lớn dần, nuôi tốt thì sinh cá con, bán lại được.
+- **Cho ăn, thay nước, cọ rêu**: thức ăn thừa và cá to làm nước nhanh bẩn. Cá bị bỏ đói lâu sẽ yếu dần rồi chết.
+- **Nước quá bẩn thì cá nhảy ra ngoài**. Dùng chuột kéo cá về bể trong 5 phút, để lâu hơn là cá chết. Cầm **vợt** để tự vớt cá ra.
+- **Tiểu cảnh**: rừng thủy sinh, núi đá, thành cổ, tàu đắm, vườn Nhật, rạn san hô. Có thêm đồ trang trí (rong, san hô, lâu đài, rương báu, thợ lặn) và thiết bị (máy lọc, sục khí, ốc dọn rêu, trai cho ngọc bán lấy xu).
+- Kéo bể để đổi góc màn hình, chọn 3 cỡ bể, bật tắt đèn. Gõ vào kính thì cá giật mình, cá nóc phồng lên.
+
+## Chết đói và ngôi mộ
+
+Pet đói 100% thêm khoảng 3 giờ khi bạn đang dùng máy mà không cho ăn thì sẽ chết. App báo trước hai lần. Lúc bạn rời máy hoặc tắt app thì không tính. Có thể tắt ở **Cài đặt > Tính cách và thói quen > Có thể chết đói**.
+
+Pet chết thì để lại một ngôi mộ ở cạnh dưới màn hình, kéo sang trái phải được. Bấm chuột phải vào mộ để mở bong bóng:
+
+- **Thắp hương** (linh hồn pet hiện về), **đặt hoa**, **cúng cơm**. Có hương hoa thì cỏ mọc chậm lại.
+- **Dọn sạch mộ**, hoặc cầm **liềm** rồi kéo qua cỏ để cắt.
+- **Hồi sinh** bằng 50 xu, hoặc **nuôi pet mới** và giữ lại ngôi mộ.
+
+Không dọn thì sau khoảng 3 ngày cỏ, rêu, dây leo phủ kín và leo lên màn hình. Thêm khoảng 1 ngày nữa sẽ xảy ra một trong hai chuyện: pet đào mộ chui lên thành **bộ xương**, hoặc chỗ đó thành khu rừng nhỏ có chim, bướm, thỏ, sóc, ếch, ban đêm có đom đóm và nhím.
 
 ## Hai pet chơi với nhau
 

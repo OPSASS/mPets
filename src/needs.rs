@@ -12,7 +12,7 @@ pub struct Needs {
     pub coins: u32,
     /// Countdown to the next toilet trip (after eating).
     pub poop_t: Option<f32>,
-    speed: f32,
+    pub speed: f32,
 }
 
 impl Needs {

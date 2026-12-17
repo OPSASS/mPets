@@ -347,7 +347,7 @@ impl App {
     }
 
     /// Leaves the room and undoes everything it changed here.
-    fn lan_leave(&mut self, why: Option<String>) {
+    pub(crate) fn lan_leave(&mut self, why: Option<String>) {
         self.net.lan = None;
         self.net.room_pin = None;
         self.net.sync = Default::default();

@@ -2147,6 +2147,7 @@ impl Pet {
             (Species::Rabbit, _) => BallKind::Carrot,
             (Species::Lizard, _) => BallKind::Cricket,
             (Species::Roach, _) => BallKind::Crumb,
+            (Species::Snake, _) => BallKind::Mouse,
         }
     }
 

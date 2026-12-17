@@ -1,10 +1,11 @@
 # Vị trí từng ô trong all.png: tên file, x, y, rộng, cao, mã nội dung gốc.
 # Ô nào vẽ lại thì app dùng thay file cùng tên trong thư mục này. Ô giữ nguyên thì bỏ qua.
 # Sửa khung ô bằng menu Mod > Chỉnh ảnh mod của MPets.
-man.png 0 0 272 910 667f11278070a12d
-woman.png 280 0 272 910 002ae3964da66680
+man.png 0 0 272 910 dc4488c44c4050f1
+woman.png 280 0 272 910 2554c49c4b9b953c
 cat.png 560 208 272 702 152fb09e56990b6b
 dog.png 840 52 296 858 d205e8df816d208d
 rabbit.png 0 918 280 780 8714d7c61a621ad2
 lizard.png 288 996 392 702 518b27f85bb4d893
 roach.png 688 1022 280 676 de310400c1624234
+snake.png 0 1706 408 1118 ea535a1e54e4e618

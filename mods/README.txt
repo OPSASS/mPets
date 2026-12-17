@@ -70,7 +70,7 @@ id chỉ dùng chữ không dấu, số, - và _. Trong một mod, mỗi id khô
 
 NHÂN VẬT [character]
 - base: con vật hoặc người mà nhân vật bắt chước về cách đi lại, tiếng kêu, nhu cầu.
-  Chọn một trong: cat, dog, rabbit, lizard, roach, man, woman.
+  Chọn một trong: cat, dog, rabbit, lizard, roach, snake, man, woman.
 - sheet: bảng 72 tư thế, 12 ô mỗi hàng, giống mods/templates/pets/<base>.png.
   Thứ tự ô xem trong mods/templates/pets/poses.txt. Ô để trống thì dùng tư thế của base.
 - Vẽ pixel art, 1 điểm ảnh của file là 1 điểm ảnh của nhân vật. Nhân vật đứng sát đáy ô, căn giữa.

@@ -481,8 +481,22 @@ impl Character {
 
     /// A flat animal rendered from its voxel model, the plain pixel-art cat included.
     fn animal_voxel(sp: voxel::Species, size: usize, wear: Wear) -> Self {
-        let model = sp.model(wear);
-        let pose = sp.pose();
+        Character::flat_voxel(&sp.model(wear), sp.pose(), CAT_SCALE[size.min(2)] + sp.zoom(), sp.head())
+    }
+
+    /// Walking bones of an animal, or of a person (`sp` None).
+    pub fn skeleton(sp: Option<voxel::Species>, size: usize, three_d: bool) -> Self {
+        let (model, pose, scale, head): (voxel::Model, fn(Key) -> voxel::Pose, usize, (f32, f32)) = match sp {
+            Some(sp) => (sp.model(Wear::default()).skeleton(false), sp.pose(), CAT_SCALE[size.min(2)] + sp.zoom(), sp.head()),
+            None => {
+                let bald = Look { hair: 0, hat: 0, glasses: false, accessory: 0, ..Look::for_gender(false) };
+                (voxel::person_model(&bald).skeleton(true), voxel::person_pose, (SIZE_PX[size.min(2)] as f32 / 29.0).round().max(1.0) as usize, (0.5, 0.0))
+            }
+        };
+        if three_d { Character::voxel(&model, pose, scale, head) } else { Character::flat_voxel(&model, pose, scale, head) }
+    }
+
+    fn flat_voxel(model: &voxel::Model, pose: fn(Key) -> voxel::Pose, scale: usize, head: (f32, f32)) -> Self {
         let mut fs = FrameSet::new();
         let mut done: Vec<(voxel::Pose, f32, Key)> = Vec::new();
         for i in 0..KEY_COUNT as u8 {
@@ -497,7 +511,7 @@ impl Character {
             fs.set(k, Frame { w: shot.w, h: shot.h, px: shot.px });
             done.push((p, yaw, k));
         }
-        Character::finish(fs, CAT_SCALE[size.min(2)] + sp.zoom(), sp.head())
+        Character::finish(fs, scale, head)
     }
 
     /// The pixel-art cat in another fur colour (same coats as `voxel::coats`).
@@ -3739,7 +3753,7 @@ mod preview {
         use crate::voxel::{coats, Species};
         let dir = std::env::var("MPETS_PREVIEW").expect("MPETS_PREVIEW");
         let (cw, chh) = (110usize, 90usize);
-        let rows: Vec<(Species, u8, bool)> = [Species::Cat, Species::Dog, Species::Rabbit]
+        let rows: Vec<(Species, u8, bool)> = [Species::Cat, Species::Dog, Species::Rabbit, Species::Snake]
             .into_iter()
             .flat_map(|sp| (0..coats(sp).len() as u8).flat_map(move |c| [(sp, c, false), (sp, c, true)]))
             .collect();
@@ -3783,6 +3797,9 @@ mod preview {
             ("rabbit3d", Character::animal_3d(crate::voxel::Species::Rabbit, 1, Wear::default())),
             ("lizard3d", Character::animal_3d(crate::voxel::Species::Lizard, 1, Wear::default())),
             ("roach3d", Character::animal_3d(crate::voxel::Species::Roach, 1, Wear::default())),
+            ("snake3d", Character::animal_3d(crate::voxel::Species::Snake, 1, Wear::default())),
+            ("bonecat3d", Character::skeleton(Some(crate::voxel::Species::Cat), 1, true)),
+            ("boneman3d", Character::skeleton(None, 1, true)),
         ] {
             let (w, h) = ch.window_size();
             let (w, h) = (w / 2 + 8, h / 2 + 4);
@@ -3834,6 +3851,10 @@ mod preview {
             ("rabbit2d", Character::animal_2d(crate::voxel::Species::Rabbit, 1, Wear::default())),
             ("lizard2d", Character::animal_2d(crate::voxel::Species::Lizard, 1, Wear::default())),
             ("roach2d", Character::animal_2d(crate::voxel::Species::Roach, 1, Wear::default())),
+            ("snake2d", Character::animal_2d(crate::voxel::Species::Snake, 1, Wear::default())),
+            ("bonecat2d", Character::skeleton(Some(crate::voxel::Species::Cat), 1, false)),
+            ("bonesnake2d", Character::skeleton(Some(crate::voxel::Species::Snake), 1, false)),
+            ("boneman2d", Character::skeleton(None, 1, false)),
         ];
         let src = match std::env::var("MPETS_IMAGE") {
             Ok(p) => Some(image::open(p).unwrap().to_rgba8()),

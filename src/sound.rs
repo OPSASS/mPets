@@ -242,6 +242,7 @@ fn loop_clip(s: Sfx, who: Who) -> Option<&'static [u8]> {
         (Sfx::Purr, Who::Animal(Species::Dog)) => wav!("dog_whine_loop"),
         (Sfx::Purr, Who::Animal(Species::Rabbit)) => wav!("munch_loop"),
         (Sfx::Purr, Who::Animal(Species::Lizard)) => wav!("chirp_loop"),
+        (Sfx::Purr, Who::Animal(Species::Snake)) => wav!("rustle_loop"),
         (Sfx::Purr | Sfx::Munch, Who::Animal(Species::Roach)) => wav!("rustle_loop"),
         (Sfx::Munch, _) => wav!("munch_loop"),
         (Sfx::Snore, Who::Person { female: true }) => wav!("woman_snore_loop"),
@@ -299,6 +300,10 @@ fn voice(who: Who, s: Sfx) -> Option<Sfx> {
         (Species::Lizard | Species::Roach, Hiss | Growl | Yowl) => Hiss,
         (Species::Rabbit, Growl | Yowl) => return None,
         (Species::Roach, Hack) => return None,
+        // A snake glides without footsteps.
+        (Species::Snake, Step) => return None,
+        (Species::Snake, Startle | Hiss | Growl | Yowl) => Hiss,
+        (Species::Snake, Meow | Purr) => Rustle,
         (Species::Roach, Meow | Startle | Purr) => Rustle,
         (_, Meow | Purr | Hiss | Sad | Startle) => return None,
         (_, s) => s,

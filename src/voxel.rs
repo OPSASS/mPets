@@ -198,7 +198,93 @@ fn shade(c: u32, k: f32) -> u32 {
     0xFF00_0000 | ch(16) << 16 | ch(8) << 8 | ch(0)
 }
 
+/// Turns a person's head with its bob of hair into a skull: rounded off, a narrower jaw and
+/// hollow eye sockets.
+fn round_skull(part: &mut Part) {
+    let (mut lo, mut hi) = ([f32::MAX; 3], [f32::MIN; 3]);
+    for (v, _, _) in &part.vox {
+        for k in 0..3 {
+            lo[k] = lo[k].min(v[k]);
+            hi[k] = hi[k].max(v[k]);
+        }
+    }
+    let tall = (hi[1] - lo[1]).max(1.0);
+    part.vox.retain_mut(|(v, _, n)| {
+        let f = |k: usize| (v[k] - (lo[k] + hi[k]) / 2.0) / ((hi[k] - lo[k]) / 2.0).max(1.0);
+        let jaw = if v[1] < lo[1] + tall * 0.3 { 0.72 } else { 1.0 };
+        let keep = (f(0).abs().powi(3) + (f(2) / jaw).abs().powi(3) + f(1).max(0.0).powi(3)) < 1.45;
+        if keep && *n == [0.0; 3] {
+            *n = [0.0, 0.7, 0.7];
+        }
+        keep
+    });
+    let eyes: Vec<[f32; 3]> = part.vox.iter().filter(|v| matches!(v.1, EYE_TOP | EYE_LOW)).map(|v| v.0).collect();
+    for (v, c, _) in &mut part.vox {
+        if eyes.iter().any(|e| (0..3).map(|k| (e[k] - v[k]).powi(2)).sum::<f32>() < 1.1) {
+            *c = b'K';
+        }
+    }
+}
+
 impl Model {
+    /// The figure as bones: a skull, a spine with ribs, and thin limbs with knobs at the joints.
+    /// `upright` figures have their spine standing up (people), the others along the back.
+    pub fn skeleton(mut self, upright: bool) -> Model {
+        const BONE: u8 = b'W';
+        for (i, part) in self.parts.iter_mut().enumerate() {
+            if i == 1 {
+                for v in &mut part.vox {
+                    v.1 = match v.1 {
+                        EYE_TOP | EYE_LOW | b'K' => v.1,
+                        MOUTH => b'K',
+                        _ => BONE,
+                    };
+                }
+                if upright {
+                    round_skull(part);
+                }
+                continue;
+            }
+            let (mut lo, mut hi) = ([f32::MAX; 3], [f32::MIN; 3]);
+            for (v, _, _) in &part.vox {
+                for k in 0..3 {
+                    lo[k] = lo[k].min(v[k]);
+                    hi[k] = hi[k].max(v[k]);
+                }
+            }
+            let long = (0..3).max_by(|&a, &b| (hi[a] - lo[a]).total_cmp(&(hi[b] - lo[b]))).unwrap_or(0);
+            let (p, q) = ((long + 1) % 3, (long + 2) % 3);
+            let wide = (hi[p] - lo[p]).min(hi[q] - lo[q]) >= 4.0;
+            // The voxel nearest the middle of each slice of a limb.
+            let off = |v: &[f32; 3]| (v[p] - (lo[p] + hi[p]) / 2.0).powi(2) + (v[q] - (lo[q] + hi[q]) / 2.0).powi(2) + v[p] * 0.001 + v[q] * 0.0001;
+            let mut core: HashMap<i32, f32> = HashMap::new();
+            for (v, _, _) in &part.vox {
+                let best = core.entry(v[long] as i32).or_insert(f32::MAX);
+                *best = best.min(off(v));
+            }
+            part.vox.retain_mut(|(v, c, n)| {
+                *c = BONE;
+                let skin = *n != [0.0; 3];
+                let keep = if i == 0 && wide && upright {
+                    (v[2].abs() < 0.6 && skin) || (skin && (v[1] - lo[1]) as i32 % 3 == 2) || v[1] <= lo[1] + 1.0 && skin
+                } else if i == 0 && wide {
+                    let spine = v[1] >= hi[1] && v[2].abs() < 0.6;
+                    spine || (skin && (v[0] - lo[0]) as i32 % 3 == 1 && v[1] > lo[1])
+                } else {
+                    let knob = v[long] <= lo[long] || v[long] >= hi[long];
+                    knob || off(v) <= core[&(v[long] as i32)]
+                };
+                if keep && !skin {
+                    *n = [0.0, 0.7, 0.7];
+                }
+                keep
+            });
+        }
+        self.skin = BONE;
+        self.eye = b'K';
+        self
+    }
+
     fn color(&self, code: u8, pose: &Pose) -> u32 {
         let c = match code {
             EYE_TOP => match pose.eyes {
@@ -787,10 +873,11 @@ pub enum Species {
     Rabbit,
     Lizard,
     Roach,
+    Snake,
 }
 
 impl Species {
-    pub const ALL: [Species; 5] = [Species::Cat, Species::Dog, Species::Rabbit, Species::Lizard, Species::Roach];
+    pub const ALL: [Species; 6] = [Species::Cat, Species::Dog, Species::Rabbit, Species::Lizard, Species::Roach, Species::Snake];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -799,6 +886,7 @@ impl Species {
             Species::Rabbit => "Thỏ",
             Species::Lizard => "Thằn lằn",
             Species::Roach => "Gián",
+            Species::Snake => "Rắn",
         }
     }
 
@@ -809,6 +897,7 @@ impl Species {
             Species::Rabbit => "rabbit",
             Species::Lizard => "lizard",
             Species::Roach => "roach",
+            Species::Snake => "snake",
         }
     }
 
@@ -823,6 +912,7 @@ impl Species {
             Species::Rabbit => rabbit_model(w),
             Species::Lizard => lizard_model(w),
             Species::Roach => roach_model(w),
+            Species::Snake => snake_model(w),
         }
     }
 
@@ -832,6 +922,7 @@ impl Species {
             Species::Rabbit => rabbit_pose,
             Species::Lizard => lizard_pose,
             Species::Roach => roach_pose,
+            Species::Snake => snake_pose,
         }
     }
 
@@ -840,6 +931,7 @@ impl Species {
         match self {
             Species::Lizard | Species::Roach => (0.85, 0.3),
             Species::Rabbit => (0.75, 0.1),
+            Species::Snake => (0.75, 0.15),
             _ => (0.8, 0.12),
         }
     }
@@ -847,7 +939,7 @@ impl Species {
     /// Extra screen pixels per voxel over the cat (small flat animals are drawn bigger).
     pub fn zoom(self) -> usize {
         match self {
-            Species::Lizard | Species::Roach => 1,
+            Species::Lizard | Species::Roach | Species::Snake => 1,
             _ => 0,
         }
     }
@@ -859,6 +951,7 @@ pub fn coats(sp: Species) -> &'static [&'static str] {
         Species::Cat => &["Cam vằn", "Mướp xám", "Đen", "Trắng", "Tam thể", "Xiêm", "Socola"],
         Species::Dog => &["Vàng", "Trắng", "Đen", "Đốm", "Nâu"],
         Species::Rabbit => &["Xám", "Trắng", "Nâu", "Đen"],
+        Species::Snake => &["Lục", "San hô", "Bạch tạng", "Hổ mang", "Xanh dương", "Đen"],
         Species::Lizard | Species::Roach => &["Tự nhiên"],
     }
 }
@@ -877,6 +970,7 @@ fn paint_coat(b: &mut Builder, sp: Species, coat: u8, skin: u8) -> (u8, u8) {
     let (fur, mark, belly) = match sp {
         Species::Cat => (b'O', b'o', b'W'),
         Species::Dog => (b'w', b'b', b'W'),
+        Species::Snake => (b'l', b'L', b'n'),
         _ => (b'k', b'k', b'W'),
     };
     let swap: Option<(u8, u8, u8, u8)> = match (sp, coat) {
@@ -890,6 +984,11 @@ fn paint_coat(b: &mut Builder, sp: Species, coat: u8, skin: u8) -> (u8, u8) {
         (Species::Rabbit, 1) => Some((b'H', b'H', b'H', b'R')),
         (Species::Rabbit, 2) => Some((b'w', b'w', b'W', b'K')),
         (Species::Rabbit, 3) => Some((b'g', b'g', b'W', b'n')),
+        (Species::Snake, 1) => Some((b'R', b'j', b'n', b'K')),
+        (Species::Snake, 2) => Some((b'n', b'O', b'H', b'R')),
+        (Species::Snake, 3) => Some((b'b', b'h', b'w', b'K')),
+        (Species::Snake, 4) => Some((b'U', b'u', b'W', b'K')),
+        (Species::Snake, 5) => Some((b'g', b'j', b'k', b'Y')),
         _ => None,
     };
     if let Some((f, m, bl, eye)) = swap {
@@ -1301,6 +1400,66 @@ fn roach_model(w: Wear) -> Model {
     b.build(b'b')
 }
 
+/// The snake's body behind its neck, front to back (the leg and tail parts of the other animals).
+const S_CHAIN: [usize; 6] = [2, 3, 4, 5, C_TAIL, C_TIP];
+const S_TONGUE: usize = 8;
+
+/// Snake: the neck is the root part, so it can rear up while the body stays on the ground; the
+/// rest of the body trails behind it as a chain of short segments.
+fn snake_model(w: Wear) -> Model {
+    let mut b = Builder::new();
+    let neck = b.part(None, [4.0, 1.0, 0.0]);
+    b.fill(neck, (0, 6), (-1, 1), (-1, 1), b'l');
+    let h = b.part(Some(neck), [7.0, 0.0, 0.0]);
+    b.fill(h, (0, 4), (-1, 2), (-2, 2), b'l');
+    b.fill(h, (1, 3), (-1, 1), (-3, 3), b'l');
+    b.fill(h, (5, 5), (-1, 1), (-1, 1), b'l');
+    b.paint(h, (0, 5), (-1, -1), (-3, 3), b'n');
+    b.paint(h, (0, 1), (2, 2), (-1, 1), b'L');
+    b.set(h, 5, -1, 0, MOUTH);
+    for s in [-1, 1] {
+        for (x, z) in [(4, 2 * s), (3, 3 * s)] {
+            b.set(h, x, 2, z, EYE_TOP);
+            b.set(h, x, 1, z, EYE_LOW);
+        }
+        b.set(h, 4, 0, 2 * s, CHEEK);
+    }
+    let mut parent = neck;
+    for (i, &part) in S_CHAIN.iter().enumerate() {
+        let at = if i == 0 { [0.0, 0.0, 0.0] } else { [-4.0, 0.0, 0.0] };
+        let p = b.part(Some(parent), at);
+        debug_assert_eq!(p, part);
+        match part {
+            C_TAIL => {
+                b.fill(p, (-4, 0), (-1, 0), (-1, 1), b'l');
+                b.fill(p, (-2, 0), (1, 1), (0, 0), b'l');
+            }
+            C_TIP => {
+                b.fill(p, (-3, 0), (-1, 0), (0, 0), b'l');
+                b.fill(p, (-6, -4), (-1, -1), (0, 0), b'L');
+            }
+            _ => b.fill(p, (-4, 0), (-1, 1), (-1, 1), b'l'),
+        }
+        parent = p;
+    }
+    for p in [neck].into_iter().chain(S_CHAIN) {
+        b.paint(p, (-6, 6), (-1, -1), (-1, 1), b'n');
+        // Bands across the back.
+        b.paint(p, (-3, -2), (0, 1), (-1, 1), b'L');
+    }
+    b.paint(neck, (2, 3), (0, 1), (-1, 1), b'L');
+    b.paint(C_TIP, (-6, -4), (-1, -1), (0, 0), b'L');
+    let t = b.part(Some(h), [5.0, 0.0, 0.0]);
+    debug_assert_eq!(t, S_TONGUE);
+    b.set(t, 1, -1, 0, b'r');
+    b.set(t, 2, -1, 0, b'r');
+    b.set(t, 3, -1, -1, b'r');
+    b.set(t, 3, -1, 1, b'r');
+    let (skin, eye) = paint_coat(&mut b, Species::Snake, w.coat, b'l');
+    dress(&mut b, w);
+    b.build_eyes(skin, eye)
+}
+
 /// Rabbit: cat poses with a fixed puff tail.
 pub fn rabbit_pose(key: Key) -> Pose {
     let mut p = cat_pose(key);
@@ -1340,6 +1499,137 @@ pub fn roach_pose(key: Key) -> Pose {
     p.rot[C_TIP] = [0.0, -0.35 + w, 0.15];
     p.rot[R_MID[0]][2] = -p.rot[C_LEGS[0]][2];
     p.rot[R_MID[1]][2] = -p.rot[C_LEGS[1]][2];
+    p
+}
+
+/// Joint angles (see `rot`) that turn a part oriented as `from` into one oriented as `to`.
+fn joint_between(from: &M3, to: &M3) -> [f32; 3] {
+    let mut t = [[0.0; 3]; 3];
+    for (i, row) in t.iter_mut().enumerate() {
+        for (j, v) in row.iter_mut().enumerate() {
+            *v = from[j][i];
+        }
+    }
+    let m = mul(&t, to);
+    [(-m[1][2]).atan2(m[1][1]), (-m[2][0]).atan2(m[0][0]), m[1][0].clamp(-1.0, 1.0).asin()]
+}
+
+/// Snake: slithers in S curves, coils up to sit or sleep and rears its neck to look around.
+/// Faces (eyes, blush, mouth) are the cat's for the same key.
+pub fn snake_pose(key: Key) -> Pose {
+    let mut p = Pose { rot: [[0.0; 3]; MAX_PARTS], shift: [0.0; 3], ..cat_pose(key) };
+    // Headings (about up) and slopes of the body segments are given in world terms; each joint
+    // turns by the difference from the one before it.
+    let body = |p: &mut Pose, neck: f32, head: f32, yaw: &dyn Fn(f32) -> f32, slope: &dyn Fn(f32) -> f32| {
+        p.rot[C_BODY][2] = neck;
+        p.rot[C_HEAD][2] = head - neck;
+        let mut last = rot([0.0, 0.0, neck]);
+        for (i, &c) in S_CHAIN.iter().enumerate() {
+            let next = rot([0.0, yaw(i as f32), slope(i as f32)]);
+            p.rot[c] = joint_between(&last, &next);
+            last = next;
+        }
+    };
+    // Slithering: a wave runs down the body, sideways and a little up and down so it also
+    // reads from the side.
+    let crawl = |p: &mut Pose, neck: f32, phase: f32, amp: f32| {
+        body(p, neck, 0.0, &|i| amp * (phase - i * 1.45).sin(), &|i| 0.35 * amp * (phase - i * 1.9).cos());
+    };
+    // A pile of rings winding down to the ground, the neck rising out of it.
+    let coil = |p: &mut Pose, neck: f32, head: f32| {
+        p.shift = [-4.0, 5.0, -3.0];
+        body(p, neck, head, &|i| 0.3 + i * 1.15, &|_| 0.28);
+    };
+    let mut tongue = false;
+    match key {
+        Key::Walk0 | Key::Crawl0 => crawl(&mut p, 0.35, 0.0, 0.85),
+        Key::Walk1 => crawl(&mut p, 0.4, FRAC_PI_2, 0.85),
+        Key::Walk2 | Key::Crawl1 => crawl(&mut p, 0.35, PI, 0.85),
+        Key::Walk3 => {
+            crawl(&mut p, 0.4, PI + FRAC_PI_2, 0.85);
+            tongue = true;
+        }
+        Key::Run0 => crawl(&mut p, 0.15, 0.0, 1.0),
+        Key::Run1 => crawl(&mut p, 0.15, PI, 1.0),
+        Key::Climb0 | Key::Climb1 => {
+            let phase = if key == Key::Climb0 { 0.0 } else { PI };
+            p.rot[C_BODY][2] = FRAC_PI_2;
+            p.rot[C_HEAD][2] = -0.3;
+            let mut last = 0.0;
+            for (i, &c) in S_CHAIN.iter().enumerate() {
+                let a = 0.5 * (phase - i as f32 * 1.45).sin();
+                p.rot[c] = [0.0, a - last, 0.0];
+                last = a;
+            }
+        }
+        Key::Air => body(&mut p, 0.5, 0.2, &|i| 0.5 * (i * 1.4).sin(), &|i| -0.5 * (i * 0.9).cos()),
+        Key::Drag => body(&mut p, 0.9, 0.1, &|_| 0.0, &|i| 0.5 + 0.18 * i),
+        Key::Stand | Key::Blink | Key::Back | Key::Leg | Key::Nod | Key::Tilt | Key::Happy => {
+            crawl(&mut p, 0.95, 0.4, 0.75);
+            match key {
+                Key::Nod => p.rot[C_HEAD][2] -= 0.4,
+                Key::Tilt => p.rot[C_HEAD][0] = 0.4,
+                Key::Happy => p.rot[C_HEAD][2] += 0.25,
+                _ => {}
+            }
+        }
+        Key::Tail | Key::Lick => {
+            crawl(&mut p, 0.95, 0.9, 0.75);
+            tongue = true;
+        }
+        Key::Alert => {
+            crawl(&mut p, 1.25, 0.4, 0.75);
+            tongue = true;
+        }
+        Key::Angry => {
+            coil(&mut p, 1.35, -0.1);
+            tongue = true;
+        }
+        Key::Punch | Key::Kick => {
+            // Striking: the neck thrown forward off the coil.
+            coil(&mut p, 0.35, 0.05);
+            p.shift[0] += 2.0;
+            p = p.mouth();
+            tongue = true;
+        }
+        Key::Eat0 | Key::Eat1 | Key::Spoon => {
+            crawl(&mut p, 0.45, 0.4, 0.75);
+            p.rot[C_HEAD][2] = if key == Key::Eat0 { -1.05 } else { -0.75 };
+        }
+        Key::Lie | Key::LieBlink | Key::Stretch | Key::Tired | Key::Sprawl | Key::Crouch | Key::Squat | Key::SitBack => {
+            crawl(&mut p, 0.05, 0.8, if matches!(key, Key::Stretch | Key::Sprawl) { 0.35 } else { 0.8 });
+        }
+        Key::BellyUp | Key::Roll0 | Key::Roll1 | Key::Roll2 | Key::Roll3 => {
+            let turn = match key {
+                Key::Roll0 => 0.0,
+                Key::Roll1 => FRAC_PI_2,
+                Key::Roll3 => -FRAC_PI_2,
+                _ => PI,
+            };
+            crawl(&mut p, 0.05, 0.8, 0.8);
+            p.rot[C_BODY][0] = turn;
+        }
+        Key::Loaf | Key::LoafBlink | Key::Sleep | Key::Curl | Key::CurlBreath | Key::ChinRest | Key::Shy | Key::Sad | Key::Cry0 | Key::Cry1 | Key::Pee => {
+            // Coiled flat with the head resting on the ring.
+            coil(&mut p, if matches!(key, Key::Sad | Key::Cry0 | Key::Cry1) { 0.2 } else { -0.35 }, if key == Key::CurlBreath { -0.1 } else { -0.3 });
+            p.rot[C_HEAD][1] = 0.5;
+        }
+        Key::Shake0 | Key::Shake1 | Key::Scrub0 | Key::Scrub1 | Key::SitSway0 | Key::SitSway1 | Key::Dangle0 | Key::Dangle1 => {
+            let s = if matches!(key, Key::Shake0 | Key::Scrub0 | Key::SitSway0 | Key::Dangle0) { 1.0 } else { -1.0 };
+            coil(&mut p, 1.2 + 0.1 * s, 0.1);
+            p.rot[C_HEAD][0] = 0.4 * s;
+            p.rot[C_HEAD][1] = 0.3 * s;
+        }
+        _ => {
+            // Everything else sits: coiled, neck up.
+            coil(&mut p, if matches!(key, Key::Wave1 | Key::ArmsUp | Key::Lift | Key::Reach | Key::Beg) { 1.45 } else { 1.15 }, 0.0);
+            tongue = matches!(key, Key::Wave0 | Key::Paw | Key::Beg | Key::Type1 | Key::Pad1);
+        }
+    }
+    // Pulled back, the tongue is turned round inside the head.
+    if !tongue {
+        p.rot[S_TONGUE][1] = PI;
+    }
     p
 }
 

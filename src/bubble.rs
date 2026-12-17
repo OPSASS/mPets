@@ -268,6 +268,9 @@ pub const ICON_PIECES: [&[&str]; 4] = [
 
 pub const ICON_PENCIL: &[&str] = &[".......KK..", "......KRRK.", ".....KORRRK", "....KOOORK.", "...KOOOOK..", "..KOOOOK...", ".KFOOOK....", ".KFFOK.....", "KKFFK......", "KKKK...uuuu", "....uuuu..."];
 
+/// A fish tank.
+pub const ICON_TANK: &[&str] = &["KKKKKKKKKKK", "KHuuuuuuuHK", "KuuuuuuuuuK", "KuOuuOOuuuK", "KuOOOOKOuuK", "KuOuuOOuulK", "KuuuuuuuluK", "KuluuuuuluK", "KyylyyyylyK", "KKKKKKKKKKK"];
+
 /// Room bar icons: create, join, leave.
 pub const ICON_CREATE: &[&str] = &["...KKK...", "...KHK...", "...KHK...", "KKKKHKKKK", "KHHHHHHHK", "KKKKHKKKK", "...KHK...", "...KHK...", "...KKK..."];
 pub const ICON_JOIN: &[&str] = &["....K....", "....KK...", "KKKKKHK..", "KHHHHHHK.", "KHHHHHHHK", "KHHHHHHK.", "KKKKKHK..", "....KK...", "....K...."];
@@ -310,6 +313,24 @@ pub struct BubbleItem {
     pub color: u32,
 }
 
+/// A bubble of a `Panel`: `tip` shows on hover, `label` (a price, a name) always.
+pub struct PanelItem {
+    pub id: u32,
+    pub icon: Icon,
+    pub enabled: bool,
+    pub color: u32,
+    pub tip: String,
+    pub label: String,
+}
+
+/// Bubbles round a point of the screen, with an info card beside them. The first line of the
+/// card is its title.
+pub struct Panel {
+    pub items: Vec<PanelItem>,
+    pub stats: Vec<Stat>,
+    pub card: Vec<String>,
+}
+
 struct Laid {
     item: BubbleItem,
     /// Final center, relative to the menu center.
@@ -349,6 +370,10 @@ pub struct BubbleMenu {
     /// What each bubble and bar button does, shown after resting the cursor on it.
     tips: Vec<String>,
     bar_tips: Vec<String>,
+    /// Small text on each bubble.
+    labels: Vec<String>,
+    small: HFONT,
+    card: Option<PetWindow>,
     /// The bubble (false) or bar button (true) under the cursor and how long it has been there.
     tip_on: Option<(bool, usize)>,
     tip_t: f32,
@@ -370,12 +395,15 @@ const CLOSE_TIME: f32 = 0.14;
 impl Drop for BubbleMenu {
     fn drop(&mut self) {
         win::delete_font(self.font);
+        win::delete_font(self.small);
     }
 }
 
 impl BubbleMenu {
     /// `center`: pet center on screen; `pet`: pet size; `area`: work area to stay inside.
-    pub fn open(items: Vec<BubbleItem>, stats: Vec<Stat>, bar: Option<Bar>, center: (f32, f32), pet: (f32, f32), area: RECT, k: f32) -> Self {
+    /// A pet size of zero stands for a bare point: the bubbles close in on it, and it moves away
+    /// from the edges of `area` until they all fit.
+    pub fn open(items: Vec<BubbleItem>, stats: Vec<Stat>, bar: Option<Bar>, mut center: (f32, f32), pet: (f32, f32), area: RECT, k: f32) -> Self {
         let n = items.len().max(1);
         let rb = 26.0 * k;
         // Center-to-center distance between neighbouring bubbles.
@@ -383,11 +411,19 @@ impl BubbleMenu {
         let margin = rb + 12.0 * k;
         // Wide enough gaps for the icon badges riding on the arcs.
         let (thick, gap) = (6.0 * k, 10.0 * k);
-        let r0 = 0.5 * (pet.0 * 0.9).max(pet.1) + 7.0 * k;
+        let bare = pet == (0.0, 0.0);
+        let r0 = if bare { 14.0 * k } else { 0.5 * (pet.0 * 0.9).max(pet.1) + 7.0 * k };
         let r_last = r0 + (stats.len().max(1) - 1) as f32 * (thick + gap);
         let inner = r_last + thick / 2.0 + rb + 10.0 * k;
         // Full ring when there is room below the pet, otherwise two arcs over its head.
         let ring_r = (spacing / (2.0 * (PI / n as f32).sin())).max(inner);
+        // Too many bubbles for one ring around a point go on two.
+        let rings = if bare && n > 12 { vec![(6, spacing), (n - 6, 2.0 * spacing)] } else { vec![(n, ring_r)] };
+        if bare {
+            let reach = rings.last().map_or(0.0, |r| r.1) + rb * 1.3 + 2.0;
+            let fit = |c: f32, lo: i32, hi: i32| c.clamp(lo as f32 + reach, (hi as f32 - reach).max(lo as f32 + reach));
+            center = (fit(center.0, area.left, area.right), fit(center.1, area.top, area.bottom));
+        }
         let room = [
             area.bottom as f32 - center.1,
             center.1 - area.top as f32,
@@ -395,10 +431,12 @@ impl BubbleMenu {
             area.right as f32 - center.0,
         ];
         let mut pos: Vec<(f32, f32)> = Vec::with_capacity(n);
-        if room.iter().all(|&r| r > ring_r + margin + 10.0) {
-            for i in 0..n {
-                let a = -PI / 2.0 + 2.0 * PI * i as f32 / n as f32;
-                pos.push((a.cos() * ring_r, a.sin() * ring_r));
+        if bare || room.iter().all(|&r| r > ring_r + margin + 10.0) {
+            for (m, r) in rings {
+                for i in 0..m {
+                    let a = -PI / 2.0 + 2.0 * PI * i as f32 / m as f32;
+                    pos.push((a.cos() * r, a.sin() * r));
+                }
             }
         } else {
             // Arcs fanned out toward open space: over the head unless an edge is closer there.
@@ -561,6 +599,9 @@ impl BubbleMenu {
             font: win::font((13.0 * k) as i32, false),
             tips: Vec::new(),
             bar_tips: Vec::new(),
+            labels: Vec::new(),
+            small: win::font((11.0 * k) as i32, true),
+            card: None,
             tip_on: None,
             tip_t: 0.0,
             tip_win: None,
@@ -572,12 +613,91 @@ impl BubbleMenu {
         m
     }
 
+    /// Opens a panel's bubbles round `at` and its card above them (below when there is no room).
+    pub fn open_panel(panel: Panel, at: (f32, f32), area: RECT, k: f32) -> Self {
+        let (mut tips, mut labels) = (Vec::new(), Vec::new());
+        let items = panel
+            .items
+            .into_iter()
+            .map(|i| {
+                tips.push(i.tip);
+                labels.push(i.label);
+                BubbleItem { id: i.id, icon: i.icon, enabled: i.enabled, color: i.color }
+            })
+            .collect();
+        let mut m = BubbleMenu::open(items, panel.stats, None, at, (0.0, 0.0), area, k);
+        (m.tips, m.labels) = (tips, labels);
+        m.show_card(&panel.card);
+        m
+    }
+
+    /// Saves the opened bubbles with their card over them to a PNG.
+    #[cfg(test)]
+    pub fn shot(&mut self, path: &str) {
+        self.t = 5.0;
+        self.render();
+        let card = self.card.as_mut().map(|c| (c.w as u32, c.h as u32, c.buffer().to_vec()));
+        let (cw, ch, cpx) = card.unwrap_or_default();
+        let (w, h) = (self.win.w as u32, self.win.h as u32);
+        let px = self.win.buffer().to_vec();
+        let img = image::RgbaImage::from_fn(w.max(cw), h + ch, |x, y| {
+            let p = if y < ch { if x < cw { cpx[(y * cw + x) as usize] } else { 0 } } else if x < w { px[((y - ch) * w + x) as usize] } else { 0 };
+            let back = 255 - (p >> 24);
+            let c = |s: u32| (((p >> s) & 0xFF) + 180 * back / 255).min(255) as u8;
+            image::Rgba([c(16), c(8), c(0), 255])
+        });
+        img.save(path).unwrap();
+    }
+
+    fn show_card(&mut self, lines: &[String]) {
+        if lines.is_empty() {
+            return;
+        }
+        let k = self.k;
+        let (pad, gap) = ((12.0 * k) as i32, (3.0 * k) as i32);
+        let title = win::font((15.0 * k) as i32, true);
+        let font = |i: usize| if i == 0 { title } else { self.font };
+        let sizes: Vec<(i32, i32)> = lines.iter().enumerate().map(|(i, t)| win::measure_text(self.win.dc(), font(i), t, (420.0 * k) as i32)).collect();
+        let w = sizes.iter().map(|s| s.0).max().unwrap_or(0) + 2 * pad;
+        let h = sizes.iter().map(|s| s.1 + gap).sum::<i32>() + 2 * pad - gap;
+        let mut card = PetWindow::create(WinKind::Overlay);
+        card.resize(w, h);
+        let (uw, uh, fw, fh) = (w as usize, h as usize, w as f32, h as f32);
+        let buf = card.buffer();
+        buf.fill(0);
+        rounded(buf, uw, uh, 0.0, 0.0, fw, fh, 12.0 * k, 0xFF2B_2233, 1.0);
+        rounded(buf, uw, uh, 2.0 * k, 2.0 * k, fw - 4.0 * k, fh - 4.0 * k, 10.0 * k, 0xFFFF_FFFF, 1.0);
+        let mut y = pad;
+        for (i, (t, s)) in lines.iter().zip(&sizes).enumerate() {
+            let clip = RECT { left: pad, top: y, right: pad + s.0, bottom: y + s.1 };
+            win::draw_text(card.dc(), font(i), t, clip, if i == 0 { 0x2B2233 } else { 0x5A5266 });
+            y += s.1 + gap;
+        }
+        // GDI clears the alpha of the pixels it draws: the card is opaque under the text.
+        let buf = card.buffer();
+        for y in pad..h - pad {
+            for x in pad..w - pad {
+                buf[(y * w + x) as usize] |= 0xFF00_0000;
+            }
+        }
+        win::delete_font(title);
+        let ring = self.win.rect();
+        let a = self.area;
+        let left = ((ring.left + ring.right - w) / 2).clamp(a.left, (a.right - w).max(a.left));
+        let top = if ring.top - h >= a.top { ring.top - h } else { ring.bottom.min(a.bottom - h) };
+        card.present(left, top);
+        self.card = Some(card);
+    }
+
     pub fn hwnd(&self) -> usize {
         self.win.hwnd as usize
     }
 
     pub fn raise(&self) {
         self.win.keep_on_top();
+        if let Some(c) = &self.card {
+            c.keep_on_top();
+        }
         if self.tip_shown() {
             if let Some(t) = &self.tip_win {
                 t.keep_on_top();
@@ -592,6 +712,7 @@ impl BubbleMenu {
     pub fn close(&mut self) {
         if self.closing.is_none() {
             self.closing = Some(0.0);
+            self.card = None;
         }
     }
 
@@ -851,7 +972,33 @@ impl BubbleMenu {
             let (iw, ih, ipx) = (&l.icon.0, &l.icon.1, &l.icon.2);
             blit_scaled(buf, w, h, ipx, *iw, *ih, x, y, scale, if l.item.enabled { 1.0 } else { 0.45 });
         }
+        self.render_labels();
         self.render_bar(status_alpha);
+    }
+
+    /// The labels, once their bubbles have popped out.
+    fn render_labels(&mut self) {
+        let k = self.k;
+        let (w, h) = (self.win.w, self.win.h);
+        for i in 0..self.labels.len().min(self.items.len()) {
+            if self.labels[i].is_empty() || self.appear(i) < 1.0 {
+                continue;
+            }
+            let (tw, th) = win::measure_text(self.win.dc(), self.small, &self.labels[i], 1000);
+            let l = &self.items[i];
+            let (cx, cy) = (self.cx + l.dx, self.cy + l.dy + self.r * 0.9 * (1.0 + 0.15 * l.hover));
+            let (pw, ph) = (tw as f32 + 12.0 * k, th as f32 + k);
+            let color = if l.item.enabled { 0xFF2B_2233 } else { 0xFF8A_8494 };
+            pill(self.win.buffer(), w as usize, h as usize, cx - pw / 2.0, cy - ph / 2.0, pw, ph, color, 1.0);
+            let (x, y) = ((cx - tw as f32 / 2.0) as i32, (cy - th as f32 / 2.0) as i32);
+            win::draw_text(self.win.dc(), self.small, &self.labels[i], RECT { left: x, top: y, right: x + tw + 2, bottom: y + th }, 0xFFFFFF);
+            let buf = self.win.buffer();
+            for y in y.max(0)..(y + th).min(h) {
+                for x in x.max(0)..(x + tw).min(w) {
+                    buf[(y * w + x) as usize] |= 0xFF00_0000;
+                }
+            }
+        }
     }
 
     fn render_bar(&mut self, alpha: f32) {
@@ -974,14 +1121,20 @@ pub(crate) fn blend(dst: &mut u32, color: u32, a: f32) {
 /// Antialiased rounded strip (fully rounded ends).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn pill(buf: &mut [u32], w: usize, h: usize, x: f32, y: f32, pw: f32, ph: f32, color: u32, alpha: f32) {
-    let r = ph / 2.0;
+    rounded(buf, w, h, x, y, pw, ph, ph / 2.0, color, alpha);
+}
+
+/// Antialiased rectangle with corners of radius `r`.
+#[allow(clippy::too_many_arguments)]
+fn rounded(buf: &mut [u32], w: usize, h: usize, x: f32, y: f32, pw: f32, ph: f32, r: f32, color: u32, alpha: f32) {
     let (x0, x1) = ((x.floor() as i32).max(0), ((x + pw).ceil() as i32).min(w as i32 - 1));
     let (y0, y1) = ((y.floor() as i32).max(0), ((y + ph).ceil() as i32).min(h as i32 - 1));
     for py in y0..=y1 {
         for px in x0..=x1 {
             let (fx, fy) = (px as f32 + 0.5, py as f32 + 0.5);
             let cx = fx.clamp(x + r, (x + pw - r).max(x + r));
-            let d = ((fx - cx).powi(2) + (fy - (y + r)).powi(2)).sqrt();
+            let cy = fy.clamp(y + r, (y + ph - r).max(y + r));
+            let d = ((fx - cx).powi(2) + (fy - cy).powi(2)).sqrt();
             let cov = (r - d + 0.5).clamp(0.0, 1.0);
             if cov > 0.0 {
                 blend(&mut buf[py as usize * w + px as usize], color, cov * alpha);

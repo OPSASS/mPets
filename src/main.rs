@@ -1,10 +1,12 @@
 #![windows_subsystem = "windows"]
 
 mod about;
+mod aquarium;
 mod brain;
 mod bubble;
 mod builder;
 mod calm;
+mod cells;
 mod cinema;
 mod character;
 mod editor;
@@ -12,6 +14,7 @@ mod import;
 mod lan;
 mod config;
 mod control;
+mod death;
 mod games;
 mod look;
 mod mischief;
@@ -22,6 +25,7 @@ mod puzzle;
 mod draw;
 mod sync;
 mod giant;
+mod grave;
 mod pad;
 mod needs;
 mod night;
@@ -257,10 +261,10 @@ mod cmd {
     pub const AUTO_OUTFIT: u32 = 77;
     pub const VIEW_3D: u32 = 108;
     pub const SPECIES0: u32 = 110;
-    pub const SPECIES_LAST: u32 = 114;
+    pub const SPECIES_LAST: u32 = 115;
     pub const FRIEND_NONE: u32 = 120;
-    pub const FRIEND0: u32 = 121;
-    pub const FRIEND_LAST: u32 = 125;
+    pub const FRIEND0: u32 = 190;
+    pub const FRIEND_LAST: u32 = 195;
     pub const SHOP: u32 = 126;
     pub const ROAM: u32 = 127;
     pub const VOICE: u32 = 128;
@@ -319,6 +323,12 @@ mod cmd {
     pub const GROUP_FRIEND: u32 = 109;
     /// The room's jigsaw.
     pub const GROUP_PUZZLE: u32 = 176;
+    /// The fish tank: set up, or its menu opened.
+    pub const TANK: u32 = 177;
+    pub const MORTAL: u32 = 178;
+    /// Opens the bubbles of the dead pet's grave.
+    pub const GRAVE: u32 = 185;
+    pub const SKELETON: u32 = 179;
     pub const SUMMON: u32 = 20;
     pub const CHASE: u32 = 21;
     pub const STEAL: u32 = 22;
@@ -465,6 +475,8 @@ struct App {
     /// Next time the pet may show how it feels on its own.
     emote_next: f64,
     net: net::Net,
+    tank: aquarium::Tank,
+    graves: grave::Graves,
 }
 
 /// Bedside hours: inside [sleep, wake) wrapping around midnight.
@@ -521,6 +533,10 @@ fn profile_of(cfg: &Config) -> Profile {
 
 /// Stores a profile from the creation dialog in the config.
 fn apply_profile(cfg: &mut Config, p: &Profile) {
+    let before = profile_of(cfg);
+    if before.kind != p.kind || (p.kind == 1 && before.species != p.species) {
+        cfg.skeleton = false;
+    }
     cfg.name = p.name.clone();
     cfg.female = p.female;
     cfg.look = Look { female: p.female, ..p.look };
@@ -709,6 +725,10 @@ fn photo_source(cfg: &Config, p: &PathBuf) -> Option<image::RgbaImage> {
 /// The user's pet, its poses replaced by a drawn sheet of them when there is one (see
 /// `sheet_name`).
 fn load_character(cfg: &Config) -> Character {
+    if cfg.skeleton {
+        let animal = (!cfg.human).then_some(if cfg.character.is_none() { cfg.species } else { Species::Cat });
+        return Character::skeleton(animal, cfg.size, cfg.three_d);
+    }
     if let Some(ch) = mod_character(cfg) {
         return ch;
     }
@@ -818,6 +838,7 @@ impl App {
         pet.needs.dirt = cfg.dirt;
         pet.needs.mood = cfg.mood;
         pet.needs.coins = cfg.coins;
+        let offline = if cfg.saved_at > 0 { config::now_secs().saturating_sub(cfg.saved_at) as f32 } else { 0.0 };
         if cfg.saved_at > 0 {
             pet.needs.offline(config::now_secs().saturating_sub(cfg.saved_at) as f32);
         }
@@ -922,11 +943,14 @@ impl App {
             emote: None,
             emote_next: 20.0,
             net: net::Net::default(),
+            tank: aquarium::Tank::load(offline),
+            graves: grave::Graves::load(),
         };
         app.tray.set_tip(&format!("MPets - {}", app.cfg.name));
         app.apply_character();
         app.pet.summon(cx, top as f32);
         app.sync_decor();
+        app.init_graves();
         app
     }
 
@@ -1587,6 +1611,8 @@ impl App {
         self.cfg.energy = self.pet.brain.energy;
         self.cfg.affection = self.pet.brain.affection;
         self.cfg.save();
+        self.tank.save();
+        self.graves.save();
     }
 
     fn run(&mut self) {
@@ -1626,7 +1652,9 @@ impl App {
         if self.hidden {
             return 1.0;
         }
-        let mut iv = self.pet.interval().min(self.props.interval()).min(self.mis.interval());
+        let own = if self.cfg.dead { 0.5 } else { self.pet.interval() };
+        let mut iv = own.min(self.props.interval()).min(self.mis.interval());
+        iv = iv.min(self.tank.interval(win::input_idle_secs())).min(self.graves.interval());
         // The second pet runs on the same loop: it must not be held to the main pet's pace.
         if let Some(f) = &self.friend {
             iv = iv.min(f.pet.interval()).min(f.props.interval());
@@ -1661,6 +1689,9 @@ impl App {
 
     fn handle(&mut self, ev: Ev) {
         let c = win::cursor();
+        if self.place_event(&ev, c) {
+            return;
+        }
         let now = self.now();
         let on_pet = ev.hwnd == self.win.hwnd as usize;
         let on_bubble = self.bubble.as_ref().is_some_and(|b| b.hwnd() == ev.hwnd);
@@ -2318,6 +2349,10 @@ impl App {
     }
 
     fn summon_to_cursor(&mut self) {
+        if self.cfg.dead {
+            self.tray.notify("MPets", "Pet đã mất, đang nằm dưới mộ. Bấm chuột phải vào mộ để chăm sóc.");
+            return;
+        }
         let (cx, cy) = win::cursor();
         self.world.refresh();
         let top = self.world.monitor_at(cx as i32, cy as i32).map(|m| m.work.top).unwrap_or(0);
@@ -2348,14 +2383,17 @@ impl App {
             }
             if fs != self.hidden {
                 self.hidden = fs;
-                self.win.set_visible(!fs && self.pet.visible());
+                let alive = self.pet.visible() && !self.cfg.dead;
+                self.win.set_visible(!fs && alive);
+                self.tank.set_hidden(fs);
+                self.graves.set_hidden(fs);
                 if let Some(f) = &mut self.friend {
                     f.win.set_visible(!fs);
                     f.shown = !fs;
                     f.last = None;
                 }
                 self.hide_mirrors();
-                self.pet_shown = !fs && self.pet.visible();
+                self.pet_shown = !fs && alive;
                 if fs {
                     self.prop_views.clear();
                     self.grab_views.clear();
@@ -2386,6 +2424,16 @@ impl App {
         if self.top_t <= 0.0 {
             self.top_t = 2.0;
             self.restack();
+        }
+        self.tick_places(dt);
+        self.save_t -= dt;
+        if self.save_t <= 0.0 {
+            self.save_t = 60.0;
+            self.save();
+        }
+        if self.cfg.dead {
+            self.tick_dead(dt);
+            return;
         }
 
         // Switching to another window or page removes the UI effects made on the old one.
@@ -2509,18 +2557,17 @@ impl App {
             self.pet.want_scan = false;
             self.scan();
         }
+        self.tick_bubble(dt);
+        self.update_night(dt);
+        self.starve_tick(dt);
+    }
+
+    fn tick_bubble(&mut self, dt: f32) {
         if let Some(b) = &mut self.bubble {
-            b.update(dt, cursor);
+            b.update(dt, win::cursor());
             if b.done() {
                 self.bubble = None;
             }
-        }
-        self.update_night(dt);
-
-        self.save_t -= dt;
-        if self.save_t <= 0.0 {
-            self.save_t = 60.0;
-            self.save();
         }
     }
 
@@ -2677,12 +2724,14 @@ impl App {
         // Props, scenes and gear: one overlay per slot, behind or in front of the pet.
         let s = self.props.s;
         let mut views = self.props.views();
-        if let Some(v) = self.pet.gear(s) {
+        if let Some(v) = self.pet.gear(s).filter(|_| !self.cfg.dead) {
             views.push((SLOT_GEAR, v));
         }
         let now = self.now();
         let top = self.pet.y + self.pet.sink_px(s) - self.pet.body_h() - 3.0;
-        self.mood_emote(now);
+        if !self.cfg.dead {
+            self.mood_emote(now);
+        }
         if let Some((e, _)) = self.emote {
             let side = self.pet.facing * (self.ch.body_px().0 * 0.35);
             views.push((SLOT_EMOTE, scene::emote_view(e, self.pet.x + side, top, EMOTE_PS)));
@@ -2804,7 +2853,7 @@ impl App {
         }
 
         // The pet itself; when it sits in furniture it is drawn lower and cut off at the floor.
-        let visible = self.pet.visible() && !self.giant.as_ref().is_some_and(|g| g.away());
+        let visible = self.pet.visible() && !self.cfg.dead && !self.giant.as_ref().is_some_and(|g| g.away());
         if visible != self.pet_shown {
             self.pet_shown = visible;
             self.win.set_visible(visible);
@@ -2894,6 +2943,8 @@ impl App {
         for d in &self.decor {
             d.win.keep_on_top();
         }
+        self.graves.raise();
+        self.tank.raise();
         for o in self.prop_views.values().filter(|o| o.layer == Layer::Back) {
             o.win.keep_on_top();
         }
@@ -3087,6 +3138,7 @@ impl App {
                 item(cmd::GROUP_GAMES, Icon::Rows(bubble::ICON_PAD), true, 0xFFFF_7EB6),
                 item(cmd::THROW_BALL, Icon::Rows(props::BALL), true, 0xFFF4_A259),
                 item(cmd::BEAUTY, Icon::Rows(bubble::ICON_MIRROR), true, busy(Activity::Beauty, 0xFFFF_7EB6)),
+                item(cmd::TANK, Icon::Rows(bubble::ICON_TANK), true, 0xFF5A_A9E6),
                 item(cmd::GROUP_PUZZLE, Icon::Rows(bubble::ICON_PUZZLE), self.in_room(), if self.net.puzzle.is_some() { 0xFFFF_B703 } else { 0xFF5A_A9E6 }),
                 item(net::LAN_DRAW, Icon::Rows(bubble::ICON_PENCIL), self.in_room(), if self.net.drawing() { 0xFFFF_B703 } else { 0xFFFF_8FAB }),
                 item(cmd::GROUP_TRICKS, Icon::Rows(bubble::ICON_HAND), true, 0xFFF4_A259),
@@ -3097,6 +3149,7 @@ impl App {
                 item(cmd::THROW_BALL, Icon::Rows(props::BALL), true, 0xFFF4_A259),
                 item(cmd::TOY_MOUSE, Icon::Rows(props::TOY_MOUSE), !p.human, 0xFF9A_A0A6),
                 item(cmd::LASER, Icon::Rows(props::LASER_PEN), !p.human, 0xFFFF_4D6D),
+                item(cmd::TANK, Icon::Rows(bubble::ICON_TANK), true, 0xFF5A_A9E6),
                 item(cmd::GROUP_PUZZLE, Icon::Rows(bubble::ICON_PUZZLE), self.in_room(), if self.net.puzzle.is_some() { 0xFFFF_B703 } else { 0xFF5A_A9E6 }),
                 item(net::LAN_DRAW, Icon::Rows(bubble::ICON_PENCIL), self.in_room(), if self.net.drawing() { 0xFFFF_B703 } else { 0xFFFF_8FAB }),
                 item(cmd::GROUP_TRICKS, Icon::Rows(bubble::ICON_PAW), true, 0xFFF4_A259),
@@ -3269,6 +3322,8 @@ impl App {
             net::LAN_DRAW if !self.in_room() => "Vẽ lên màn hình chỉ dùng được khi đã vào phòng",
             net::LAN_DRAW if self.net.drawing() => "Cất bút vẽ",
             net::LAN_DRAW => "Vẽ lên màn hình, cả phòng cùng thấy",
+            cmd::TANK if self.tank.on => "Bể cá: cho ăn, thay nước, mua cá",
+            cmd::TANK => "Đặt bể cá ở góc màn hình",
             cmd::SHOP => "Cửa hàng",
             cmd::SETTINGS => "Cài đặt",
             cmd::FEED if human => return format!("Cho ăn, tốn {} xu", needs::FOOD_PRICE),
@@ -3545,6 +3600,7 @@ impl App {
         let mods = mods::current();
         let modded = (!custom || person) && self.cfg.mod_char.as_deref().is_some_and(|k| mods.char(k).is_some());
         let mut pets: Vec<Item<'static>> = Species::ALL.iter().enumerate().map(|(i, sp)| Item::Cmd(cmd::SPECIES0 + i as u32, sp.name(), !custom && !modded && self.cfg.species == *sp)).collect();
+        pets.push(Item::Cmd(aquarium::TOGGLE, "Cá trong bể", self.tank.on));
         if !mods.chars.is_empty() {
             pets.push(Item::Sep);
             pets.extend(mods.chars.iter().enumerate().map(|(i, m)| Item::Cmd(cmd::MODCHAR0 + i as u32, m.name, modded && self.cfg.mod_char.as_deref() == Some(m.key.as_str()))));
@@ -3564,6 +3620,9 @@ impl App {
                 Item::Cmd(cmd::KIND_ANIMAL, "Ảnh là thú cưng", !self.cfg.human),
                 Item::Cmd(cmd::KIND_HUMAN, "Ảnh là người", self.cfg.human),
             ]);
+        }
+        if self.cfg.skeleton {
+            look.push(Item::Cmd(cmd::SKELETON, "Bộ xương", true));
         }
         look.extend([Item::Sep, Item::Sub("Kích cỡ", sizes), Item::Cmd(cmd::VIEW_3D, "Hiển thị 3D", self.cfg.three_d)]);
         let outfit = vec![
@@ -3590,6 +3649,7 @@ impl App {
             Item::Sub("Tự sinh hoạt", auto),
             Item::Sub("Buồn khi bị bỏ mặc", sad),
             Item::Sub("Giờ ngủ", sleep),
+            Item::Cmd(cmd::MORTAL, "Có thể chết đói", c.mortal),
         ];
         let roam = vec![
             Item::Cmd(cmd::ROAM, "Đi khắp màn hình", self.cfg.roam),
@@ -3617,6 +3677,7 @@ impl App {
             Item::Sub("Nhân vật", look),
             Item::Sub("Trang phục", outfit),
             Item::Sub("Bạn đồng hành", friend),
+            Item::Cmd(cmd::TANK, "Bể cá", self.tank.on),
             Item::Sep,
             Item::Sub("Tính cách và thói quen", habits),
             Item::Sub("Di chuyển và nghịch ngợm", roam),
@@ -3643,6 +3704,19 @@ impl App {
     fn tray_menu(&mut self) {
         if let Some(b) = &mut self.bubble {
             b.close();
+        }
+        if self.cfg.dead {
+            let items = vec![
+                Item::Info(format!("{} đã mất", self.cfg.name)),
+                Item::Cmd(cmd::GRAVE, "Chăm sóc mộ", false),
+                Item::Cmd(cmd::TANK, "Bể cá", self.tank.on),
+                Item::Sub("Cập nhật", self.update_items()),
+                Item::Cmd(cmd::SOUND_TOGGLE, "Bật âm thanh", self.cfg.sound),
+                Item::Cmd(cmd::EXIT, "Thoát", false),
+            ];
+            let id = win::popup_menu(self.win.hwnd, &items);
+            self.setting(id);
+            return;
         }
         let human = self.pet.human;
         let a = self.pet.activity;
@@ -3687,7 +3761,28 @@ impl App {
     }
 
     fn setting(&mut self, id: u32) {
+        if self.place_command(id) {
+            return;
+        }
         match id {
+            cmd::TANK if !self.tank.on => {
+                self.place_command(aquarium::TOGGLE);
+            }
+            cmd::TANK => self.tank_bubble(aquarium::LEVEL0),
+            cmd::GRAVE => {
+                self.graves.select_ours();
+                self.grave_bubble();
+            }
+            cmd::MORTAL => {
+                self.cfg.mortal = !self.cfg.mortal;
+                self.cfg.starve = 0.0;
+                self.save();
+            }
+            cmd::SKELETON => {
+                self.cfg.skeleton = false;
+                self.save();
+                self.reload_character();
+            }
             cmd::SUMMON => self.summon_to_cursor(),
             cmd::CHASE => {
                 self.cfg.chase = !self.cfg.chase;
@@ -3830,6 +3925,7 @@ impl App {
             cmd::MOD_EDIT => self.open_editor(),
             cmd::MOD_OPEN => mods::open_folder(),
             c @ cmd::SPECIES0..=cmd::SPECIES_LAST => {
+                self.cfg.skeleton = false;
                 self.cfg.mod_char = None;
                 self.cfg.character = None;
                 self.cfg.human = false;
@@ -3838,6 +3934,7 @@ impl App {
                 self.reload_character();
             }
             cmd::DEFAULT_PERSON => {
+                self.cfg.skeleton = false;
                 self.cfg.mod_char = None;
                 self.cfg.character = Some(PathBuf::from(BUILTIN_PERSON));
                 self.cfg.human = true;
@@ -4134,6 +4231,7 @@ impl App {
         match result {
             Ok(base) => {
                 self.cfg.mod_char = None;
+                self.cfg.skeleton = false;
                 self.cfg.three_d = false;
                 match base {
                     mods::Base::Animal(sp) => {
@@ -4196,6 +4294,7 @@ impl App {
 
     /// Makes the pet the mod character `m`.
     fn use_mod_char(&mut self, m: &mods::ModChar) {
+        self.cfg.skeleton = false;
         match m.base {
             mods::Base::Animal(sp) => {
                 self.cfg.character = None;
@@ -4240,6 +4339,7 @@ impl App {
                 self.cfg.human = human;
                 self.cfg.photo_3d = three_d;
                 self.cfg.character = Some(path);
+                self.cfg.skeleton = false;
                 self.save();
                 self.reload_character();
                 self.summon_to_cursor();

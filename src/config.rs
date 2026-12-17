@@ -119,6 +119,14 @@ pub struct Config {
     pub autostart: bool,
     /// Look for a new version on GitHub once a day.
     pub update_check: bool,
+    /// The pet can starve to death.
+    pub mortal: bool,
+    /// Seconds spent starving so far.
+    pub starve: f32,
+    /// The pet is dead, in its grave (see `grave`).
+    pub dead: bool,
+    /// The pet came back out of its grave as bones.
+    pub skeleton: bool,
 }
 
 pub fn data_dir() -> PathBuf {
@@ -187,6 +195,10 @@ impl Default for Config {
             decor: Vec::new(),
             autostart: true,
             update_check: true,
+            mortal: true,
+            starve: 0.0,
+            dead: false,
+            skeleton: false,
         }
     }
 }
@@ -263,6 +275,10 @@ impl Config {
                 }
                 "autostart" => cfg.autostart = v != "0",
                 "update_check" => cfg.update_check = v != "0",
+                "mortal" => cfg.mortal = v != "0",
+                "starve" => cfg.starve = v.parse::<f32>().ok().filter(|s| s.is_finite()).unwrap_or(0.0).max(0.0),
+                "dead" => cfg.dead = v == "1",
+                "skeleton" => cfg.skeleton = v == "1",
                 _ => {}
             }
         }
@@ -319,6 +335,10 @@ impl Config {
             format!("decor={}", self.decor.iter().map(|(k, x, y)| format!("{k}@{x},{y}")).collect::<Vec<_>>().join("|")),
             format!("autostart={}", self.autostart as u8),
             format!("update_check={}", self.update_check as u8),
+            format!("mortal={}", self.mortal as u8),
+            format!("starve={:.0}", self.starve),
+            format!("dead={}", self.dead as u8),
+            format!("skeleton={}", self.skeleton as u8),
         ];
         lines.push(String::new());
         let _ = std::fs::write(dir.join("config.txt"), lines.join("\n"));
