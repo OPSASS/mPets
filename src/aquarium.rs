@@ -26,7 +26,7 @@ const HUNGER_RATE: f32 = 100.0 / (5.0 * HOUR);
 const GROW_TIME: f32 = 8.0 * HOUR;
 const CHANGE_TIME: f32 = 8.0;
 const PEARL_TIME: f32 = 45.0 * 60.0;
-const PEARL_PRICE: u32 = 3;
+const PEARL_PRICE: u32 = 20;
 
 /// Menu command ids.
 pub const TOGGLE: u32 = 1400;
@@ -71,7 +71,7 @@ const GEAR: [(Gear, &str, &str, u32, &str); 9] = [
     (Gear::Filter, "filter", "Máy lọc nước", 40, "nước bẩn chậm hơn nhiều"),
     (Gear::Air, "air", "Máy sục khí", 12, "bọt khí chạy lên liên tục"),
     (Gear::Snail, "snail", "Ốc dọn rêu", 18, "tự ăn rêu trên kính"),
-    (Gear::Clam, "clam", "Trai ngọc", 30, "lâu lâu có ngọc, bán được 3 xu"),
+    (Gear::Clam, "clam", "Trai ngọc", 30, "lâu lâu có ngọc, bán được 20 xu"),
     (Gear::Plants, "plants", "Rong xanh", 8, "thêm nhiều rong"),
     (Gear::Coral, "coral", "San hô", 20, "khóm san hô hồng"),
     (Gear::Castle, "castle", "Lâu đài", 35, "lâu đài đá"),

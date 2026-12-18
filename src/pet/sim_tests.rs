@@ -1391,3 +1391,59 @@ fn a_man_kisses_the_woman_beside_him() {
     assert!(t < 12.0, "the kiss ends by itself");
     assert!(shy && hearts);
 }
+
+#[test]
+fn told_to_work_it_works_on_until_hungry() {
+    let mut s = Sim::new(true);
+    s.pet.needs.hunger = 0.0;
+    s.start(Activity::Work);
+    s.pet.obey();
+    s.run(WORK_TIME * 3.0, |_, _, _, _| {});
+    assert_eq!(s.pet.activity, Activity::Work, "still at the desk long after its usual stint");
+    s.pet.needs.hunger = 70.0;
+    s.run(30.0, |_, _, _, _| {});
+    s.finished();
+}
+
+#[test]
+fn sent_to_bed_it_sleeps_until_rested_and_a_click_does_not_wake_it() {
+    let mut s = Sim::new(false);
+    s.pet.brain.energy = 20.0;
+    s.start(Activity::Sleep);
+    s.pet.obey();
+    let (mut woke, mut woke_early) = (false, false);
+    s.run(600.0, |pet, props, _, t| {
+        if (100.0..100.06).contains(&t) {
+            pet.lamp_clicked(props);
+        }
+        if pet.waking && !woke {
+            woke = true;
+            woke_early = pet.brain.energy < 99.5;
+        }
+    });
+    assert!(woke && !woke_early, "slept on until the bar was full");
+    s.finished();
+}
+
+#[test]
+fn told_to_sit_it_sits_until_carried_off() {
+    let mut s = Sim::new(false);
+    s.pet.needs.hunger = 0.0;
+    s.pet.command_pose(Mode::Sit, &mut s.props, &mut s.mis);
+    s.pet.obey();
+    s.run(180.0, |pet, _, _, _| assert_eq!(pet.mode, Mode::Sit));
+    let (x, y) = (s.pet.x, s.pet.y - 20.0);
+    s.pet.press((x, y));
+    let area = s.world.virt;
+    s.pet.drag_move((x + 200.0, y - 200.0), 0.0, area);
+    assert!(!s.pet.ordered, "picking it up ends the order");
+}
+
+#[test]
+fn time_spent_playing_together_makes_it_fonder() {
+    let mut s = Sim::new(false);
+    s.pet.brain.affection = 40.0;
+    s.start(Activity::Game);
+    s.run(60.0, |_, _, _, _| {});
+    assert!(s.pet.brain.affection > 44.0, "{}", s.pet.brain.affection);
+}

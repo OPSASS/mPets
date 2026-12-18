@@ -297,10 +297,10 @@ impl Pet {
                     self.emit = 1.6;
                     self.spawn(Glyph::Zed, 1.0, -3.0, 4.0, -5.0, 2.4);
                 }
-                if self.bedtime {
+                if self.bedtime || self.ordered {
                     self.left = self.left.max(20.0);
                 }
-                let rested = self.brain.energy > 98.0 && self.act_t > 50.0 && !self.bedtime;
+                let rested = self.brain.energy > self.rested_at() && self.act_t > 50.0 && !self.bedtime;
                 if self.wake_req || self.left <= 0.0 || rested {
                     self.wake_req = false;
                     self.waking = true;

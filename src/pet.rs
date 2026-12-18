@@ -23,6 +23,8 @@ use crate::world::{self, Surface, Wall, World};
 const GRAVITY: f32 = 2400.0;
 const MAX_FALL: f32 = 2600.0;
 const WORK_TIME: f32 = 60.0;
+/// Affection gained per second of time spent with the user: games, quiet scenes, play, movies.
+const TOGETHER_FONDNESS: f32 = 0.08;
 const COIN_EVERY: f32 = 9.0;
 /// Idle time (no user interaction) before the pet naps or plays by itself.
 const LONELY_AFTER: f32 = 120.0;
@@ -631,6 +633,11 @@ pub struct Pet {
     fetch_t: f32,
 
     pub activity: Activity,
+    /// The user told it to do this (activity or pose): it keeps at it until the job is done
+    /// or it is carried off.
+    pub ordered: bool,
+    /// The pose it was told to hold.
+    order_mode: Mode,
     act_t: f32,
     act_cd: f32,
     pounce: (f32, f32),
@@ -825,6 +832,8 @@ impl Pet {
             fetch: 0,
             fetch_t: 0.0,
             activity: Activity::None,
+            ordered: false,
+            order_mode: Mode::Idle,
             act_t: 0.0,
             act_cd: 0.0,
             pounce: (0.0, 0.0),
@@ -2042,7 +2051,7 @@ impl Pet {
     /// The user clicked the bedside lamp: wakes the pet, or toggles the lamp while awake.
     pub fn lamp_clicked(&mut self, props: &mut Props) {
         self.touched();
-        if self.activity == Activity::Sleep && self.phase >= PH_MAIN && !self.waking {
+        if self.activity == Activity::Sleep && self.phase >= PH_MAIN && !self.waking && !self.ordered {
             self.wake_req = true;
         } else if let Some(sc) = &mut props.scene {
             sc.lamp = !sc.lamp;
@@ -2096,9 +2105,41 @@ impl Pet {
         self.begin_activity(a, props, mis);
     }
 
+    /// What the pet does now was the user's order: it holds on to it (see `ordered`).
+    pub fn obey(&mut self) {
+        self.order_mode = self.mode;
+        self.ordered = self.activity != Activity::None || matches!(self.mode, Mode::Sit | Mode::Lie | Mode::Corner) || (self.mode == Mode::Act && self.seq_loop);
+    }
+
+    /// An order is over once its job is done: a pose when the pet gets hungry, or when
+    /// something else moved it.
+    fn keep_order(&mut self) {
+        if !self.ordered || self.activity != Activity::None {
+            return;
+        }
+        if self.mode != self.order_mode || self.needs.hungry() {
+            self.ordered = false;
+        } else {
+            self.timer = self.timer.max(1.0);
+        }
+    }
+
+    /// An ordered pastime (game, exercise, make-up) goes on until the pet is hungry or worn out.
+    pub(super) fn keep_at_it(&mut self) {
+        if self.ordered && !self.needs.hungry() && !self.brain.tired() {
+            self.left = self.left.max(5.0);
+        }
+    }
+
+    /// Energy at which it wakes by itself: a full bar when it was sent to bed.
+    pub(super) fn rested_at(&self) -> f32 {
+        if self.ordered { 99.5 } else { 98.0 }
+    }
+
     /// Starts an activity the pet chose by itself.
     fn begin_activity(&mut self, a: Activity, props: &mut Props, mis: &mut Mischief) {
         self.end_activity(props, mis);
+        self.ordered = false;
         self.activity = a;
         self.act_t = 0.0;
         self.act_cd = 0.0;
@@ -2227,6 +2268,7 @@ impl Pet {
             }
         }
         self.activity = Activity::None;
+        self.ordered = false;
         self.sink_to = 0.0;
         self.waking = false;
         self.scrubbing = false;
@@ -2243,6 +2285,7 @@ impl Pet {
     fn finish_activity(&mut self, props: &mut Props) {
         props.scene = None;
         self.activity = Activity::None;
+        self.ordered = false;
         self.sink_to = 0.0;
         self.waking = false;
         self.scrubbing = false;
@@ -2279,6 +2322,7 @@ impl Pet {
                 self.scrubbing = false;
                 self.act_t = 0.0;
             }
+            self.ordered = false;
             self.set_mode(Mode::Drag, 0.0);
             self.sfx(Sfx::Startle);
         }
@@ -2621,6 +2665,11 @@ impl Pet {
             self.scene_click(props, rng);
             return;
         }
+        // Holding a pose it was told to: a click only gets a heart.
+        if self.ordered {
+            self.hearts(1, rng);
+            return;
+        }
         // Poked again and again: annoyed.
         if self.tease >= 4.0 && !matches!(self.mode, Mode::Air | Mode::Drag | Mode::Hidden) {
             self.tease = 1.5;
@@ -2804,6 +2853,7 @@ impl Pet {
     pub fn update(&mut self, dt: f32, inp: &Input, world: &World, props: &mut Props, mis: &mut Mischief, rng: &mut Rng) {
         self.anim += dt;
         self.timer -= dt;
+        self.keep_order();
         for cd in [
             &mut self.chase_cd,
             &mut self.act_cd,
@@ -3083,7 +3133,7 @@ impl Pet {
             } else if self.needs.hungry() {
                 self.mood_fx = 8.0;
                 self.spawn(Glyph::Fish, -3.0, -7.0, 0.0, -4.0, 1.6);
-            } else if self.brain.emo.sleepiness > 0.8 && self.activity == Activity::None && rng.chance(0.5) {
+            } else if self.brain.emo.sleepiness > 0.8 && self.activity == Activity::None && !self.ordered && rng.chance(0.5) {
                 self.mood_fx = 12.0;
                 if matches!(self.mode, Mode::Idle | Mode::Sit | Mode::Loaf) {
                     self.sfx(Sfx::Yawn);
@@ -3099,7 +3149,7 @@ impl Pet {
         if self.reunion {
             self.reunion = false;
             self.reunion_hi = false;
-            if !self.uses_scene() && (self.calm_for_talk() || self.activity != Activity::None || self.mode == Mode::Sleep) {
+            if !self.uses_scene() && !self.ordered && (self.calm_for_talk() || self.activity != Activity::None || self.mode == Mode::Sleep) {
                 if self.activity != Activity::None {
                     self.end_activity(props, mis);
                 }
@@ -3124,9 +3174,11 @@ impl Pet {
             }
         }
 
-        self.touch(dt, inp, moved, rng);
+        if !self.ordered {
+            self.touch(dt, inp, moved, rng);
+        }
 
-        let calm = matches!(self.mode, Mode::Idle | Mode::Walk | Mode::Loaf | Mode::Sit | Mode::Lie | Mode::Groom);
+        let calm = !self.ordered && matches!(self.mode, Mode::Idle | Mode::Walk | Mode::Loaf | Mode::Sit | Mode::Lie | Mode::Groom);
         let near = (cx - self.x).abs() < 280.0 && (cy - (self.y - self.body_h / 2.0)).abs() < 220.0;
         // Angry: hunt the cursor to snatch (a copy of) it
         if self.steal_enabled
@@ -3670,6 +3722,14 @@ impl Pet {
             }
             _ => {}
         }
+        let together = match self.activity {
+            Activity::Game | Activity::Ball | Activity::Toy => true,
+            Activity::Play => matches!(self.play_kind, PlayKind::Laser | PlayKind::Movie),
+            _ => false,
+        };
+        if together {
+            self.brain.like(dt * TOGETHER_FONDNESS);
+        }
         let Some(g) = self.ground else { return false };
         // The scene's window closed or moved off: give up.
         if props.scene.is_none() && self.uses_scene() && self.phase > PH_GO {
@@ -3880,7 +3940,7 @@ impl Pet {
 
     /// Idle enough to start something new with the other pet.
     pub fn calm(&self) -> bool {
-        matches!(self.mode, Mode::Idle | Mode::Walk | Mode::Sit | Mode::Loaf | Mode::Lie | Mode::Groom)
+        !self.ordered && matches!(self.mode, Mode::Idle | Mode::Walk | Mode::Sit | Mode::Loaf | Mode::Lie | Mode::Groom)
     }
 
     /// Doing nothing that a fight or a kiss may not break off.

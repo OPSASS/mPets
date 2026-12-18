@@ -142,7 +142,7 @@ impl Pet {
     pub(super) fn scene_click(&mut self, props: &mut Props, rng: &mut Rng) {
         match self.activity {
             Activity::Sleep => {
-                if self.phase >= PH_MAIN && !self.waking {
+                if self.phase >= PH_MAIN && !self.waking && !self.ordered {
                     self.wake_req = true;
                 }
             }
@@ -200,7 +200,9 @@ impl Pet {
                         self.spawn(Glyph::Zed, 1.0, -3.0, 4.0, -5.0, 2.0);
                     }
                 }
-                if self.act_t >= WORK_TIME || self.stop_work {
+                // Told to work: works on until hungry.
+                let done = if self.ordered { self.needs.hungry() } else { self.act_t >= WORK_TIME };
+                if done || self.stop_work {
                     if !self.stop_work {
                         self.say(Topic::WorkDone);
                     }
@@ -483,10 +485,11 @@ impl Pet {
                     self.sfx(Sfx::Snore);
                 }
                 // During the user's sleeping hours the pet sleeps on until they end.
-                if self.bedtime {
+                // Sent to bed by the user (or the user's own sleeping hours): sleeps until rested.
+                if self.bedtime || self.ordered {
                     self.left = self.left.max(20.0);
                 }
-                let rested = self.brain.energy > 98.0 && self.act_t > 60.0 && !self.bedtime;
+                let rested = self.brain.energy > self.rested_at() && self.act_t > 60.0 && !self.bedtime;
                 if self.wake_req || self.left <= 0.0 || rested {
                     self.wake_req = false;
                     self.waking = true;
@@ -547,6 +550,7 @@ impl Pet {
         }
         match self.phase {
             PH_MAIN => {
+                self.keep_at_it();
                 self.left -= dt;
                 self.brain.energy = (self.brain.energy - self.ex.effort() * dt * 0.3).max(0.0);
                 let key = self.seq_key();
@@ -606,6 +610,7 @@ impl Pet {
         }
         match self.phase {
             PH_MAIN => {
+                self.keep_at_it();
                 self.left -= dt;
                 if self.phase_t > 0.0 {
                     return;
@@ -682,6 +687,7 @@ impl Pet {
         }
         match self.phase {
             PH_MAIN => {
+                self.keep_at_it();
                 self.left -= dt;
                 if self.phase_t > 0.0 {
                     return;

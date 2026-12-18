@@ -3559,6 +3559,11 @@ impl App {
             }
             _ => self.setting(id),
         }
+        let ordered = matches!(id, cmd::WORK | cmd::GAMING | cmd::SLEEP | cmd::BEAUTY | cmd::EX_RANDOM | cmd::SIT | cmd::LIE | cmd::SPRAWL | cmd::PLEAD | cmd::TURN_BACK | cmd::CORNER)
+            || (cmd::EX0..=cmd::EX_LAST).contains(&id);
+        if ordered {
+            self.pet.obey();
+        }
     }
 
     fn settings_items(&self) -> Vec<Item<'static>> {
