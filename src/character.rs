@@ -278,6 +278,8 @@ pub struct Character {
     pub leg_cloth: Option<u32>,
     /// Frames of the `Reach` and `Leg` poses before their raised limb was taken off.
     raw: [u8; 2],
+    /// Standing height in screen px when grown up, before `for_stage` made it smaller.
+    grown_h: Option<f32>,
 }
 
 impl Character {
@@ -341,6 +343,11 @@ impl Character {
         ((f.w * self.scale) as f32, (f.h * self.scale) as f32)
     }
 
+    /// Standing height in screen px of the grown-up figure, whatever its age now.
+    pub fn grown_height(&self) -> f32 {
+        self.grown_h.unwrap_or_else(|| self.body_px().1)
+    }
+
     pub fn window_size(&self) -> (usize, usize) {
         let w = (self.max_w * self.scale).max(18 * self.ps) + 4 * self.ps;
         let h = self.max_h * self.scale + 14 * self.ps;
@@ -351,6 +358,7 @@ impl Character {
     /// Chunky figures drop to a smaller whole-number scale so their pixels stay crisp, figures
     /// already drawn at one screen px per frame px have their frames shrunk instead.
     pub fn for_stage(mut self, stage: crate::life::Stage) -> Self {
+        self.grown_h = Some(self.grown_height());
         self.reshape(stage);
         let fade = stage.fade();
         if fade > 0.0 {
@@ -468,7 +476,7 @@ impl Character {
         let s = scale as f32;
         let st = &frames[map[Key::Stand as usize] as usize];
         let roll = if st.h as f32 > st.w as f32 * 1.3 { Key::Squat } else { Key::Curl };
-        let mut c = Character { frames, map, scale, head, max_w, max_h, ps, eyes: (e.0 * s, e.1 * s, e.2 * s), turn: Vec::new(), turn_map: [0; voxel::VIEWS], lie_mirrors: false, roll, reach_from: screen(reach), leg_from: screen(leg), reach_cloth: cloth(reach), leg_cloth: cloth(leg), raw };
+        let mut c = Character { frames, map, scale, head, max_w, max_h, ps, eyes: (e.0 * s, e.1 * s, e.2 * s), turn: Vec::new(), turn_map: [0; voxel::VIEWS], lie_mirrors: false, roll, reach_from: screen(reach), leg_from: screen(leg), reach_cloth: cloth(reach), leg_cloth: cloth(leg), raw, grown_h: None };
         c.room_to_roll();
         c
     }
@@ -3785,6 +3793,17 @@ mod tests {
     fn cat_rows_are_24_wide() {
         for r in CAT_BASE {
             assert_eq!(r.len(), CAT_W, "{r}");
+        }
+    }
+
+    #[test]
+    fn a_baby_still_knows_its_grown_up_height() {
+        use crate::life::Stage;
+        for size in 0..3 {
+            let adult = Character::animal_2d(voxel::Species::Dog, size, Wear::default()).for_stage(Stage::Adult);
+            let baby = Character::animal_2d(voxel::Species::Dog, size, Wear::default()).for_stage(Stage::Baby);
+            assert!(baby.body_px().1 < adult.body_px().1);
+            assert_eq!(baby.grown_height(), adult.grown_height());
         }
     }
 

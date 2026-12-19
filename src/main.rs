@@ -1026,8 +1026,9 @@ impl App {
         let climb = self.ch.frame(Key::Climb0);
         let sc = self.ch.scale as f32;
         self.pet.set_climb_size(climb.w as f32 * sc, climb.h as f32 * sc);
-        // Furniture is drawn for a pet about 22 dots tall, so a baby's things are small too.
-        self.props.s = (bh / 22.0).round().clamp(1.0, 9.0);
+        // Furniture is drawn for a pet about 22 dots tall: sized for the grown-up pet, so a
+        // baby is small among full-size things.
+        self.props.s = (self.ch.grown_height() / 22.0).round().clamp(1.0, 9.0);
         self.props.cursor_ps = self.win.dpi_scale().round().max(1.0);
         self.prop_views.clear();
         self.last_content = None;
