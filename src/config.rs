@@ -1,6 +1,7 @@
 use std::path::PathBuf;
 
 use crate::character::Style;
+use crate::life::{self, Temper};
 use crate::look::{Look, Wear};
 use crate::voxel::Species;
 
@@ -129,6 +130,14 @@ pub struct Config {
     pub skeleton: bool,
     /// The fish tank is the pet: nobody walks about on the desktop.
     pub tank_pet: bool,
+    /// Seconds of care the pet has lived through (see `life::Stage`).
+    pub age: f32,
+    /// What the user's handling has taught the pet; None until first saved.
+    pub temper: Option<Temper>,
+    /// The pet died of old age rather than starving.
+    pub old_age: bool,
+    /// Set on load when the pet came from a version without ageing: it starts over as a baby.
+    pub reborn: bool,
 }
 
 pub fn data_dir() -> PathBuf {
@@ -202,6 +211,10 @@ impl Default for Config {
             dead: false,
             skeleton: false,
             tank_pet: false,
+            age: 0.0,
+            temper: None,
+            old_age: false,
+            reborn: false,
         }
     }
 }
@@ -217,14 +230,21 @@ impl Config {
         self.dead || self.tank_pet
     }
 
+    /// Stage the pet is drawn and behaves at: bones and fish tanks do not age.
+    pub fn stage(&self) -> life::Stage {
+        if self.skeleton || self.tank_pet { life::Stage::Adult } else { life::Stage::of_age(self.age) }
+    }
+
     /// A new character was chosen: no bones and no fish tank in its place.
     pub fn fresh_character(&mut self) {
         self.skeleton = false;
+        self.old_age = false;
         self.tank_pet = false;
     }
 
     pub fn load() -> Self {
         let mut cfg = Config::default();
+        let mut aged = false;
         let Ok(text) = std::fs::read_to_string(data_dir().join("config.txt")) else {
             return cfg;
         };
@@ -294,8 +314,20 @@ impl Config {
                 "dead" => cfg.dead = v == "1",
                 "skeleton" => cfg.skeleton = v == "1",
                 "tank_pet" => cfg.tank_pet = v == "1",
+                "age" => {
+                    aged = true;
+                    cfg.age = v.parse::<f32>().ok().filter(|s| s.is_finite()).unwrap_or(0.0).max(0.0);
+                }
+                "temper" => cfg.temper = Temper::parse(v),
+                "old_age" => cfg.old_age = v == "1",
                 _ => {}
             }
+        }
+        // Pets from before ageing existed start their life over, personality included.
+        if !aged && cfg.created {
+            cfg.age = 0.0;
+            cfg.temper = None;
+            cfg.reborn = true;
         }
         cfg
     }
@@ -355,6 +387,9 @@ impl Config {
             format!("dead={}", self.dead as u8),
             format!("skeleton={}", self.skeleton as u8),
             format!("tank_pet={}", self.tank_pet as u8),
+            format!("age={:.0}", self.age),
+            format!("temper={}", self.temper.map(|t| t.to_text()).unwrap_or_default()),
+            format!("old_age={}", self.old_age as u8),
         ];
         lines.push(String::new());
         let _ = std::fs::write(dir.join("config.txt"), lines.join("\n"));

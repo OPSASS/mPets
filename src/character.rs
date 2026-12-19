@@ -347,6 +347,112 @@ impl Character {
         (w, h)
     }
 
+    /// The same figure at a stage of life: smaller while young, its colours faded once old.
+    /// Chunky figures drop to a smaller whole-number scale so their pixels stay crisp, figures
+    /// already drawn at one screen px per frame px have their frames shrunk instead.
+    pub fn for_stage(mut self, stage: crate::life::Stage) -> Self {
+        self.reshape(stage);
+        let fade = stage.fade();
+        if fade > 0.0 {
+            let lists = std::iter::once(&mut self.frames).chain(self.turn.iter_mut().map(|(l, _)| l));
+            for f in lists.flatten() {
+                for p in &mut f.px {
+                    *p = faded(*p, fade);
+                }
+            }
+        }
+        let want = stage.size();
+        if want >= 1.0 {
+            return self;
+        }
+        let k = if self.scale >= 2 {
+            let to = ((self.scale as f32 * want).round() as usize).clamp(1, self.scale - 1);
+            let k = to as f32 / self.scale as f32;
+            self.scale = to;
+            k
+        } else {
+            let lists = std::iter::once(&mut self.frames).chain(self.turn.iter_mut().map(|(l, _)| l));
+            for f in lists.flatten() {
+                *f = shrunk(f, want);
+            }
+            self.max_w = std::iter::once(&self.frames).chain(self.turn.iter().map(|(l, _)| l)).flatten().map(|f| f.w).max().unwrap_or(1);
+            self.max_h = std::iter::once(&self.frames).chain(self.turn.iter().map(|(l, _)| l)).flatten().map(|f| f.h).max().unwrap_or(1);
+            self.room_to_roll();
+            want
+        };
+        let at = |p: (f32, f32)| (p.0 * k, p.1 * k);
+        self.eyes = (self.eyes.0 * k, self.eyes.1 * k, self.eyes.2 * k);
+        self.reach_from = self.reach_from.map(at);
+        self.leg_from = self.leg_from.map(at);
+        self.ps = (self.body_px().1 as usize / 18).clamp(2, 5);
+        self
+    }
+
+    /// Pixels of colour `from` painted `to` on the head of every upright frame (its top third),
+    /// so clothes of the same colour further down keep theirs.
+    pub fn swap_head_color(mut self, from: u32, to: u32) -> Self {
+        let lists = std::iter::once(&mut self.frames).chain(self.turn.iter_mut().map(|(l, _)| l));
+        for f in lists.flatten() {
+            let Some((x0, y0, x1, y1)) = opaque_box(f) else { continue };
+            if y1 - y0 <= x1 - x0 {
+                continue;
+            }
+            let end = y0 + (y1 - y0) / 3;
+            for p in &mut f.px[y0 * f.w..end * f.w] {
+                if *p == from {
+                    *p = to;
+                }
+            }
+        }
+        self
+    }
+
+    /// Bends every frame into the body of `stage` (see `Stage::shape`): a bigger head and shorter
+    /// legs while young, a lowered head and a shorter frame once old. Works from the silhouette
+    /// alone, so it fits any figure: built-in, photo, mod or 3D.
+    fn reshape(&mut self, stage: crate::life::Stage) {
+        let shape = stage.shape();
+        if shape == crate::life::Stage::Adult.shape() {
+            return;
+        }
+        let upright = self.roll == Key::Squat;
+        let tall = |f: &Frame| opaque_box(f).map_or(0, |b| b.3 - b.1);
+        let stand_h = tall(self.frame(Key::Stand));
+        let stand_before = self.frame(Key::Stand).h;
+        // Which way the head points in each set of frames: flat art and side views by their
+        // silhouette, front and back views of a 3D figure straight up.
+        let side_of = |entry: usize, map: &[u8; voxel::VIEWS]| -> Option<f32> {
+            let v = map.iter().position(|&e| e as usize == entry)?;
+            let c = voxel::view_yaw(v).cos();
+            (c.abs() > 0.4).then_some(c.signum())
+        };
+        if self.turn.is_empty() {
+            for f in &mut self.frames {
+                *f = reshaped(f, upright, None, stand_h, shape);
+            }
+        } else {
+            let map = self.turn_map;
+            for (i, (list, _)) in self.turn.iter_mut().enumerate() {
+                let side = side_of(i, &map).unwrap_or(0.0);
+                for f in list.iter_mut() {
+                    *f = reshaped(f, upright, Some(side), stand_h, shape);
+                }
+            }
+            self.frames = self.turn[0].0.clone();
+        }
+        let all = || std::iter::once(&self.frames).chain(self.turn.iter().map(|(l, _)| l)).flatten();
+        self.max_w = all().map(|f| f.w).max().unwrap_or(1);
+        self.max_h = all().map(|f| f.h).max().unwrap_or(1);
+        self.room_to_roll();
+        let s = self.scale as f32;
+        let e = eye_spot(self.frame(Key::Stand));
+        self.eyes = (e.0 * s, e.1 * s, e.2 * s);
+        let k = self.frame(Key::Stand).h as f32 / stand_before.max(1) as f32;
+        let lower = |p: (f32, f32)| (p.0, p.1 * k);
+        self.reach_from = self.reach_from.map(lower);
+        self.leg_from = self.leg_from.map(lower);
+    }
+
     fn finish(set: FrameSet, scale: usize, head: (f32, f32)) -> Self {
         let FrameSet { list: mut frames, mut map } = set;
         let raw = [map[Key::Reach as usize], map[Key::Leg as usize]];
@@ -1829,6 +1935,171 @@ fn pack(r: f32, g: f32, b: f32, a: f32) -> u32 {
     // r,g,b premultiplied, range 0..1
     let q = |v: f32| (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u32;
     (q(a) << 24) | (q(r) << 16) | (q(g) << 8) | q(b)
+}
+
+/// Bounding box (left, top, right, bottom; exclusive) of the solid pixels of a frame.
+fn opaque_box(f: &Frame) -> Option<(usize, usize, usize, usize)> {
+    let solid = |x: usize, y: usize| f.px[y * f.w + x] >> 24 >= 0x40;
+    let top = (0..f.h).find(|&y| (0..f.w).any(|x| solid(x, y)))?;
+    let bottom = (0..f.h).rev().find(|&y| (0..f.w).any(|x| solid(x, y)))? + 1;
+    let left = (0..f.w).find(|&x| (0..f.h).any(|y| solid(x, y)))?;
+    let right = (0..f.w).rev().find(|&x| (0..f.h).any(|y| solid(x, y)))? + 1;
+    Some((left, top, right, bottom))
+}
+
+/// Where the head of a figure sits in a frame and how big it is: (x, y, radius) in frame px.
+/// Standing upright figures carry it on top. Lying figures and animals carry it at the end that
+/// reaches higher, or towards `side` (-1 left, 1 right, 0 straight up) when it is known.
+fn head_of(f: &Frame, b: (usize, usize, usize, usize), upright: bool, side: Option<f32>) -> (f32, f32, f32) {
+    let (x0, y0, x1, y1) = b;
+    let (bw, bh) = ((x1 - x0) as f32, (y1 - y0) as f32);
+    let solid = |x: usize, y: usize| f.px[y * f.w + x] >> 24 >= 0x40;
+    let top_in = |a: usize, z: usize| (y0..y1).find(|&y| (a..z).any(|x| solid(x, y)));
+    let mean_x = |a: usize, z: usize, ya: usize, yz: usize| {
+        let (mut sum, mut n) = (0.0, 0.0);
+        for y in ya..yz.min(y1) {
+            for x in a..z {
+                if solid(x, y) {
+                    sum += x as f32 + 0.5;
+                    n += 1.0;
+                }
+            }
+        }
+        if n > 0.0 { sum / n } else { (a + z) as f32 / 2.0 }
+    };
+    if (upright && bh > bw * 1.1) || side == Some(0.0) {
+        let r = if upright { 0.14 * bh } else { 0.22 * bw.min(bh * 1.2) };
+        let x = mean_x(x0, x1, y0, y0 + (2.0 * r) as usize + 1);
+        return (x, y0 as f32 + r, r);
+    }
+    let edge = ((bw * 0.4) as usize).max(1);
+    let (l, r) = ((x0, x0 + edge), (x1 - edge, x1));
+    let right = match side {
+        Some(s) => s > 0.0,
+        None => top_in(r.0, r.1).unwrap_or(y1) <= top_in(l.0, l.1).unwrap_or(y1),
+    };
+    let (a, z) = if right { r } else { l };
+    let radius = 0.2 * bw.min(bh * 1.2);
+    let top = top_in(a, z).unwrap_or(y0);
+    let x = mean_x(a, z, top, top + (2.0 * radius) as usize + 1);
+    (x, top as f32 + radius, radius)
+}
+
+/// One frame bent into the body of a stage of life (see `Stage::shape`). The feet stay on the
+/// bottom row and the figure stays centred, so it still stands where it did.
+fn reshaped(f: &Frame, upright: bool, side: Option<f32>, stand_h: usize, shape: (f32, f32, f32, f32)) -> Frame {
+    let (grow, legs, droop, height) = shape;
+    let Some(b) = opaque_box(f) else { return Frame { w: f.w, h: f.h, px: f.px.clone() } };
+    let (_, y0, _, y1) = b;
+    let bh = (y1 - y0) as f32;
+    let (hx, hy, r) = head_of(f, b, upright, side);
+    // Only standing frames have legs to shorten; a lying or curled figure keeps its length.
+    let standing = bh >= 0.6 * stand_h as f32;
+    let band = if upright { 0.42 } else { 0.35 } * bh;
+    let legs = if standing { legs } else { 1.0 };
+    let leg_top = y1 as f32 - band;
+    let cut = band * (1.0 - legs);
+    // Old people stoop: the part above the knees settles down towards them. Animals already
+    // carry their head lower, which is enough on a small figure.
+    let squash = if standing && upright { height } else { 1.0 };
+    let body = leg_top - y0 as f32;
+    let cut = cut + body * (1.0 - squash);
+    let r2 = r * 2.2;
+    let drop = droop * bh;
+    let pad = ((grow - 1.0) * r).ceil().max(0.0) as usize + 1;
+    let (w, h) = (f.w + 2 * pad, ((f.h as f32 - cut).round() as usize).max(1) + pad);
+    let mut out = Frame::new(w, h);
+    let unbulge = |d: f32| {
+        if d < grow * r {
+            d / grow
+        } else if d < r2 {
+            r + (d - grow * r) * (r2 - r) / (r2 - grow * r)
+        } else {
+            d
+        }
+    };
+    let knee = leg_top - body * (1.0 - squash);
+    let leg_end = y1 as f32 - cut;
+    let weight = |d: f32| if d < r { 1.0 } else if d < r2 { (r2 - d) / (r2 - r) } else { 0.0 };
+    for oy in 0..h {
+        for ox in 0..w {
+            let px = ox as f32 + 0.5 - pad as f32;
+            let mut py = oy as f32 + 0.5 - pad as f32;
+            // Undo the shorter body and legs: the body squeezes down from its top, the legs
+            // from the knees, and whatever lies below the feet moves up by the rows cut.
+            if py >= leg_end {
+                py += cut;
+            } else if py >= knee {
+                py = leg_top + (py - knee) / legs;
+            } else if py >= y0 as f32 {
+                py = y0 as f32 + (py - y0 as f32) / squash;
+            }
+            // Undo the lowered head, then the bigger head.
+            let (dx, dy) = (px - hx, py - hy - drop);
+            let py = py - drop * weight((dx * dx + dy * dy).sqrt());
+            let (dx, dy) = (px - hx, py - hy);
+            let d = (dx * dx + dy * dy).sqrt();
+            let (sx, sy) = if grow > 1.0 && d > 0.0 {
+                let k = unbulge(d) / d;
+                (hx + dx * k, hy + dy * k)
+            } else {
+                (px, py)
+            };
+            if sx >= 0.0 && sy >= 0.0 && (sx as usize) < f.w && (sy as usize) < f.h {
+                out.px[oy * w + ox] = f.px[sy as usize * f.w + sx as usize];
+            }
+        }
+    }
+    trimmed(out)
+}
+
+/// Drops empty rows from the top and the same number of empty columns from each side, so the
+/// feet and the centre of the figure do not move.
+fn trimmed(f: Frame) -> Frame {
+    let Some((x0, y0, x1, _)) = opaque_box(&f) else { return f };
+    let side = x0.min(f.w - x1);
+    let top = y0;
+    let (w, h) = (f.w - 2 * side, f.h - top);
+    let mut out = Frame::new(w, h);
+    for y in 0..h {
+        out.px[y * w..(y + 1) * w].copy_from_slice(&f.px[(y + top) * f.w + side..(y + top) * f.w + side + w]);
+    }
+    out
+}
+
+/// A premultiplied ARGB pixel moved part of the way (`k`, 0..1) towards grey.
+fn faded(c: u32, k: f32) -> u32 {
+    let (a, r, g, b) = (c >> 24, (c >> 16) & 255, (c >> 8) & 255, c & 255);
+    if a == 0 {
+        return c;
+    }
+    let grey = (r * 30 + g * 59 + b * 11) as f32 / 100.0;
+    let mix = |v: u32| ((v as f32 + (grey - v as f32) * k).round() as u32).min(a);
+    (a << 24) | (mix(r) << 16) | (mix(g) << 8) | mix(b)
+}
+
+/// A frame shrunk by `k` (0..1) with a box filter over premultiplied pixels.
+fn shrunk(f: &Frame, k: f32) -> Frame {
+    let (w, h) = (((f.w as f32 * k).round() as usize).max(1), ((f.h as f32 * k).round() as usize).max(1));
+    let mut out = Frame::new(w, h);
+    for y in 0..h {
+        let (y0, y1) = (y * f.h / h, ((y + 1) * f.h / h).max(y * f.h / h + 1));
+        for x in 0..w {
+            let (x0, x1) = (x * f.w / w, ((x + 1) * f.w / w).max(x * f.w / w + 1));
+            let mut sum = [0u32; 4];
+            for sy in y0..y1 {
+                for sx in x0..x1 {
+                    let c = f.px[sy * f.w + sx];
+                    for (i, s) in sum.iter_mut().enumerate() {
+                        *s += (c >> (24 - 8 * i)) & 255;
+                    }
+                }
+            }
+            let n = ((y1 - y0) * (x1 - x0)) as u32;
+            out.px[y * w + x] = sum.iter().enumerate().fold(0, |acc, (i, s)| acc | ((s / n) << (24 - 8 * i)));
+        }
+    }
+    out
 }
 
 /// Box-filter downscale (premultiplied) to height ~ target, width at most 1.5x.
@@ -3518,6 +3789,39 @@ mod tests {
     }
 
     #[test]
+    fn young_pets_are_smaller_and_old_ones_faded_whatever_they_are() {
+        use crate::life::Stage;
+        fn cutout() -> RgbaImage {
+            RgbaImage::from_fn(60, 160, |x, y| if (10..50).contains(&x) && y > 5 { image::Rgba([200, 60, 80, 255]) } else { image::Rgba([0; 4]) })
+        }
+        let kinds: [fn() -> Character; 6] = [
+            || Character::animal_2d(voxel::Species::Cat, 1, Wear::default()),
+            || Character::animal_2d(voxel::Species::Dog, 0, Wear::default()),
+            || Character::person(1, &Look::default()),
+            || Character::cat_3d(0),
+            || Character::from_cutout(&cutout(), Style::Detail, 1),
+            || Character::from_cutout(&cutout(), Style::Pixel, 0),
+        ];
+        for (i, make) in kinds.iter().enumerate() {
+            let adult = make().body_px();
+            let child = make().for_stage(Stage::Child).body_px();
+            let baby = make().for_stage(Stage::Baby);
+            assert!(baby.body_px().1 < adult.1 * 0.8, "{i}: baby {:?} adult {adult:?}", baby.body_px());
+            assert!(child.1 <= adult.1 && baby.body_px().1 <= child.1, "{i}");
+            let (w, h) = baby.window_size();
+            let mut buf = vec![0; w * h];
+            baby.compose(&mut buf, w, h, Key::Stand, 1, &[], 0);
+            assert!(buf.iter().any(|&c| c != 0), "{i}: baby is drawn");
+            let old = make().for_stage(Stage::Elder);
+            let tall = |c: &Character| opaque_box(c.frame(Key::Stand)).map_or(0, |b| (b.3 - b.1) * c.scale) as f32;
+            let (old_h, grown) = (tall(&old), tall(&make()));
+            assert!(old_h <= grown && old_h > grown * 0.85, "{i}: old pets stoop a little: {old_h} of {grown}");
+            let spread = |c: &Character| c.frame(Key::Stand).px.iter().map(|&p| ((p >> 16) & 255).abs_diff(p & 255)).max().unwrap_or(0);
+            assert!(spread(&old) < spread(&make()), "{i}: colours fade");
+        }
+    }
+
+    #[test]
     fn custom_character_builds_all_frames() {
         let mut img = RgbaImage::new(60, 160);
         for (x, y, p) in img.enumerate_pixels_mut() {
@@ -3613,6 +3917,62 @@ mod eyes {
 #[cfg(test)]
 mod preview {
     use super::*;
+
+    /// Every kind of pet at every stage of life, on screen size, one row per kind:
+    /// `MPETS_PREVIEW=dir cargo test life_stages_sheet -- --ignored`
+    #[test]
+    #[ignore]
+    fn life_stages_sheet() {
+        use crate::life::Stage;
+        let dir = std::env::var("MPETS_PREVIEW").expect("MPETS_PREVIEW");
+        let photo = RgbaImage::from_fn(60, 160, |x, y| {
+            let head = (x as i32 - 30).pow(2) + (y as i32 - 28).pow(2) < 400;
+            let body = (14..46).contains(&x) && (48..110).contains(&y);
+            let leg = ((16..28).contains(&x) || (32..44).contains(&x)) && (110..158).contains(&y);
+            if head { image::Rgba([240, 200, 160, 255]) } else if body { image::Rgba([60, 120, 220, 255]) } else if leg { image::Rgba([50, 50, 60, 255]) } else { image::Rgba([0; 4]) }
+        });
+        let grey = Look { hair_color: 2, ..Look::default() };
+        let only: Option<Vec<voxel::Species>> = std::env::var("MPETS_SPECIES").ok().map(|v| v.split(',').map(voxel::Species::from_id).collect());
+        let kinds: Vec<Box<dyn Fn() -> Character>> = if let Some(list) = only {
+            list.into_iter().flat_map(|sp| -> [Box<dyn Fn() -> Character>; 2] { [Box::new(move || Character::animal_2d(sp, 1, Wear::default())), Box::new(move || Character::animal_3d(sp, 1, Wear::default()))] }).collect()
+        } else { vec![
+            Box::new(|| Character::animal_2d(voxel::Species::Cat, 1, Wear::default())),
+            Box::new(|| Character::animal_2d(voxel::Species::Dog, 1, Wear::default())),
+            Box::new(move || Character::person(1, &grey)),
+            Box::new(|| Character::person_3d(1, &Look::for_gender(true))),
+            Box::new(|| Character::cat_3d(1)),
+            Box::new(move || Character::from_cutout(&photo, Style::Detail, 1)),
+        ] };
+        let keys = [Key::Stand, Key::Walk0, Key::Sit, Key::Sleep];
+        let stages = [Stage::Baby, Stage::Child, Stage::Adult, Stage::Elder];
+        let (cw, chh) = (if std::env::var("MPETS_SPECIES").is_ok() { 360usize } else { 190 }, 190usize);
+        let mut sheet = RgbaImage::from_pixel((cw * keys.len() * stages.len()) as u32, (chh * kinds.len()) as u32, image::Rgba([225, 228, 235, 255]));
+        for (row, make) in kinds.iter().enumerate() {
+            for (si, &st) in stages.iter().enumerate() {
+                let mut ch = make();
+                if st == Stage::Elder && row == 2 && std::env::var("MPETS_SPECIES").is_err() {
+                    ch = ch.swap_head_color(palette(b'y'), palette(b'k'));
+                }
+                let ch = ch.for_stage(st);
+                let (w, h) = ch.window_size();
+                for (ki, &k) in keys.iter().enumerate() {
+                    let mut buf = vec![0; w * h];
+                    ch.compose(&mut buf, w, h, k, 3, &[], 0);
+                    let (ox, oy) = ((si * keys.len() + ki) * cw + cw.saturating_sub(w) / 2, row * chh + chh.saturating_sub(h));
+                    let (sx, sy) = (w.saturating_sub(cw) / 2, h.saturating_sub(chh));
+                    for y in 0..h.min(chh) {
+                        for x in 0..w.min(cw) {
+                            let p = buf[(y + sy) * w + x + sx];
+                            if p >> 24 >= 0x80 {
+                                sheet.put_pixel((ox + x) as u32, (oy + y) as u32, image::Rgba([(p >> 16) as u8, (p >> 8) as u8, p as u8, 255]));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        sheet.save(format!("{dir}/life_stages.png")).unwrap();
+    }
 
     /// Poses of a photo character, one row per view, with what was found in the standing frame:
     /// `MPETS_VIEWS=dir/character_x_v0.png MPETS_PREVIEW=dir cargo test photo_rig_sheet -- --ignored --nocapture`

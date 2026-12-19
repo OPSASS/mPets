@@ -24,6 +24,10 @@ const HOUR: f32 = 3600.0;
 /// A fed fish gets completely hungry (100) in five hours.
 const HUNGER_RATE: f32 = 100.0 / (5.0 * HOUR);
 const GROW_TIME: f32 = 8.0 * HOUR;
+/// Tank hours at which a small fish turns old, and dies of old age; bigger kinds live longer
+/// (see `Fish::lifespan`).
+const OLD_AT: f32 = 48.0 * HOUR;
+const LIFE_END: f32 = 64.0 * HOUR;
 const CHANGE_TIME: f32 = 8.0;
 const PEARL_TIME: f32 = 45.0 * 60.0;
 const PEARL_PRICE: u32 = 20;
@@ -108,6 +112,8 @@ pub struct Fish {
     name: String,
     /// 0 a fry, 1 fully grown.
     growth: f32,
+    /// Seconds lived in the tank while the app ran.
+    age: f32,
     hunger: f32,
     health: f32,
     dead: bool,
@@ -136,6 +142,7 @@ impl Fish {
             variety,
             name,
             growth,
+            age: growth * GROW_TIME,
             hunger: 30.0,
             health: 100.0,
             dead: false,
@@ -162,6 +169,16 @@ impl Fish {
         &KINDS[self.kind]
     }
 
+    /// How much longer than a small fish it lives: big kinds last longer.
+    fn lifespan(&self) -> f32 {
+        1.0 + 0.25 * (self.info().load() - 1.0)
+    }
+
+    /// Old: faded, slow, past breeding.
+    fn old(&self) -> bool {
+        self.age >= OLD_AT * self.lifespan()
+    }
+
     /// Redraws its picture when it grew or blew up.
     fn resprite(&mut self) {
         let key = ((self.growth * 2.0) as u8, self.puffed > 0.0);
@@ -173,7 +190,8 @@ impl Fish {
 
     /// What the shop pays for it.
     fn price(&self) -> u32 {
-        ((self.info().price as f32 * 0.5 * (0.4 + 0.6 * self.growth)) as u32).max(1)
+        let old = if self.old() { 0.5 } else { 1.0 };
+        ((self.info().price as f32 * 0.5 * (0.4 + 0.6 * self.growth) * old) as u32).max(1)
     }
 
     fn state(&self) -> String {
@@ -191,6 +209,8 @@ impl Fish {
             "còn bé"
         } else if self.growth < 1.0 {
             "đang lớn"
+        } else if self.old() {
+            "đã già"
         } else {
             "trưởng thành"
         };
@@ -409,7 +429,7 @@ impl Tank {
         );
         for f in &self.fish {
             s += &format!(
-                "fish={}|{}|{}|{:.3}|{:.1}|{:.1}|{}|{}\n",
+                "fish={}|{}|{}|{:.3}|{:.1}|{:.1}|{}|{}|{:.0}\n",
                 f.info().id,
                 f.variety,
                 f.name.replace(['|', '\n'], " "),
@@ -417,7 +437,8 @@ impl Tank {
                 f.hunger,
                 f.health,
                 f.dead as u8,
-                f.out.as_ref().map(|o| format!("{:.0}", o.left)).unwrap_or_default()
+                f.out.as_ref().map(|o| format!("{:.0}", o.left)).unwrap_or_default(),
+                f.age
             );
         }
         s
@@ -462,6 +483,10 @@ impl Tank {
                     f.hunger = number(p[4], 30.0, 100.0);
                     f.health = number(p[5], 100.0, 100.0);
                     f.dead = p[6] == "1";
+                    // Fish saved before ageing count as old as their size says.
+                    if let Some(a) = p.get(8).and_then(|a| a.parse::<f32>().ok()).filter(|a| a.is_finite()) {
+                        f.age = a.max(0.0);
+                    }
                     f.out = (!p[7].is_empty()).then(|| Out { left: number(p[7], OUT_LIFE, OUT_LIFE), x: None, y: 0.0, vx: 0.0, vy: 0.0, hop: 1.0, landed: false, win: None, grab: None, shown: 0 });
                     t.fish.push(f);
                     t.scatter(t.fish.len() - 1);
@@ -628,6 +653,19 @@ impl Tank {
             self.changed = true;
             return;
         }
+        // Time runs faster for a weak fish.
+        let was_old = f.old();
+        f.age += dt * if f.health < 60.0 { 1.5 } else { 1.0 };
+        if f.age >= LIFE_END * f.lifespan() {
+            f.dead = true;
+            self.notes.push(format!("{} đã ra đi vì tuổi già.", f.name));
+            self.changed = true;
+            return;
+        }
+        if f.old() && !was_old {
+            self.notes.push(format!("{} đã già rồi, bơi chậm hơn và không đẻ nữa.", f.name));
+            self.changed = true;
+        }
         if dirt >= JUMP_DIRT && f.out.is_none() && self.change.is_none() {
             let per_sec = (dirt - JUMP_DIRT + 2.0) / 22.0 / 600.0;
             if self.rng.chance(per_sec * dt) {
@@ -709,7 +747,7 @@ impl Tank {
         let eager = f.hunger > 4.0 && f.scared <= 0.0;
         let far = |p: &Pellet| (p.x - mouth).powi(2) + (p.y - f.y).powi(2);
         let meal = if eager { self.food.iter().enumerate().min_by(|a, b| far(a.1).total_cmp(&far(b.1))).map(|(j, p)| (j, p.x, p.y)) } else { None };
-        let mut speed = info.speed;
+        let mut speed = info.speed * if f.old() { 0.6 } else { 1.0 };
         if let Some((j, px, py)) = meal {
             f.goal = (px - f.face * half * 0.9, py);
             f.goal_t = 0.5;
@@ -841,7 +879,7 @@ impl Tank {
         if self.dirt > 45.0 || self.fish.len() >= MAX_FISH || !self.rng.chance(0.35) {
             return;
         }
-        let ready = |k: usize| self.living().filter(|f| f.kind == k && f.growth >= 1.0 && f.hunger < 60.0 && f.out.is_none()).count() >= 2;
+        let ready = |k: usize| self.living().filter(|f| f.kind == k && f.growth >= 1.0 && !f.old() && f.hunger < 60.0 && f.out.is_none()).count() >= 2;
         if let Some(kind) = (0..KINDS.len()).find(|k| ready(*k)) {
             let i = self.add_fish(kind, 0.0);
             self.notes.push(format!("Bể cá có thêm thành viên mới: bé {}, {}!", self.fish[i].name, KINDS[kind].name.to_lowercase()));
@@ -999,6 +1037,7 @@ impl Tank {
         let (k, ps) = (self.k, self.ps);
         let beside = self.to_screen(self.cells.w as f32 * if self.right_side { -0.15 } else { 1.15 }, self.cells.h as f32 * 0.5);
         for f in &mut self.fish {
+            let old = f.old();
             let Some(o) = &mut f.out else { continue };
             let mut x = match o.x {
                 Some(x) => x,
@@ -1069,7 +1108,7 @@ impl Tank {
             if o.shown != shown {
                 o.shown = shown;
                 let mut c = Cells::new(w, h);
-                let (wag, gray) = if f.dead { (0.0, 0.6) } else { (2.5, 0.0) };
+                let (wag, gray) = if f.dead { (0.0, 0.6) } else { (2.5, if old { 0.3 } else { 0.0 }) };
                 f.sprite.draw(&mut c, w as f32 / 2.0, 6.0 + f.sprite.h as f32 / 2.0, f.face, f.phase, wag, f.dead, (0x8A8F98, gray));
                 if dry && !f.dead {
                     // Time left, as a bar that turns from blue to red.
@@ -1445,6 +1484,32 @@ mod tests {
     }
 
     const AREA: RECT = RECT { left: 0, top: 0, right: 1920, bottom: 1040 };
+
+    #[test]
+    fn fish_grow_old_and_die_of_old_age_big_ones_later() {
+        let mut t = tank(&["guppy", "arowana"]);
+        for f in &mut t.fish {
+            f.age = OLD_AT - 5.0;
+        }
+        run(&mut t, 10.0);
+        assert!(t.fish[0].old() && !t.fish[1].old(), "a big fish ages later");
+        assert!(t.notes.iter().any(|n| n.contains("già")));
+        assert!(t.fish[0].price() < Fish::new(t.fish[0].kind, 0, "x".into(), 1.0).price());
+        t.fish[0].age = LIFE_END - 5.0;
+        t.fish[0].hunger = 0.0;
+        run(&mut t, 10.0);
+        assert!(t.fish[0].dead && !t.fish[1].dead);
+        assert!(t.notes.iter().any(|n| n.contains("tuổi già")));
+    }
+
+    #[test]
+    fn fish_age_is_saved_and_old_saves_count_from_their_size() {
+        let mut t = tank(&["guppy"]);
+        t.fish[0].age = 123_456.0;
+        assert_eq!(Tank::parse(&t.to_text()).fish[0].age, 123_456.0);
+        let old_line = "on=1\nfish=guppy|0|Mi|0.500|20.0|100.0|0|\n";
+        assert_eq!(Tank::parse(old_line).fish[0].age, 0.5 * GROW_TIME);
+    }
 
     #[test]
     fn fish_stay_in_the_water_and_eat() {

@@ -200,7 +200,13 @@ impl Tank {
         // Dirt hangs between the viewer and the fish.
         let veil = (dim(0x6E7434, lit), grime * 0.45 + (1.0 - lit) * 0.35);
         for f in self.fish.iter().filter(|f| f.out.is_none()) {
-            let faint = if f.dead { (0x8A8F98, 0.55) } else { veil };
+            let faint = if f.dead {
+                (0x8A8F98, 0.55)
+            } else if f.old() && veil.1 < 0.3 {
+                (0x9AA0A6, 0.3)
+            } else {
+                veil
+            };
             f.sprite.draw(&mut c, f.x, f.y, f.turn, f.phase, f.info().wag * (0.5 + f.vx.abs() * 0.08).min(1.3), f.dead, faint);
         }
         for &(x, y, wob) in &self.bubbles {

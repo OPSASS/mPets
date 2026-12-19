@@ -6,7 +6,7 @@ Thú cưng nhỏ sống ngay trên màn hình Windows của bạn. Pet đi lại
 
 Tải `mpets.exe` mới nhất ở [trang tải MPets](https://mpets.pages.dev/) rồi mở lên là dùng, không cần cài đặt. Nên đặt file trong thư mục của bạn (ví dụ Tài liệu) để app tự cập nhật được.
 
-Lần đầu mở, bạn tạo pet của mình: đặt tên, chọn loại, ngoại hình, tính cách và cách pet xưng hô với bạn. Đổi lại bất cứ lúc nào ở **Cài đặt → Hồ sơ pet**.
+Lần đầu mở, bạn tạo pet của mình: đặt tên, chọn loại, ngoại hình và cách pet xưng hô với bạn. Pet mới nhận nuôi là một em bé. Đổi lại bất cứ lúc nào ở **Cài đặt → Hồ sơ pet**.
 
 Mọi thứ đều nằm trong menu: **chuột phải vào pet**.
 
@@ -17,7 +17,22 @@ Mọi thứ đều nằm trong menu: **chuột phải vào pet**.
 - **Bể cá**: một loại pet riêng, ngang hàng với người và thú cưng (xem bên dưới).
 - **Tạo từ ảnh**: dùng ảnh thú cưng hoặc ảnh người thật của bạn. App tự tách nền và cho nhân vật cử động. Có hướng dẫn từng bước và câu lệnh mẫu để nhờ ChatGPT hoặc Gemini vẽ nhân vật theo kiểu **chibi** hoặc **thật** (tỉ lệ như người, vật thật), kể cả ảnh nhiều góc nhìn cho bản 3D. Ảnh 8 góc nhìn được tự nhận ra, kể cả khi bạn nhập ở thẻ 2D. App tự tìm tay, chân và mắt trên ảnh để nhân vật vẫy tay, giơ tay, bước đi và chớp mắt. Câu lệnh mẫu đã kèm quy ước dáng đứng (tay buông hở khỏi thân, hai chân hơi dang, mắt mở) để ảnh tạo ra ghép hoạt ảnh chuẩn.
 - **2D hoặc 3D**: bật **Hiển thị 3D** để pet quay đủ mọi hướng. Lăn chuột trên pet để xoay.
-- **Tính cách**: lười biếng, năng động, tinh nghịch, nhút nhát, bám người, kiêu kỳ. Tính cách ảnh hưởng tới việc pet thích làm gì và phản ứng ra sao.
+- **Tính cách**: lười biếng, năng động, tinh nghịch, nhút nhát, bám người, kiêu kỳ. Tính cách ảnh hưởng tới việc pet thích làm gì và phản ứng ra sao. Pet sinh ra với một tính cách ngẫu nhiên, rồi thay đổi theo cách bạn đối xử với nó (xem **Lớn lên và già đi**).
+
+## Lớn lên và già đi
+
+Pet có vòng đời riêng, chỉ tính lúc app đang mở và pet đang ở trên màn hình:
+
+| Tuổi | Khi nào | Pet thế nào |
+|---|---|---|
+| Em bé | 4 giờ đầu | Nhỏ, đầu to, chân ngắn. Ngủ nhiều, ham chơi, đi chập chững, nhanh mệt |
+| Thiếu niên | Tới 20 giờ | Lớn hơn, vẫn đầu to chân ngắn. Nghịch, hay nhảy trèo |
+| Trưởng thành | Tới 150 giờ | Đủ lớn |
+| Già | Từ 150 giờ | Màu phai, đầu cúi, người còng, tóc bạc. Đi chậm, nhanh mệt, ngủ và ngồi nhiều |
+
+Pet nhỏ bị đói hay buồn thì lớn chậm lại. Pet già được thương và cho ăn no thì sống lâu hơn, bị bỏ đói thì yếu nhanh hơn. Tới khoảng 200 giờ, pet mất vì tuổi già và để lại ngôi mộ như khi chết đói. Hồi sinh thì pet trở lại tuổi trưởng thành, nuôi pet mới thì bắt đầu lại từ em bé.
+
+Tính cách thay đổi theo cách bạn đối xử: vuốt ve, khen nhiều thì pet bám người. Chơi cùng nhiều thì tinh nghịch, năng động. Cho ăn no, để ngủ nhiều thì lười biếng. Hay trêu chọc, làm giật mình thì nhút nhát. Mắng hoặc bỏ mặc lâu thì kiêu kỳ. Pet càng nhỏ càng dễ đổi tính, già rồi thì khó đổi. Mỗi lần tính cách đổi, app báo vì sao.
 
 ## Pet tự sinh hoạt
 
@@ -75,7 +90,7 @@ Chọn **Nhân vật > Bể cá** (hoặc **Loại pet: Bể cá** trong Hồ s�
 
 Bể có sẵn 3 con cá nhỏ, nuôi được tối đa 10 con. Bấm chuột phải vào bể để mở các thanh nút nằm dọc cạnh trên và cạnh dưới của bể, kèm thông tin của bể. Bấm chuột phải vào một con cá để xem riêng con đó.
 
-- **Mua cá** bằng xu: 27 loài từ nhỏ như cá bảy màu, neon, tép tới to như koi, cá mập cảnh, cá heo, cá sấu, cá rồng, giá 5 tới 120 xu. Có cả lươn, rùa, cua, sứa, bạch tuộc, cá đuối, kỳ giông Mexico. Cá lớn dần, nuôi tốt thì sinh cá con, bán lại được.
+- **Mua cá** bằng xu: 27 loài từ nhỏ như cá bảy màu, neon, tép tới to như koi, cá mập cảnh, cá heo, cá sấu, cá rồng, giá 5 tới 120 xu. Có cả lươn, rùa, cua, sứa, bạch tuộc, cá đuối, kỳ giông Mexico. Cá lớn dần, nuôi tốt thì sinh cá con, bán lại được. Cá cũng già đi: cá nhỏ già sau khoảng 48 giờ, màu phai, bơi chậm, không đẻ nữa, rồi chết già ở khoảng 64 giờ. Cá càng to sống càng lâu, cá rất to sống gấp đôi.
 - **Cho ăn, thay nước, cọ rêu**: thức ăn thừa và cá to làm nước nhanh bẩn. Cá bị bỏ đói lâu sẽ yếu dần rồi chết.
 - **Nước quá bẩn thì cá nhảy ra ngoài**. Dùng chuột kéo cá về bể trong 5 phút, để lâu hơn là cá chết. Cầm **vợt** để tự vớt cá ra.
 - **Rùa, cua, cá sấu** lên cạn thoải mái, không chết khi ra ngoài. **Cá sấu** bị bỏ đói quá lâu sẽ đớp cá nhỏ trong bể.
@@ -84,7 +99,7 @@ Bể có sẵn 3 con cá nhỏ, nuôi được tối đa 10 con. Bấm chuột p
 
 ## Chết đói và ngôi mộ
 
-Pet đói 100% thêm khoảng 3 giờ khi bạn đang dùng máy mà không cho ăn thì sẽ chết. App báo trước hai lần. Lúc bạn rời máy hoặc tắt app thì không tính. Có thể tắt ở **Cài đặt > Tính cách và thói quen > Có thể chết đói**.
+Pet đói 100% thêm khoảng 3 giờ khi bạn đang dùng máy mà không cho ăn thì sẽ chết. App báo trước hai lần. Lúc bạn rời máy hoặc tắt app thì không tính. Pet cũng có thể mất vì tuổi già. Có thể tắt cả hai ở **Cài đặt > Thói quen > Có thể chết**, khi đó pet già sống mãi.
 
 Pet chết thì để lại một ngôi mộ ở cạnh dưới màn hình, kéo sang trái phải được. Bấm chuột phải vào mộ để mở bong bóng:
 

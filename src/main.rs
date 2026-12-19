@@ -11,6 +11,7 @@ mod cinema;
 mod character;
 mod editor;
 mod import;
+mod life;
 mod lan;
 mod config;
 mod control;
@@ -248,8 +249,6 @@ mod cmd {
     pub const EX0: u32 = 50;
     pub const EX_LAST: u32 = 57;
     pub const EX_RANDOM: u32 = 58;
-    pub const PERS0: u32 = 60;
-    pub const PERS_LAST: u32 = 65;
     pub const SOUND_TOGGLE: u32 = 70;
     pub const VOL0: u32 = 71;
     pub const VOL_LAST: u32 = 74;
@@ -455,6 +454,8 @@ struct App {
     night: Night,
     /// Local late-night hours.
     late: bool,
+    /// Seconds of care since the personality was last checked against the user's handling.
+    temper_t: f32,
     last_fg: usize,
     fg_t: f32,
     speech: Speech,
@@ -729,9 +730,21 @@ fn photo_source(cfg: &Config, p: &PathBuf) -> Option<image::RgbaImage> {
     image::open(path).ok().map(|i| i.to_rgba8())
 }
 
-/// The user's pet, its poses replaced by a drawn sheet of them when there is one (see
-/// `sheet_name`).
+/// The user's pet at its stage of life.
 fn load_character(cfg: &Config) -> Character {
+    let stage = cfg.stage();
+    let mut ch = pet_character(cfg);
+    // A built-in person's hair goes white with age; other figures only fade.
+    if stage == life::Stage::Elder && is_builtin_person(cfg) && cfg.mod_char.is_none() {
+        let hair = look::HAIR_COLORS[cfg.look.hair_color as usize % look::HAIR_COLORS.len()].1;
+        ch = ch.swap_head_color(character::palette(hair), character::palette(b'k'));
+    }
+    ch.for_stage(stage)
+}
+
+/// The user's pet grown up, its poses replaced by a drawn sheet of them when there is one (see
+/// `sheet_name`).
+fn pet_character(cfg: &Config) -> Character {
     if cfg.skeleton {
         let animal = (!cfg.human).then_some(if cfg.character.is_none() { cfg.species } else { Species::Cat });
         return Character::skeleton(animal, cfg.size, cfg.three_d);
@@ -862,6 +875,10 @@ impl App {
         // Each pet gets its own character the first time it runs.
         let pers = *cfg.personality.get_or_insert((rng.next_u64() % Personality::ALL.len() as u64) as usize);
         pet.brain = Brain::new(Personality::from_index(pers), cfg.energy, cfg.affection);
+        pet.brain.stage = cfg.stage();
+        if let Some(t) = cfg.temper {
+            pet.brain.temper = t;
+        }
         if cfg.saved_at > 0 {
             // A few points of fondness lost per hour the app was closed, 30 at most.
             let hours = config::now_secs().saturating_sub(cfg.saved_at) as f32 / 3600.0;
@@ -936,6 +953,7 @@ impl App {
             sound,
             night: Night::new(),
             late: false,
+            temper_t: 0.0,
             last_fg: 0,
             fg_t: 0.0,
             speech,
@@ -954,7 +972,12 @@ impl App {
             tank_main: false,
             graves: grave::Graves::load(),
         };
-        app.tray.set_tip(&format!("MPets - {}", app.cfg.name));
+        app.tray.set_tip(&app.tray_tip());
+        if std::mem::take(&mut app.cfg.reborn) && !app.cfg.no_pet() {
+            let name = app.pet_name();
+            app.tray.notify("MPets", &format!("{name} trở lại làm em bé. Hãy chăm sóc để {name} lớn lên nhé!"));
+            app.save();
+        }
         app.apply_character();
         app.pet.summon(cx, top as f32);
         app.sync_decor();
@@ -1228,6 +1251,7 @@ impl App {
 
     fn reload_character(&mut self) {
         self.ch = load_character(&self.cfg);
+        self.pet.brain.stage = self.cfg.stage();
         if self.pet.human != self.cfg.human {
             self.stop_game();
             self.pet.end_activity(&mut self.props, &mut self.mis);
@@ -1237,7 +1261,7 @@ impl App {
         self.talker.persona = persona(&self.cfg);
         self.sound.who = who_of(&self.cfg);
         self.tray.set_icon(win::make_icon(&self.ch.icon_pixels()));
-        self.tray.set_tip(&format!("MPets - {}", self.cfg.name));
+        self.tray.set_tip(&self.tray_tip());
         self.apply_character();
         self.settle_kind();
         self.sync_look_all();
@@ -1410,7 +1434,6 @@ impl App {
                 self.cfg.mod_char = None;
             }
             apply_profile(&mut self.cfg, &p);
-            self.pet.brain.personality = Personality::from_index(p.personality);
             self.save();
             if switch.is_none() || before != p {
                 self.reload_character();
@@ -1620,6 +1643,7 @@ impl App {
         self.cfg.coins = n.coins;
         self.cfg.energy = self.pet.brain.energy;
         self.cfg.affection = self.pet.brain.affection;
+        self.cfg.temper = Some(self.pet.brain.temper);
         self.cfg.save();
         self.tank.save();
         self.graves.save();
@@ -2574,6 +2598,7 @@ impl App {
         self.tick_bubble(dt);
         self.update_night(dt);
         self.starve_tick(dt);
+        self.life_tick(dt);
     }
 
     fn tick_bubble(&mut self, dt: f32) {
@@ -3084,6 +3109,7 @@ impl App {
         if self.pet.human {
             s += &format!(" · {} xu", n.coins);
         }
+        s += &format!(" · {}, {:.0} giờ tuổi", self.cfg.stage().name(), self.cfg.age / 3600.0);
         if n.angry() {
             s += " · đang giận";
         } else if n.beggar() {
@@ -3572,12 +3598,6 @@ impl App {
         let busy = self.importing.is_some() || self.importing_sheet.is_some();
         let person = is_builtin_person(&self.cfg);
         let photo = custom && !person;
-        let current = self.pet.brain.personality;
-        let personalities = Personality::ALL
-            .iter()
-            .enumerate()
-            .map(|(i, p)| Item::Cmd(cmd::PERS0 + i as u32, p.name(), *p == current))
-            .collect();
         let vol = self.cfg.volume;
         let sound = vec![
             Item::Cmd(cmd::SOUND_TOGGLE, "Bật âm thanh", self.cfg.sound),
@@ -3664,12 +3684,11 @@ impl App {
             v
         };
         let habits = vec![
-            Item::Sub("Tính cách", personalities),
             Item::Sub("Trò chuyện", talk),
             Item::Sub("Tự sinh hoạt", auto),
             Item::Sub("Buồn khi bị bỏ mặc", sad),
             Item::Sub("Giờ ngủ", sleep),
-            Item::Cmd(cmd::MORTAL, "Có thể chết đói", c.mortal),
+            Item::Cmd(cmd::MORTAL, "Có thể chết", c.mortal),
         ];
         let roam = vec![
             Item::Cmd(cmd::ROAM, "Đi khắp màn hình", self.cfg.roam),
@@ -3710,7 +3729,7 @@ impl App {
             Item::Sub("Trang phục", outfit),
             Item::Sub("Bạn đồng hành", friend),
             Item::Sep,
-            Item::Sub("Tính cách và thói quen", habits),
+            Item::Sub("Thói quen", habits),
             Item::Sub("Di chuyển và nghịch ngợm", roam),
             Item::Sub("Âm thanh", sound),
             Item::Sep,
@@ -3899,13 +3918,6 @@ impl App {
             }
             c @ cmd::WAKE0..=cmd::WAKE_LAST => {
                 self.cfg.wake_hour = [6, 7, 8, 9][(c - cmd::WAKE0) as usize];
-                self.save();
-            }
-            c @ cmd::PERS0..=cmd::PERS_LAST => {
-                let i = (c - cmd::PERS0) as usize;
-                self.pet.brain.personality = Personality::from_index(i);
-                self.cfg.personality = Some(i);
-                self.talker.persona = persona(&self.cfg);
                 self.save();
             }
             cmd::SOUND_TOGGLE => {

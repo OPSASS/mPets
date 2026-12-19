@@ -1000,10 +1000,18 @@ impl Pet {
     fn walk_speed(&self) -> f32 {
         // Hungry pets drag their feet.
         let k = if self.needs.beggar() { 0.45 } else if self.needs.hungry() { 0.65 } else { 1.0 };
-        (self.body_h * 0.9).clamp(45.0, 110.0) * k
+        (self.body_h * 0.9).clamp(45.0, 110.0) * k * self.age_pace()
     }
     fn run_speed(&self) -> f32 {
-        (self.body_h * 3.5).clamp(200.0, 420.0)
+        (self.body_h * 3.5).clamp(200.0, 420.0) * self.age_pace()
+    }
+    /// Old pets shuffle along, babies toddle.
+    fn age_pace(&self) -> f32 {
+        match self.brain.stage {
+            crate::life::Stage::Baby => 0.8,
+            crate::life::Stage::Elder => 0.6,
+            _ => 1.0,
+        }
     }
 
     fn touched(&mut self) {

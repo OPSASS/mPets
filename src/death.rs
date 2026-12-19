@@ -6,6 +6,15 @@ const STARVE_TIME: f32 = 3.0 * 3600.0;
 const AWAY_IDLE: f32 = 600.0;
 /// Height of the pet's spirit over its grave, in dots.
 const SPIRIT: usize = 24;
+/// Seconds of care between checks of whether the user's handling changed the pet's personality.
+const TEMPER_CHECK: f32 = 600.0;
+
+/// Why the pet died.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Cause {
+    Starved,
+    OldAge,
+}
 
 impl App {
     /// Brings the graves in line with the config at start: exactly one belongs to a dead pet.
@@ -27,7 +36,52 @@ impl App {
         self.tray.set_tip(&format!("MPets - {} đã mất", self.pet_name()));
     }
 
-    fn pet_name(&self) -> String {
+    /// Tray tooltip: the pet's name and stage of life.
+    pub(crate) fn tray_tip(&self) -> String {
+        if self.cfg.tank_pet || self.cfg.skeleton {
+            return format!("MPets - {}", self.cfg.name);
+        }
+        format!("MPets - {} ({})", self.cfg.name, self.cfg.stage().name().to_lowercase())
+    }
+
+    /// The pet grows up and grows old while it is out on the desktop, and its personality
+    /// follows how the user treats it.
+    pub(crate) fn life_tick(&mut self, dt: f32) {
+        if self.cfg.no_pet() || self.cfg.skeleton {
+            return;
+        }
+        let dt = dt * self.pet.needs.speed;
+        let before = self.cfg.stage();
+        let n = &self.pet.needs;
+        let rate = life::age_rate(before, n.hunger, n.mood, self.pet.brain.affection);
+        // Without the "can die" setting an old pet stays old instead of passing away.
+        let cap = if self.cfg.mortal { f32::MAX } else { life::END_AT - 1.0 };
+        self.cfg.age = (self.cfg.age + dt * rate).min(cap);
+        let now = self.cfg.stage();
+        let name = self.pet_name();
+        if now != before {
+            self.reload_character();
+            self.tray.notify("MPets", &life::grow_line(now, &name));
+            self.save();
+        }
+        self.temper_t += dt;
+        if self.temper_t >= TEMPER_CHECK {
+            self.temper_t = 0.0;
+            let b = &mut self.pet.brain;
+            if let Some(p) = b.temper.shift(b.personality) {
+                b.personality = p;
+                self.cfg.personality = Personality::ALL.iter().position(|q| *q == p);
+                self.talker.persona = persona(&self.cfg);
+                self.tray.notify("MPets", &life::shift_line(p, &name));
+                self.save();
+            }
+        }
+        if self.cfg.age >= life::END_AT && win::input_idle_secs() < AWAY_IDLE {
+            self.die(Cause::OldAge);
+        }
+    }
+
+    pub(crate) fn pet_name(&self) -> String {
         if self.cfg.name.trim().is_empty() { "Pet".into() } else { self.cfg.name.clone() }
     }
 
@@ -145,7 +199,7 @@ impl App {
         self.cfg.starve += dt * self.pet.needs.speed;
         let now = self.cfg.starve / STARVE_TIME;
         if now >= 1.0 {
-            self.die();
+            self.die(Cause::Starved);
         } else if (before < 1.0 / 3.0 && now >= 1.0 / 3.0) || (before < 2.0 / 3.0 && now >= 2.0 / 3.0) {
             let name = self.pet_name();
             let line = if now < 0.5 { format!("{name} đói lả rồi, cho ăn đi nhé.") } else { format!("{name} sắp chết đói! Cho ăn ngay đi.") };
@@ -203,7 +257,7 @@ impl App {
     }
 
     /// The pet dies: it leaves the desktop and a grave comes up where it was.
-    fn die(&mut self) {
+    fn die(&mut self, cause: Cause) {
         self.leave_desktop();
         let area = self.world.monitor_at(self.pet.x as i32, self.pet.y as i32 - 1).map_or_else(win::work_area, |m| m.work);
         let mut x = self.pet.x as i32;
@@ -220,8 +274,13 @@ impl App {
         self.graves.sounds.push(Sfx::Dig);
         self.cfg.dead = true;
         self.cfg.starve = 0.0;
+        self.cfg.old_age = cause == Cause::OldAge;
         self.tray.set_tip(&format!("MPets - {name} đã mất"));
-        self.tray.notify("MPets", &format!("{name} đã chết vì bị bỏ đói quá lâu. Bấm chuột phải vào mộ để thắp hương và dọn cỏ."));
+        let why = match cause {
+            Cause::Starved => format!("{name} đã chết vì bị bỏ đói quá lâu."),
+            Cause::OldAge => format!("{name} đã ra đi thanh thản vì tuổi già."),
+        };
+        self.tray.notify("MPets", &format!("{why} Bấm chuột phải vào mộ để thắp hương và dọn cỏ."));
         self.save();
         self.graves.save();
     }
@@ -253,6 +312,11 @@ impl App {
     fn live_again(&mut self, at: Option<(i32, i32)>) {
         self.cfg.dead = false;
         self.cfg.starve = 0.0;
+        // Brought back from old age it gets the years of a grown pet again.
+        if self.cfg.age >= life::ELDER_AT {
+            self.cfg.age = life::ADULT_AT;
+        }
+        self.cfg.old_age = false;
         let n = &mut self.pet.needs;
         (n.hunger, n.dirt, n.mood) = (30.0, 0.0, 65.0);
         self.reload_character();
@@ -293,7 +357,14 @@ impl App {
         self.cfg.fresh_character();
         self.cfg.mod_char = None;
         apply_profile(&mut self.cfg, &p);
-        self.pet.brain = Brain::new(Personality::from_index(p.personality), 80.0, 50.0);
+        // Each newborn comes with its own temperament, which the user's handling then reshapes.
+        let born = (self.rng.next_u64() % Personality::ALL.len() as u64) as usize;
+        self.cfg.personality = Some(born);
+        self.pet.brain = Brain::new(Personality::from_index(born), 80.0, 50.0);
+        self.talker.persona = persona(&self.cfg);
+        self.cfg.age = 0.0;
+        self.cfg.temper = Some(self.pet.brain.temper);
+        self.temper_t = 0.0;
         self.intro = !self.cfg.tank_pet;
         self.live_again(None);
     }

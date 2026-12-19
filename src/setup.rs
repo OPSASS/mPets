@@ -3,7 +3,6 @@ use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::RECT;
 use windows_sys::Win32::Graphics::Gdi::HFONT;
 
-use crate::brain::Personality;
 use crate::character::{Character, Key};
 use crate::look::{Look, ACCESSORIES, HAIRS, HAIR_COLORS, HATS, OUTFITS};
 use crate::shop;
@@ -82,12 +81,11 @@ enum Field {
     Hat,
     Acc,
     Glasses,
-    Pers,
     Addr,
     Me,
 }
 
-const FIELDS: [(Field, &str); 14] = [
+const FIELDS: [(Field, &str); 13] = [
     (Field::Name, "Tên pet"),
     (Field::Kind, "Loại pet"),
     (Field::View, "Hiển thị"),
@@ -99,7 +97,6 @@ const FIELDS: [(Field, &str); 14] = [
     (Field::Hat, "Mũ / nơ"),
     (Field::Acc, "Phụ kiện"),
     (Field::Glasses, "Kính"),
-    (Field::Pers, "Tính cách"),
     (Field::Addr, "Pet gọi bạn là"),
     (Field::Me, "Pet tự xưng là"),
 ];
@@ -152,7 +149,7 @@ impl Form {
     fn enabled(&self, f: Field) -> bool {
         match f {
             Field::Hair | Field::Color | Field::Outfit | Field::Hat | Field::Acc | Field::Glasses => self.kind == 0,
-            Field::Gender | Field::Pers | Field::Addr | Field::Me => self.kind != TANK,
+            Field::Gender | Field::Addr | Field::Me => self.kind != TANK,
             Field::View => self.species().is_some() || self.kind == 0,
             Field::Coat => self.species().is_some_and(|s| crate::voxel::coats(s).len() > 1),
             _ => true,
@@ -181,7 +178,6 @@ impl Form {
             Field::Hat => HATS[l.hat as usize].to_string(),
             Field::Acc => ACCESSORIES[l.accessory as usize].to_string(),
             Field::Glasses => if l.glasses { "Đeo kính" } else { "Không" }.to_string(),
-            Field::Pers => Personality::from_index(self.pers).name().to_string(),
             Field::Addr => self.addr.clone(),
             Field::Me => self.me.clone(),
         }
@@ -228,7 +224,6 @@ impl Form {
                 }
             }
             Field::Glasses => l.glasses = !l.glasses,
-            Field::Pers => self.pers = step(self.pers, Personality::ALL.len()),
             Field::Addr => {
                 let i = ADDRESS.iter().position(|a| a.0 == self.addr).map(|i| step(i, ADDRESS.len())).unwrap_or(0);
                 self.addr = ADDRESS[i].0.into();

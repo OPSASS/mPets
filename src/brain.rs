@@ -1,3 +1,4 @@
+use crate::life::{Stage, Temper};
 use crate::needs::Needs;
 use crate::rng::Rng;
 
@@ -180,6 +181,10 @@ pub struct Brain {
     pub energy: f32,
     /// Closeness to the user, 0..100.
     pub affection: f32,
+    /// Life stage: shapes what the pet likes doing and how quickly it tires.
+    pub stage: Stage,
+    /// What the user's handling has taught the pet so far (see `life::Temper`).
+    pub temper: Temper,
     recent: [Option<Behavior>; 5],
     cooldowns: [f32; COUNT],
 }
@@ -191,6 +196,8 @@ impl Brain {
             emo: Emotions { curiosity: 0.4, ..Default::default() },
             energy,
             affection,
+            stage: Stage::Adult,
+            temper: Temper::seeded(personality),
             recent: [None; 5],
             cooldowns: [0.0; COUNT],
         }
@@ -208,7 +215,10 @@ impl Brain {
             Effort::Light => -0.015,
             Effort::Heavy => -0.09,
         };
-        self.energy = (self.energy + rate * dt).clamp(0.0, 100.0);
+        // Babies and old pets run out of energy sooner.
+        let drain = if matches!(self.stage, Stage::Baby | Stage::Elder) && rate < 0.0 { 1.4 } else { 1.0 };
+        self.energy = (self.energy + rate * drain * dt).clamp(0.0, 100.0);
+        self.temper.update(dt, self.stage, user_idle, effort == Effort::Sleep, effort == Effort::Heavy);
         // Fondness fades without attention: slowly after 5 minutes, up to ~45 points an hour
         // after half an hour alone.
         if user_idle > 300.0 {
@@ -236,6 +246,7 @@ impl Brain {
     }
 
     pub fn feel(&mut self, f: Feel) {
+        self.temper.feel(f, self.stage);
         let e = &mut self.emo;
         match f {
             Feel::Petted => {
@@ -304,6 +315,22 @@ impl Brain {
                 Stare => pick(&[(Shy, 0.5), (Aloof, 1.5)]),
                 _ => 1.0,
             };
+        w *= match self.stage {
+            Stage::Baby => match b {
+                Nap | BedSleep => 2.0,
+                Work | Exercise | Beauty => 0.2,
+                _ if b.play() => 1.5,
+                _ => 1.0,
+            },
+            Stage::Child if b.play() || matches!(b, Jump | Climb) => 1.5,
+            Stage::Elder => match b {
+                Nap | BedSleep | Sit | Lie | Loaf => 1.8,
+                Mischief | Jump | Climb | ChaseCursor | CarryCursor => 0.3,
+                _ if b.active() => 0.5,
+                _ => 1.0,
+            },
+            _ => 1.0,
+        };
         let e = &self.emo;
         if b.restful() {
             w *= 1.0 + 3.0 * e.sleepiness + e.sadness;
