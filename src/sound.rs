@@ -241,7 +241,7 @@ fn loop_clip(s: Sfx, who: Who) -> Option<&'static [u8]> {
         (Sfx::Purr, Who::Animal(Species::Cat)) => wav!("cat_purr_loop"),
         (Sfx::Purr, Who::Animal(Species::Dog)) => wav!("dog_whine_loop"),
         (Sfx::Purr, Who::Animal(Species::Rabbit)) => wav!("munch_loop"),
-        (Sfx::Purr, Who::Animal(Species::Lizard)) => wav!("chirp_loop"),
+        (Sfx::Purr, Who::Animal(Species::Lizard | Species::Parrot)) => wav!("chirp_loop"),
         (Sfx::Purr, Who::Animal(Species::Snake)) => wav!("rustle_loop"),
         (Sfx::Purr | Sfx::Munch, Who::Animal(Species::Roach)) => wav!("rustle_loop"),
         (Sfx::Munch, _) => wav!("munch_loop"),
@@ -305,6 +305,7 @@ fn voice(who: Who, s: Sfx) -> Option<Sfx> {
         (Species::Snake, Startle | Hiss | Growl | Yowl) => Hiss,
         (Species::Snake, Meow | Purr) => Rustle,
         (Species::Roach, Meow | Startle | Purr) => Rustle,
+        (Species::Parrot, Meow | Startle | Purr | Hiss | Growl | Yowl) => Chirp,
         (_, Meow | Purr | Hiss | Sad | Startle) => return None,
         (_, s) => s,
     })
@@ -536,6 +537,22 @@ impl Sound {
         self.volume = self.volume.max(0.6);
         self.with_mix(|m| m.voices.push(Voice { data, pos: 0.0, rate: 1.0, gain: 1.0, looping: false, sfx: None, level: 1.0, fade: 0.0 }));
         self.volume = own;
+    }
+
+    /// Plays a heard phrase back at `rate` times the speed (higher and quicker). Returns how
+    /// long it lasts, 0 when sounds are off.
+    pub fn mimic(&mut self, data: Arc<[i16]>, rate: f32) -> f32 {
+        if !self.enabled || self.volume <= 0.0 || data.is_empty() {
+            return 0.0;
+        }
+        let secs = data.len() as f32 / RATE as f32 / rate;
+        self.with_mix(|m| m.voices.push(Voice { data, pos: 0.0, rate: rate as f64, gain: 1.0, looping: false, sfx: None, level: 1.0, fade: 0.0 }));
+        secs
+    }
+
+    /// Something is playing right now.
+    pub fn busy(&self) -> bool {
+        self.thread.is_some() && !self.shared.mix.lock().unwrap().voices.is_empty()
     }
 
     /// Plays the built-in sound of an action once, even with sounds switched off.

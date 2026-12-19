@@ -198,7 +198,7 @@ fn resample(x: &[f32], rate: u32) -> Vec<f32> {
 
 /// Cuts the silence at both ends, keeps at most MAX_SECS, evens out the loudness and fades
 /// the edges so it never clicks.
-fn tidy(x: &[f32]) -> Vec<i16> {
+pub(crate) fn tidy(x: &[f32]) -> Vec<i16> {
     let peak = x.iter().fold(0.0f32, |m, v| m.max(v.abs()));
     if peak < 1e-4 {
         return Vec::new();

@@ -854,11 +854,11 @@ impl Props {
                 }
                 // Fell through a gap: it comes to rest on the floor (the taskbar top) of its monitor
                 // instead of vanishing, where the pet can still reach it.
-                let floor = world.monitor_at(b.x as i32, v.bottom - 1).map_or(v, |m| m.work);
-                if b.y > floor.bottom as f32 + 40.0 {
-                    b.y = floor.bottom as f32;
+                let floor = world.floor_at(b.x).unwrap_or(Surface { hwnd: 0, left: v.left, right: v.right, y: v.bottom });
+                if b.y > floor.y as f32 + 40.0 {
+                    b.y = floor.y as f32;
                     b.vy = 0.0;
-                    b.ground = Some(Surface { hwnd: 0, left: floor.left, right: floor.right, y: floor.bottom });
+                    b.ground = Some(floor);
                 }
             }
             if b.x - r < v.left as f32 {

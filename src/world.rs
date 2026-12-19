@@ -40,8 +40,14 @@ pub struct World {
     pub walls: Vec<Wall>,
     pub monitors: Vec<Monitor>,
     pub virt: RECT,
+    /// Ledges of the pet's own furniture, standing surfaces kept across refreshes.
+    pub extra: Vec<Surface>,
     own: usize,
     wins: Vec<(usize, RECT, bool)>,
+}
+
+fn same(a: &RECT, b: &RECT) -> bool {
+    (a.left, a.top, a.right, a.bottom) == (b.left, b.top, b.right, b.bottom)
 }
 
 fn rect0() -> RECT {
@@ -218,8 +224,17 @@ fn subtract(segs: &mut Vec<(i32, i32)>, a: i32, b: i32) {
 
 impl World {
     pub fn new(own: usize) -> Self {
-        let mut w = World { surfaces: Vec::new(), walls: Vec::new(), monitors: Vec::new(), virt: rect0(), own, wins: Vec::new() };
+        let mut w = World { surfaces: Vec::new(), walls: Vec::new(), monitors: Vec::new(), virt: rect0(), extra: Vec::new(), own, wins: Vec::new() };
         w.refresh();
+        w
+    }
+
+    /// A desktop of these monitors and no windows.
+    #[cfg(test)]
+    pub fn with_monitors(monitors: Vec<Monitor>) -> Self {
+        let virt = monitors.iter().fold(monitors[0].full, |v, m| RECT { left: v.left.min(m.full.left), top: v.top.min(m.full.top), right: v.right.max(m.full.right), bottom: v.bottom.max(m.full.bottom) });
+        let mut w = World { surfaces: Vec::new(), walls: Vec::new(), monitors, virt, extra: Vec::new(), own: 0, wins: Vec::new() };
+        w.rebuild();
         w
     }
 
@@ -254,11 +269,17 @@ impl World {
     fn rebuild(&mut self) {
         self.surfaces.clear();
         self.walls.clear();
+        self.surfaces.extend(self.extra.iter().copied());
         for m in &self.monitors {
             self.surfaces.push(Surface { hwnd: 0, left: m.work.left, right: m.work.right, y: m.work.bottom });
             let (top, bottom) = (m.work.top, m.work.bottom);
-            self.walls.push(Wall { hwnd: 0, x: m.work.left, top, bottom, side: 1 });
-            self.walls.push(Wall { hwnd: 0, x: m.work.right, top, bottom, side: -1 });
+            // An edge another monitor carries on from is no wall: the pet walks over instead.
+            if self.beside(m, -1).is_none() {
+                self.walls.push(Wall { hwnd: 0, x: m.work.left, top, bottom, side: 1 });
+            }
+            if self.beside(m, 1).is_none() {
+                self.walls.push(Wall { hwnd: 0, x: m.work.right, top, bottom, side: -1 });
+            }
         }
         // EnumWindows returns windows in z-order from top: front windows occlude the edges of windows behind.
         for i in 0..self.wins.len() {
@@ -346,6 +367,58 @@ impl World {
             .copied()
     }
 
+    /// The monitor that carries on from `m` on its left (`side` -1) or right (1) edge, sharing
+    /// some height with it.
+    fn beside(&self, m: &Monitor, side: i32) -> Option<Monitor> {
+        let edge = if side < 0 { m.full.left } else { m.full.right };
+        self.monitors
+            .iter()
+            .find(|n| {
+                let near = if side < 0 { n.full.right } else { n.full.left };
+                !same(&n.full, &m.full) && (near - edge).abs() <= 2 && n.work.top < m.work.bottom && n.work.bottom > m.work.top
+            })
+            .copied()
+    }
+
+    /// Where a free-roaming pet with its feet at (x, y) may go: its monitor's work area, opened
+    /// up towards each neighbouring monitor its feet line up with, so it can walk across.
+    pub fn roam_area(&self, x: i32, y: i32) -> RECT {
+        let Some(m) = self.monitor_at(x, y - 1) else { return self.virt };
+        let mut a = m.work;
+        let lines_up = |n: &Monitor| y > n.work.top && y <= n.work.bottom;
+        if let Some(n) = self.beside(&m, -1).filter(lines_up) {
+            a.left = n.work.left;
+        }
+        if let Some(n) = self.beside(&m, 1).filter(lines_up) {
+            a.right = n.work.right;
+        }
+        // Stacked monitors: above or below, where the feet are over the other one.
+        for n in &self.monitors {
+            if same(&n.full, &m.full) || x <= n.work.left || x >= n.work.right {
+                continue;
+            }
+            if (n.full.top - m.full.bottom).abs() <= 2 {
+                a.bottom = n.work.bottom;
+            } else if (n.full.bottom - m.full.top).abs() <= 2 {
+                a.top = n.work.top;
+            }
+        }
+        a
+    }
+
+    /// Puts the ledges of the pet's furniture in place of the ones it had.
+    pub fn set_extra(&mut self, ledges: Vec<Surface>) {
+        let old: Vec<usize> = self.extra.iter().map(|s| s.hwnd).collect();
+        self.surfaces.retain(|s| !old.contains(&s.hwnd));
+        self.extra = ledges;
+        self.surfaces.extend(self.extra.iter().copied());
+    }
+
+    /// The bottom edge (floor) of whichever monitor spans `x`, at any height.
+    pub fn floor_at(&self, x: f32) -> Option<Surface> {
+        self.surfaces.iter().find(|s| s.hwnd == 0 && x >= s.left as f32 && x <= s.right as f32).copied()
+    }
+
     pub fn monitor_at(&self, x: i32, y: i32) -> Option<Monitor> {
         self.monitors
             .iter()
@@ -378,5 +451,36 @@ pub fn fullscreen_app_active(own: usize) -> bool {
         }
         let m = mi.rcMonitor;
         r.left <= m.left && r.top <= m.top && r.right >= m.right && r.bottom >= m.bottom
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+
+    fn r(left: i32, top: i32, right: i32, bottom: i32) -> RECT {
+        RECT { left, top, right, bottom }
+    }
+
+    /// A main screen with its taskbar, and a taller one on its right without a taskbar.
+    pub fn two_screens() -> World {
+        World::with_monitors(vec![
+            Monitor { full: r(0, 0, 1920, 1080), work: r(0, 0, 1920, 1040) },
+            Monitor { full: r(1920, -200, 3840, 1080), work: r(1920, -200, 3840, 1080) },
+        ])
+    }
+
+    #[test]
+    fn the_shared_edge_is_no_wall_and_roaming_carries_on_over_it() {
+        let w = two_screens();
+        assert!(w.walls.iter().all(|x| x.x != 1920), "no wall where the screens meet");
+        assert_eq!(w.walls.iter().filter(|x| x.hwnd == 0).count(), 2, "the outer edges stay walls");
+        let a = w.roam_area(1800, 900);
+        assert_eq!((a.left, a.right, a.bottom), (0, 3840, 1040), "{:?}", (a.left, a.top, a.right, a.bottom));
+        let b = w.roam_area(2000, 900);
+        assert_eq!((b.left, b.right, b.top, b.bottom), (0, 3840, -200, 1080));
+        // Feet above the main screen's top: only the tall screen is open.
+        assert_eq!(w.roam_area(2000, -100).left, 1920);
+        assert_eq!(w.floor_at(2500.0).map(|s| s.y), Some(1080));
     }
 }

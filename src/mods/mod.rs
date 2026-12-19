@@ -21,7 +21,7 @@ pub enum Base {
 
 impl Base {
     /// Every built-in figure with a pose sheet, in the order the menus show them.
-    pub const ALL: [Base; 8] = [
+    pub const ALL: [Base; 9] = [
         Base::Person { female: false },
         Base::Person { female: true },
         Base::Animal(Species::Cat),
@@ -30,6 +30,7 @@ impl Base {
         Base::Animal(Species::Lizard),
         Base::Animal(Species::Roach),
         Base::Animal(Species::Snake),
+        Base::Animal(Species::Parrot),
     ];
 
     pub fn label(self) -> &'static str {
@@ -59,6 +60,7 @@ impl Base {
             Base::Animal(Species::Lizard) => "house gecko",
             Base::Animal(Species::Roach) => "cockroach",
             Base::Animal(Species::Snake) => "snake",
+            Base::Animal(Species::Parrot) => "parrot",
         }
     }
 

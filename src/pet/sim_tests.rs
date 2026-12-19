@@ -234,15 +234,110 @@ fn left_alone_the_pet_lives_its_own_life() {
     }
 }
 
+/// Chases a cursor that sits on the second screen, from the main one; true once over there.
+fn chase_across(roam: bool) -> (f32, f32) {
+    let mut s = Sim::new(false);
+    s.world = crate::world::tests::two_screens();
+    let floor = s.world.floor_at(100.0).unwrap();
+    s.pet.put_on(floor, 1600.0);
+    s.pet.roam = roam;
+    s.pet.mischief_cd = 1e6;
+    s.pet.set_mode(Mode::Chase, 30.0);
+    let mut t = 0.0;
+    while t < 9.0 && s.pet.x < 2300.0 {
+        let a = s.world.roam_area(s.pet.x as i32, s.pet.y as i32);
+        s.pet.roam_area = [a.left as f32, a.top as f32, a.right as f32, a.bottom as f32];
+        s.inp.cursor = (2600.0, 1060.0);
+        s.pet.update(0.05, &s.inp, &s.world, &mut s.props, &mut s.mis, &mut s.rng);
+        if std::env::var_os("MPETS_TRACE").is_some() && (t * 20.0) as i32 % 10 == 0 {
+            eprintln!("{t:.1} x={:.0} y={:.0} mode={:?} act={:?}", s.pet.x, s.pet.y, s.pet.mode, s.pet.activity);
+        }
+        t += 0.05;
+    }
+    (s.pet.x, s.pet.y)
+}
+
+/// A cat tree on the main screen of `two_screens`, its ledges as world surfaces.
+fn with_tower(s: &mut Sim) -> Vec<(f32, f32)> {
+    s.world = crate::world::tests::two_screens();
+    let ledges = vec![
+        Surface { hwnd: 777, left: 1000, right: 1051, y: 1040 - 60 },
+        Surface { hwnd: 777, left: 1057, right: 1108, y: 1040 - 108 },
+        Surface { hwnd: 777, left: 1021, right: 1087, y: 1040 - 162 },
+    ];
+    s.world.set_extra(ledges.clone());
+    // The tower's window, which the pet rides on like any other.
+    let r = |left, top, right, bottom| windows_sys::Win32::Foundation::RECT { left, top, right, bottom };
+    crate::world::fake::set(crate::world::fake::Desk { screen: r(0, 0, 3840, 1080), work: r(0, 0, 3840, 1040), wins: vec![(777, r(1000, 870, 1110, 1040))] });
+    ledges.iter().map(|l| ((l.left + l.right) as f32 / 2.0, l.y as f32)).collect()
+}
+
+#[test]
+fn a_cat_climbs_its_tower_to_the_top_and_comes_down() {
+    for roam in [false, true] {
+        let mut s = Sim::new(false);
+        let spots = with_tower(&mut s);
+        let floor = s.world.floor_at(100.0).unwrap();
+        s.pet.put_on(floor, 1500.0);
+        s.pet.roam = roam;
+        s.pet.gym = spots.clone();
+        s.pet.start_play(PlayKind::Gym, &mut s.props, &mut s.mis);
+        let top = spots.last().unwrap().1;
+        let (mut highest, mut t) = (f32::MAX, 0.0);
+        while t < 80.0 && s.pet.activity == Activity::Play {
+            let a = s.world.roam_area(s.pet.x as i32, s.pet.y as i32);
+            s.pet.roam_area = [a.left as f32, a.top as f32, a.right as f32, a.bottom as f32];
+            s.pet.update(0.05, &s.inp, &s.world, &mut s.props, &mut s.mis, &mut s.rng);
+            if std::env::var_os("MPETS_TRACE").is_some() && (t * 20.0) as i32 % 5 == 0 {
+                eprintln!("{t:.2} x={:.0} y={:.0} mode={:?} act={:?} ground={:?}", s.pet.x, s.pet.y, s.pet.mode, s.pet.activity, s.pet.ground().map(|g| (g.y, g.hwnd)));
+            }
+            if s.pet.ground().is_some() {
+                highest = highest.min(s.pet.y);
+            }
+            t += 0.05;
+        }
+        assert!((highest - top).abs() < 4.0, "roam={roam}: got up to {highest}, top is {top}");
+        assert_ne!(s.pet.activity, Activity::Play, "roam={roam}: done in {t}s");
+    }
+}
+
+#[test]
+fn an_animal_sleeps_in_its_own_home() {
+    let mut s = Sim::new(false);
+    s.world = crate::world::tests::two_screens();
+    let floor = s.world.floor_at(100.0).unwrap();
+    s.pet.put_on(floor, 1500.0);
+    s.pet.home = Some((600.0, floor.y as f32));
+    s.start(Activity::Sleep);
+    let mut slept_at = None;
+    s.run(60.0, |pet, _, _, _| {
+        if pet.mode == Mode::Sleep && slept_at.is_none() {
+            slept_at = Some(pet.x);
+        }
+    });
+    let x = slept_at.expect("fell asleep");
+    assert!((x - 600.0).abs() < 6.0, "slept at {x}");
+    assert!(s.props.scene.is_none(), "no basket of its own put down");
+}
+
+#[test]
+fn a_chase_carries_on_onto_the_next_screen() {
+    let (x, _) = chase_across(true);
+    assert!(x > 1960.0, "free roam: stuck at {x}");
+    let (x, y) = chase_across(false);
+    assert!(x > 1960.0 && y == 1080.0, "along the edges: stuck at {x}, {y}");
+}
+
 #[test]
 fn cursor_games_stop_after_ten_seconds() {
     let mut s = Sim::new(false);
     s.pet.set_mode(Mode::Chase, 60.0);
     let mut chased = 0.0;
+    // The pet may be in the air (pouncing, jumping), so the cursor runs along the floor itself.
+    let floor = s.world.surfaces.iter().find(|f| f.hwnd == 0).map(|f| f.y as f32).unwrap();
     s.run(30.0, |pet, _, inp, t| {
         // A cursor that keeps running away along the floor.
-        let g = pet.ground().unwrap();
-        inp.cursor = (pet.x + 300.0 * (t * 0.5).sin().signum(), g.y as f32 - 10.0);
+        inp.cursor = (pet.x + 300.0 * (t * 0.5).sin().signum(), floor - 10.0);
         if matches!(pet.mode, Mode::Chase | Mode::Hunt | Mode::Grab) && pet.activity == Activity::None {
             chased += 0.05;
         }

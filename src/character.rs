@@ -4107,6 +4107,42 @@ mod preview {
         sheet.save(format!("{dir}/wardrobe.png")).unwrap();
     }
 
+    /// `MPETS_PREVIEW=dir MPETS_SPECIES=parrot cargo test pose_sheet -- --ignored`: every coat
+    /// of a species standing, then its main poses flat and in 3D.
+    #[test]
+    #[ignore]
+    fn pose_sheet() {
+        use crate::voxel::{coats, Species};
+        let dir = std::env::var("MPETS_PREVIEW").expect("MPETS_PREVIEW");
+        let sp = Species::from_id(&std::env::var("MPETS_SPECIES").unwrap_or_default());
+        let keys = [Key::Stand, Key::Walk0, Key::Walk1, Key::Air, Key::Happy, Key::Sit, Key::Sleep, Key::Eat0, Key::Climb0, Key::Paw, Key::Sad, Key::Angry, Key::Tilt, Key::BellyUp];
+        let (cw, chh) = (110usize, 100usize);
+        let mut cells: Vec<(usize, usize, Vec<u32>)> = Vec::new();
+        for c in 0..coats(sp).len() as u8 {
+            let wear = Wear { coat: c, ..Wear::default() };
+            cells.extend(Character::animal_2d(sp, 1, wear).pictures(&[Key::Stand], cw - 10, chh - 10));
+        }
+        while cells.len() % keys.len() != 0 {
+            cells.push((1, 1, vec![0]));
+        }
+        cells.extend(Character::animal_2d(sp, 1, Wear::default()).pictures(&keys, cw - 10, chh - 10));
+        cells.extend(Character::preview_3d(None, sp, Wear::default(), &keys, cw - 10, chh - 10));
+        let per = keys.len();
+        let mut sheet = RgbaImage::from_pixel((cw * per) as u32, (chh * cells.len().div_ceil(per)) as u32, image::Rgba([225, 228, 235, 255]));
+        for (i, (w, h, px)) in cells.iter().enumerate() {
+            let (ox, oy) = ((i % per) * cw + (cw - w) / 2, (i / per) * chh + (chh - h) / 2);
+            for y in 0..*h {
+                for x in 0..*w {
+                    let p = px[y * w + x];
+                    if p >> 24 == 0xFF {
+                        sheet.put_pixel((ox + x) as u32, (oy + y) as u32, image::Rgba([(p >> 16) as u8, (p >> 8) as u8, p as u8, 255]));
+                    }
+                }
+            }
+        }
+        sheet.save(format!("{dir}/poses-{}.png", sp.id())).unwrap();
+    }
+
     #[test]
     #[ignore]
     fn coats_sheet() {

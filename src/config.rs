@@ -138,6 +138,14 @@ pub struct Config {
     pub old_age: bool,
     /// Set on load when the pet came from a version without ageing: it starts over as a baby.
     pub reborn: bool,
+    /// An animal's home and play tower stand on the desktop.
+    pub home_on: bool,
+    pub gym_on: bool,
+    /// Where they stand (bottom centre, screen px); None until first placed.
+    pub home_at: Option<(i32, i32)>,
+    pub gym_at: Option<(i32, i32)>,
+    /// The parrot may listen through the microphone; None until the user was asked.
+    pub mic: Option<bool>,
 }
 
 pub fn data_dir() -> PathBuf {
@@ -215,8 +223,19 @@ impl Default for Config {
             temper: None,
             old_age: false,
             reborn: false,
+            home_on: true,
+            gym_on: true,
+            home_at: None,
+            gym_at: None,
+            mic: None,
         }
     }
+}
+
+/// "x,y" as a screen point.
+fn point(v: &str) -> Option<(i32, i32)> {
+    let (x, y) = v.split_once(',')?;
+    Some((x.trim().parse().ok()?, y.trim().parse().ok()?))
 }
 
 /// Keeps a text value on one line.
@@ -320,6 +339,11 @@ impl Config {
                 }
                 "temper" => cfg.temper = Temper::parse(v),
                 "old_age" => cfg.old_age = v == "1",
+                "home_on" => cfg.home_on = v != "0",
+                "gym_on" => cfg.gym_on = v != "0",
+                "home_at" => cfg.home_at = point(v),
+                "gym_at" => cfg.gym_at = point(v),
+                "mic" => cfg.mic = (!v.is_empty()).then_some(v == "1"),
                 _ => {}
             }
         }
@@ -390,6 +414,11 @@ impl Config {
             format!("age={:.0}", self.age),
             format!("temper={}", self.temper.map(|t| t.to_text()).unwrap_or_default()),
             format!("old_age={}", self.old_age as u8),
+            format!("home_on={}", self.home_on as u8),
+            format!("gym_on={}", self.gym_on as u8),
+            format!("home_at={}", self.home_at.map(|p| format!("{},{}", p.0, p.1)).unwrap_or_default()),
+            format!("gym_at={}", self.gym_at.map(|p| format!("{},{}", p.0, p.1)).unwrap_or_default()),
+            format!("mic={}", self.mic.map(|m| (m as u8).to_string()).unwrap_or_default()),
         ];
         lines.push(String::new());
         let _ = std::fs::write(dir.join("config.txt"), lines.join("\n"));

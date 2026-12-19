@@ -231,6 +231,8 @@ impl App {
         self.night.clear();
         self.speech = Speech::new(win::system_scale());
         self.sound.set_loop(None);
+        self.furniture.clear();
+        self.world.set_extra(Vec::new());
         self.win.set_visible(false);
         self.pet_shown = false;
     }

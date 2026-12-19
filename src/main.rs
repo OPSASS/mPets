@@ -27,6 +27,7 @@ mod draw;
 mod sync;
 mod giant;
 mod grave;
+mod home;
 mod pad;
 mod needs;
 mod night;
@@ -47,6 +48,7 @@ mod win;
 mod voxel;
 mod world;
 mod ws;
+mod parrot;
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -260,10 +262,13 @@ mod cmd {
     pub const AUTO_OUTFIT: u32 = 77;
     pub const VIEW_3D: u32 = 108;
     pub const SPECIES0: u32 = 110;
-    pub const SPECIES_LAST: u32 = 115;
+    pub const SPECIES_LAST: u32 = 116;
     pub const FRIEND_NONE: u32 = 120;
+    pub const HOME_TOGGLE: u32 = 230;
+    pub const GYM_TOGGLE: u32 = 231;
+    pub const MIC_TOGGLE: u32 = 232;
     pub const FRIEND0: u32 = 190;
-    pub const FRIEND_LAST: u32 = 195;
+    pub const FRIEND_LAST: u32 = 196;
     pub const SHOP: u32 = 126;
     pub const ROAM: u32 = 127;
     pub const VOICE: u32 = 128;
@@ -399,6 +404,20 @@ struct App {
     mod_gesture: Option<(usize, f64)>,
     /// Mod furniture standing on the desktop.
     decor: Vec<Decor>,
+    /// An animal's home and play tower on the desktop.
+    furniture: Vec<home::Furniture>,
+    /// The parrot's microphone, open while a parrot may listen.
+    ear: Option<parrot::Ear>,
+    /// Phrases the parrot picked up this session (kept in memory only).
+    phrases: Vec<std::sync::Arc<[i16]>>,
+    /// A phrase about to be repeated, after the delay.
+    mimic: Option<(f32, std::sync::Arc<[i16]>)>,
+    mimic_cd: f32,
+    /// Seconds until the parrot comes out with something it picked up earlier.
+    babble_t: f32,
+    /// Seconds the ear stays shut, so the parrot does not copy its own sounds.
+    deaf_t: f32,
+    mic_warned: bool,
     splats: Vec<giant::Splat>,
     cracks: Vec<giant::Crack>,
     glitch: Option<giant::Glitch>,
@@ -914,6 +933,14 @@ impl App {
             giant: None,
             mod_gesture: None,
             decor: Vec::new(),
+            furniture: Vec::new(),
+            ear: None,
+            phrases: Vec::new(),
+            mimic: None,
+            mimic_cd: 0.0,
+            babble_t: 240.0,
+            deaf_t: 0.0,
+            mic_warned: false,
             splats: Vec::new(),
             cracks: Vec::new(),
             glitch: None,
@@ -999,13 +1026,187 @@ impl App {
         let climb = self.ch.frame(Key::Climb0);
         let sc = self.ch.scale as f32;
         self.pet.set_climb_size(climb.w as f32 * sc, climb.h as f32 * sc);
-        // Furniture is drawn for a pet about 22 dots tall.
-        self.props.s = (bh / 22.0).round().clamp(2.0, 9.0);
+        // Furniture is drawn for a pet about 22 dots tall, so a baby's things are small too.
+        self.props.s = (bh / 22.0).round().clamp(1.0, 9.0);
         self.props.cursor_ps = self.win.dpi_scale().round().max(1.0);
         self.prop_views.clear();
         self.last_content = None;
         self.pet.species = if self.cfg.character.is_none() { self.cfg.species } else { Species::Cat };
+        self.sync_furniture();
+        self.sync_ear();
         self.make_friend();
+    }
+
+    fn is_parrot(&self) -> bool {
+        self.pet.species == Species::Parrot && self.cfg.character.is_none() && !self.cfg.human && !self.cfg.no_pet()
+    }
+
+    /// Opens or closes the parrot's microphone to match the pet, asking once before it is
+    /// ever used.
+    fn sync_ear(&mut self) {
+        let parrot = self.is_parrot();
+        if parrot && self.cfg.mic.is_none() {
+            let yes = win::ask(
+                self.win.hwnd,
+                "Vẹt có thể nhại lại giọng bạn. Để nghe được, MPets cần dùng micro của máy.\n\n\
+                 Tiếng thu được chỉ nằm trong bộ nhớ khi ứng dụng đang chạy, không lưu ra file và không gửi đi đâu.\n\n\
+                 Cho phép vẹt dùng micro?\n(Đổi lại bất cứ lúc nào trong Cài đặt > Âm thanh > Vẹt nhại tiếng)",
+            );
+            self.cfg.mic = Some(yes);
+            self.save();
+        }
+        if !(parrot && self.cfg.mic == Some(true)) {
+            self.ear = None;
+            self.mimic = None;
+            self.phrases.clear();
+            return;
+        }
+        if self.ear.is_none() {
+            self.ear = parrot::Ear::open();
+            if self.ear.is_none() {
+                self.mic_trouble();
+            }
+        }
+    }
+
+    /// The microphone cannot be opened or gives only silence: says so once and offers the
+    /// Windows privacy page where apps are let use it.
+    fn mic_trouble(&mut self) {
+        if std::mem::replace(&mut self.mic_warned, true) {
+            return;
+        }
+        let open = win::ask(
+            self.win.hwnd,
+            "Vẹt không nghe được gì từ micro.\n\n\
+             Có thể máy chưa có micro, micro đang tắt tiếng, hoặc Windows chưa cho ứng dụng dùng micro.\n\n\
+             Mở trang cài đặt micro của Windows?\n(Bật \"Cho phép ứng dụng truy cập micro\" và \"Cho phép ứng dụng máy tính truy cập micro\")",
+        );
+        if open {
+            win::open_url("ms-settings:privacy-microphone");
+        }
+    }
+
+    /// Listens, and has the parrot repeat what it heard in its own voice: right away now and
+    /// then, and later on out of the blue.
+    fn tick_ear(&mut self, dt: f32) {
+        let Some(ear) = self.ear.as_mut() else { return };
+        self.deaf_t -= dt;
+        self.mimic_cd -= dt;
+        if self.sound.busy() {
+            self.deaf_t = self.deaf_t.max(0.3);
+        }
+        let heard = ear.poll(self.deaf_t > 0.0 || self.hidden);
+        if ear.blocked() {
+            self.ear = None;
+            self.mic_trouble();
+            return;
+        }
+        let awake = self.pet.activity != Activity::Sleep && self.pet.visible();
+        if let Some(clip) = heard {
+            if self.phrases.len() >= 6 {
+                self.phrases.remove(0);
+            }
+            self.phrases.push(clip.clone());
+            if awake && self.mimic.is_none() && self.mimic_cd <= 0.0 && self.rng.chance(0.8) {
+                self.mimic = Some((self.rng.range(0.5, 1.2), clip));
+            }
+        }
+        self.babble_t -= dt;
+        if self.babble_t <= 0.0 {
+            self.babble_t = self.rng.range(180.0, 480.0);
+            if awake && self.mimic.is_none() && !self.phrases.is_empty() {
+                let i = self.rng.range(0.0, self.phrases.len() as f32) as usize;
+                self.mimic = Some((0.0, self.phrases[i.min(self.phrases.len() - 1)].clone()));
+            }
+        }
+        if let Some((t, _)) = &mut self.mimic {
+            *t -= dt;
+            if *t <= 0.0 {
+                let Some((_, clip)) = self.mimic.take() else { return };
+                let secs = self.sound.mimic(clip, parrot::PITCH);
+                if secs > 0.0 {
+                    self.pet.talking(secs.max(0.6));
+                    self.deaf_t = secs + 0.5;
+                    self.mimic_cd = 2.0;
+                }
+            }
+        }
+    }
+
+    /// Puts up, redraws or takes away the animal's home and play tower to match the pet: drawn
+    /// for its species at its furniture size, so a baby's are small.
+    fn sync_furniture(&mut self) {
+        let animal = !self.cfg.human && !self.cfg.no_pet();
+        let want = [(home::Piece::Home, animal && self.cfg.home_on), (home::Piece::Gym, animal && self.cfg.gym_on)];
+        let sp = self.pet.species;
+        let s = self.props.s;
+        let area = self.world.monitor_at(self.pet.x as i32, self.pet.y as i32 - 1).map_or(self.world.virt, |m| m.work);
+        self.furniture.retain(|f| want.iter().any(|w| w.0 == f.piece && w.1));
+        let mut changed = false;
+        for (piece, on) in want {
+            if !on {
+                continue;
+            }
+            let at = match piece {
+                home::Piece::Home => &mut self.cfg.home_at,
+                home::Piece::Gym => &mut self.cfg.gym_at,
+            };
+            let spot = at.unwrap_or_else(|| {
+                let k = if piece == home::Piece::Home { 0.12 } else { 0.88 };
+                home::settle(&self.world, (area.left + ((area.right - area.left) as f32 * k) as i32, area.bottom))
+            });
+            if at.is_none() {
+                *at = Some(spot);
+                changed = true;
+            }
+            let fresh = |f: &home::Furniture| f.piece == piece && f.drawn_for(sp, s);
+            if !self.furniture.iter().any(fresh) {
+                self.furniture.retain(|f| f.piece != piece);
+                self.furniture.push(home::Furniture::new(piece, sp, s, spot));
+            }
+        }
+        self.world.set_extra(self.furniture.iter().flat_map(|f| f.surfaces()).collect());
+        if changed {
+            self.save();
+        }
+        self.restack();
+    }
+
+    /// Tells the pet where its home and tower stand.
+    fn furniture_to_pet(&mut self) {
+        let still = |f: &&home::Furniture| !f.dragged();
+        self.pet.home = self.furniture.iter().filter(still).find(|f| f.piece == home::Piece::Home).map(|f| (f.at.0 as f32, f.at.1 as f32));
+        self.pet.gym = self.furniture.iter().filter(still).find(|f| f.piece == home::Piece::Gym).map(home::spots).unwrap_or_default();
+    }
+
+    /// Mouse on the home or tower: dragged about; a click sends the pet to bed or up the tower.
+    fn furniture_event(&mut self, i: usize, kind: EvKind, c: (f32, f32)) {
+        let (down, up) = (kind == EvKind::LDown, matches!(kind, EvKind::LUp | EvKind::CaptureLost));
+        if !matches!(kind, EvKind::LDown | EvKind::Move | EvKind::LUp | EvKind::CaptureLost) {
+            return;
+        }
+        let was = self.furniture[i].at;
+        let clicked = self.furniture[i].event(down, up, c, &self.world);
+        let f = &self.furniture[i];
+        let (piece, at) = (f.piece, f.at);
+        if up && at != was {
+            match piece {
+                home::Piece::Home => self.cfg.home_at = Some(at),
+                home::Piece::Gym => self.cfg.gym_at = Some(at),
+            }
+            self.world.set_extra(self.furniture.iter().flat_map(|f| f.surfaces()).collect());
+            self.save();
+        }
+        if clicked {
+            self.furniture_to_pet();
+            match piece {
+                home::Piece::Home => self.act(cmd::SLEEP),
+                home::Piece::Gym => {
+                    self.pet.end_activity(&mut self.props, &mut self.mis);
+                    self.pet.start_play(pet::PlayKind::Gym, &mut self.props, &mut self.mis);
+                }
+            }
+        }
     }
 
     /// Creates, rebuilds or removes the second pet to match the settings.
@@ -1706,6 +1907,9 @@ impl App {
             iv = iv.min(0.1);
         }
         iv = iv.min(self.speech.interval());
+        if self.ear.is_some() {
+            iv = iv.min(0.2);
+        }
         if self.net.cinema.as_ref().is_some_and(|c| c.animating()) {
             iv = iv.min(1.0 / 20.0);
         }
@@ -1789,6 +1993,10 @@ impl App {
         }
         if let Some(g) = self.giant.as_mut().filter(|g| g.hwnd() == ev.hwnd) {
             g.event(ev.kind);
+            return;
+        }
+        if let Some(i) = self.furniture.iter().position(|f| f.hwnd() == ev.hwnd) {
+            self.furniture_event(i, ev.kind, c);
             return;
         }
         if let Some(i) = self.decor.iter().position(|d| d.win.hwnd as usize == ev.hwnd) {
@@ -2403,6 +2611,7 @@ impl App {
 
     fn tick(&mut self, dt: f32) {
         self.update_tick(dt);
+        self.tick_ear(dt);
         self.lan_tick(dt);
         self.sync_tick(dt);
         self.steer_tick(dt);
@@ -2515,7 +2724,7 @@ impl App {
             },
         };
         // Free-roam: the work area to wander in, and a floor line at each pet's height for its toys.
-        let area = self.world.monitor_at(self.pet.x as i32, self.pet.y as i32 - 1).map_or(self.world.virt, |m| m.work);
+        let area = self.world.roam_area(self.pet.x as i32, self.pet.y as i32);
         let area = [area.left as f32, area.top as f32, area.right as f32, area.bottom as f32];
         // Steered by hand the pet moves over the whole screen, up and down too.
         let was_roam = self.pet.roam;
@@ -2524,6 +2733,7 @@ impl App {
             self.pet.let_go();
         }
         self.pet.roam_area = area;
+        self.furniture_to_pet();
         self.props.floor = self.cfg.roam.then_some((self.pet.y, area[0], area[2]));
         if let Some(f) = &mut self.friend {
             f.pet.roam = self.cfg.roam;
@@ -2979,6 +3189,9 @@ impl App {
     fn restack(&mut self) {
         self.night.lower();
         // Furniture stands behind everything else.
+        for f in &self.furniture {
+            f.raise();
+        }
         for d in &self.decor {
             d.win.keep_on_top();
         }
@@ -3607,6 +3820,10 @@ impl App {
             Item::Cmd(cmd::VOL0 + 2, "To", vol > 50 && vol <= 75),
             Item::Cmd(cmd::VOL0 + 3, "Rất to", vol > 75),
         ];
+        let mut sound = sound;
+        if self.is_parrot() {
+            sound.extend([Item::Sep, Item::Cmd(cmd::MIC_TOGGLE, "Vẹt nhại tiếng", self.cfg.mic == Some(true))]);
+        }
         let c = &self.cfg;
         let talk = ["Tắt", "Ít", "Vừa", "Nhiều"]
             .iter()
@@ -3722,7 +3939,7 @@ impl App {
                 Item::Cmd(cmd::EXIT, "Thoát", false),
             ];
         }
-        let v = vec![
+        let mut v = vec![
             Item::Cmd(cmd::SUMMON, "Gọi pet tới đây", false),
             Item::Sep,
             Item::Sub("Nhân vật", look),
@@ -3731,12 +3948,19 @@ impl App {
             Item::Sep,
             Item::Sub("Thói quen", habits),
             Item::Sub("Di chuyển và nghịch ngợm", roam),
+            Item::Sub("Đồ của pet", vec![
+                Item::Cmd(cmd::HOME_TOGGLE, home::Piece::Home.name(self.pet.species), self.cfg.home_on),
+                Item::Cmd(cmd::GYM_TOGGLE, home::Piece::Gym.name(self.pet.species), self.cfg.gym_on),
+            ]),
             Item::Sub("Âm thanh", sound),
             Item::Sep,
             Item::Sub("Mod", mod_items),
             Item::Sub("Ứng dụng", app),
             Item::Cmd(cmd::EXIT, "Thoát", false),
         ];
+        if self.cfg.human {
+            v.retain(|i| !matches!(i, Item::Sub("Đồ của pet", _)));
+        }
         v
     }
 
@@ -3834,6 +4058,22 @@ impl App {
             cmd::GRAVE => {
                 self.graves.select_ours();
                 self.grave_bubble();
+            }
+            cmd::HOME_TOGGLE => {
+                self.cfg.home_on = !self.cfg.home_on;
+                self.sync_furniture();
+                self.save();
+            }
+            cmd::MIC_TOGGLE => {
+                self.cfg.mic = Some(self.cfg.mic != Some(true));
+                self.mic_warned = false;
+                self.sync_ear();
+                self.save();
+            }
+            cmd::GYM_TOGGLE => {
+                self.cfg.gym_on = !self.cfg.gym_on;
+                self.sync_furniture();
+                self.save();
             }
             cmd::MORTAL => {
                 self.cfg.mortal = !self.cfg.mortal;

@@ -304,6 +304,8 @@ pub enum PlayKind {
     Laser,
     /// Goes over to the movie theater and sits watching it (see `movie`).
     Movie,
+    /// Climbs its play tower ledge by ledge and rests on top (see `gym`).
+    Gym,
 }
 
 /// What the pet does with a UI element it found (overlay copies only).
@@ -675,6 +677,12 @@ pub struct Pet {
     pub play_kind: PlayKind,
     /// Screen x of the movie theater while it is open on screen.
     pub movie: Option<f32>,
+    /// Its home on the desktop: where it sleeps, (x, floor y).
+    pub home: Option<(f32, f32)>,
+    /// Ledges of its play tower, bottom to top, (x, y) of each.
+    pub gym: Vec<(f32, f32)>,
+    /// Next ledge of the tower to jump onto.
+    gym_i: usize,
     /// Walking speed factor for this stroll (>1.6 = running).
     pace: f32,
     /// Seconds spent chasing / carrying the cursor in this bout.
@@ -863,6 +871,9 @@ impl Pet {
             ball_kind: BallKind::Ball,
             play_kind: PlayKind::WatchCursor,
             movie: None,
+            home: None,
+            gym: Vec::new(),
+            gym_i: 0,
             pace: 1.0,
             cursor_play: 0.0,
             cursor_cd: 20.0,
@@ -2197,6 +2208,7 @@ impl Pet {
             (Species::Lizard, _) => BallKind::Cricket,
             (Species::Roach, _) => BallKind::Crumb,
             (Species::Snake, _) => BallKind::Mouse,
+            (Species::Parrot, _) => BallKind::Ball,
         }
     }
 
@@ -2506,7 +2518,9 @@ impl Pet {
     /// The current activity takes place at a scene spot.
     fn uses_scene(&self) -> bool {
         match self.activity {
-            Activity::Work | Activity::Sleep | Activity::Exercise | Activity::Gaming | Activity::Bath | Activity::Beauty => true,
+            // An animal with its own home sleeps there, with no scene window.
+            Activity::Sleep => self.human || self.companion || self.home.is_none(),
+            Activity::Work | Activity::Exercise | Activity::Gaming | Activity::Bath | Activity::Beauty => true,
             Activity::Feed => self.human,
             _ => false,
         }
@@ -5217,6 +5231,21 @@ impl Pet {
                 self.x = nx;
                 return true;
             }
+            // Neighbouring monitor whose bottom edge sits a little higher or lower (a taskbar on
+            // only one of them): step over the seam and keep going, whatever the pet was doing.
+            if g.hwnd == 0 && !g.perch {
+                if let Some(s) = world.floor_at(nx).filter(|s| s.y != g.y) {
+                    if ((s.y - g.y) as f32).abs() <= self.body_h * 0.8 {
+                        self.x = nx;
+                        self.ground = Some(Ground { left: s.left, right: s.right, y: s.y, ..g });
+                        self.y = s.y as f32;
+                        return true;
+                    }
+                    // Too far to step: jump over onto it.
+                    self.jump_to(nx + self.facing * self.half_w * 2.0, s.y as f32);
+                    return false;
+                }
+            }
             if (g.hwnd != 0 || g.perch) && drop > 0.0 && rng.chance(drop) {
                 // From a window's top corner, sometimes climb down its side instead of jumping.
                 let edge = if self.facing > 0.0 { g.right } else { g.left };
@@ -5462,6 +5491,8 @@ impl Pet {
                 self.set_mode(Mode::Idle, rng.range(1.5, 4.0) * calm);
                 self.chatter(rng);
             }
+            // Its own play tower is the best thing to climb.
+            B::Jump | B::Climb if !self.human && !self.companion && !self.gym.is_empty() && rng.chance(0.7) => self.start_play(PlayKind::Gym, props, mis),
             B::Wander | B::Jump | B::Climb if self.roam => {
                 // Free-roam: a curved walk to anywhere on the screen, sometimes over to the cursor.
                 let [l, t, r, b2] = self.roam_area;

@@ -262,6 +262,18 @@ impl Pet {
     /// Sleeping in its own basket: walks in, turns around, curls up; dreams; wakes slowly when touched.
     pub(super) fn do_pet_bed(&mut self, dt: f32, world: &World, props: &mut Props, rng: &mut Rng) {
         match self.phase {
+            // Its own home on the desktop: walks over and curls up there.
+            PH_GO if self.home.is_some() && !self.companion => {
+                let (hx, hy) = self.home.unwrap_or((self.x, self.y));
+                if self.travel(hx, hy, Some(0), dt, world, rng) {
+                    self.sink_to = 0.0;
+                    self.play(CIRCLE, false, 0.0);
+                    self.phase = PH_ENTER;
+                } else if self.act_t > 40.0 {
+                    // Could not get there: sleeps where it is.
+                    self.home = None;
+                }
+            }
             PH_GO => {
                 if props.scene.as_ref().map(|s| s.kind) != Some(SceneKind::PetBed) && !self.place_scene(SceneKind::PetBed, world, props) {
                     self.activity = Activity::None;
@@ -319,6 +331,72 @@ impl Pet {
         }
     }
 
+    /// Its play tower: over to the foot of it, up ledge by ledge with a pause on each, a rest
+    /// on top, then a jump back down.
+    fn do_gym(&mut self, dt: f32, world: &World, rng: &mut Rng) {
+        let stop = |p: &mut Pet| {
+            p.activity = Activity::None;
+            p.set_mode(Mode::Happy, 1.0);
+        };
+        if self.gym.is_empty() || self.act_t > 90.0 {
+            stop(self);
+            return;
+        }
+        if self.mode == Mode::Air || self.path.is_some() {
+            return;
+        }
+        let Some(g) = self.ground else { return };
+        match self.phase {
+            PH_GO => {
+                let foot = self.gym[0].0;
+                let Some(floor) = world.floor_at(foot) else {
+                    stop(self);
+                    return;
+                };
+                let side = if self.x < foot { -1.0 } else { 1.0 };
+                if self.travel(foot + side * self.half_w * 2.0, floor.y as f32, Some(0), dt, world, rng) || self.act_t > 30.0 {
+                    self.gym_i = 0;
+                    self.phase = PH_MAIN;
+                    self.phase_t = 0.4;
+                }
+            }
+            PH_MAIN => {
+                if self.phase_t > 0.0 {
+                    self.ensure(Mode::Sit);
+                    return;
+                }
+                let Some(&(tx, ty)) = self.gym.get(self.gym_i) else {
+                    self.phase = PH_SETTLE;
+                    self.left = rng.range(8.0, 16.0);
+                    self.hearts(1, rng);
+                    self.set_mode(Mode::Loaf, self.left);
+                    return;
+                };
+                if (g.y as f32 - ty).abs() <= 3.0 && (self.x - tx).abs() < self.half_w * 3.0 {
+                    self.gym_i += 1;
+                    self.phase_t = rng.range(0.6, 1.4);
+                    self.brain.feel(Feel::Played);
+                } else if self.gym_i > 0 && g.hwnd == 0 && !self.roam {
+                    // Fell off: try again from the bottom another time.
+                    stop(self);
+                } else {
+                    self.jump_to(tx, ty);
+                }
+            }
+            _ => {
+                self.left -= dt;
+                if self.left > 0.0 {
+                    self.ensure(Mode::Loaf);
+                    return;
+                }
+                let floor = world.floor_at(self.x).map_or(self.y, |f| f.y as f32);
+                let tx = self.x + self.facing * self.half_w * 4.0;
+                self.activity = Activity::None;
+                self.jump_to(tx, floor);
+            }
+        }
+    }
+
     /// Autonomous play and social behaviors.
     pub(super) fn do_play(&mut self, dt: f32, inp: &Input, world: &World, props: &mut Props, rng: &mut Rng) {
         if self.play_kind == PlayKind::Laser {
@@ -327,6 +405,10 @@ impl Pet {
         }
         if self.play_kind == PlayKind::Movie {
             self.do_movie(dt, world, rng);
+            return;
+        }
+        if self.play_kind == PlayKind::Gym {
+            self.do_gym(dt, world, rng);
             return;
         }
         let Some(g) = self.ground else { return };
@@ -499,7 +581,7 @@ impl Pet {
                     }
                 }
             },
-            PlayKind::Laser | PlayKind::Movie => {}
+            PlayKind::Laser | PlayKind::Movie | PlayKind::Gym => {}
             PlayKind::Gift => match self.phase {
                 PH_GO => {
                     if props.gift.is_none() {
