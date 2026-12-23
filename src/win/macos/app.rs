@@ -32,7 +32,17 @@ pub(super) fn from_nsstring(s: Id) -> String {
 }
 
 /// The shared NSApplication, set up on first use as an accessory app (no Dock icon, no menu bar).
+/// AppKit may only be used on the main thread. Elsewhere, as in tests, windows are kept
+/// without a native window: they draw into their buffer and nothing shows.
+pub(super) fn on_main() -> bool {
+    unsafe { pthread_main_np() != 0 }
+}
+
+/// The shared NSApplication, or nil off the main thread.
 pub(super) fn app() -> Id {
+    if !on_main() {
+        return null_mut();
+    }
     static ONCE: std::sync::Once = std::sync::Once::new();
     let app: Id = unsafe { msg_send![class!(NSApplication), sharedApplication] };
     ONCE.call_once(|| unsafe {
@@ -179,7 +189,7 @@ pub fn requeue(evs: Vec<Ev>) {
 
 /// One of our windows, by its handle.
 fn ours(hwnd: usize) -> Option<*mut Inner> {
-    WINDOWS.with(|w| w.borrow().iter().copied().find(|&p| unsafe { (*p).win } as usize == hwnd))
+    WINDOWS.with(|w| w.borrow().iter().copied().find(|&p| unsafe { (*p).hwnd } == hwnd))
 }
 
 pub(super) fn is_ours(hwnd: usize) -> bool {
@@ -395,7 +405,7 @@ fn update_hit_testing(c: (f32, f32)) {
             let i = unsafe { &mut *p };
             let solid = if i.click_through || i.kind == WinKind::Overlay {
                 false
-            } else if held == i.win as usize {
+            } else if held == i.hwnd {
                 true
             } else {
                 i.alpha_at(c.0 as i32 - i.x.get(), c.1 as i32 - i.y.get()) > 0
@@ -421,6 +431,9 @@ fn update_key_window() {
 /// Drains pending events. Returns false once the app is told to quit.
 pub fn pump() -> bool {
     let app = app();
+    if app.is_null() {
+        return !QUIT.load(Ordering::Relaxed);
+    }
     autoreleasepool(|_| unsafe {
         let past: Id = msg_send![class!(NSDate), distantPast];
         let mode = nsstring("kCFRunLoopDefaultMode");
@@ -483,6 +496,10 @@ impl Waiter {
             return;
         }
         let app = app();
+        if app.is_null() {
+            std::thread::sleep(d);
+            return;
+        }
         autoreleasepool(|_| unsafe {
             let until: Id = msg_send![class!(NSDate), dateWithTimeIntervalSinceNow: d.as_secs_f64()];
             let mode = nsstring("kCFRunLoopDefaultMode");
@@ -493,6 +510,8 @@ impl Waiter {
 
 /// What a window needs on the heap, where the event pump can find it.
 struct Inner {
+    /// The window's handle: the NSWindow, or the Inner itself without one.
+    hwnd: usize,
     win: Id,
     layer: Id,
     ctx: CGContextRef,
@@ -544,7 +563,9 @@ pub struct PetWindow {
 
 /// A borderless window of `kind` with a layer-hosting content view.
 fn make_window(kind: WinKind, frame: CGRect) -> (Id, Id) {
-    app();
+    if app().is_null() {
+        return (null_mut(), null_mut());
+    }
     unsafe {
         let (cls, style) = match kind {
             WinKind::Pet | WinKind::Overlay => (panel_class(), 1usize << 7),
@@ -586,6 +607,7 @@ impl PetWindow {
     pub fn create(kind: WinKind) -> Self {
         let (win, layer) = make_window(kind, CGRect::new(0.0, 0.0, 1.0, 1.0));
         let mut inner = Box::new(Inner {
+            hwnd: win as usize,
             win,
             layer,
             ctx: null_mut(),
@@ -599,8 +621,11 @@ impl PetWindow {
             ignoring: kind == WinKind::Overlay,
         });
         let p: *mut Inner = &mut *inner;
+        if win.is_null() {
+            inner.hwnd = p as usize;
+        }
         WINDOWS.with(|w| w.borrow_mut().push(p));
-        PetWindow { hwnd: win as HWND, w: 0, h: 0, inner, shown: false }
+        PetWindow { hwnd: inner.hwnd as HWND, w: 0, h: 0, inner, shown: false }
     }
 
     pub fn resize(&mut self, w: i32, h: i32) {
@@ -716,7 +741,7 @@ impl Drop for PetWindow {
     fn drop(&mut self) {
         let p: *mut Inner = &mut *self.inner;
         WINDOWS.with(|w| w.borrow_mut().retain(|&q| q != p));
-        let hwnd = self.inner.win as usize;
+        let hwnd = self.inner.hwnd;
         set_grip(hwnd, 0, None);
         release_mouse(hwnd);
         unsafe {
@@ -867,6 +892,9 @@ fn ns_image(icon: HICON) -> Id {
 impl Tray {
     pub fn new(hwnd: HWND, icon: HICON, tip: &str) -> Self {
         TRAY_OWNER.with(|o| o.set(hwnd as usize));
+        if !on_main() {
+            return Tray { item: null_mut(), icon };
+        }
         autoreleasepool(|_| unsafe {
             let bar: Id = msg_send![class!(NSStatusBar), systemStatusBar];
             let item: Id = msg_send![bar, statusItemWithLength: -2f64];
@@ -970,6 +998,9 @@ fn build_menu(items: &[Item]) -> Id {
 /// Native popup menu at the cursor; returns the command id (0 = cancelled).
 pub fn popup_menu(_hwnd: HWND, items: &[Item]) -> u32 {
     PICKED.with(|p| p.set(0));
+    if !on_main() {
+        return 0;
+    }
     autoreleasepool(|_| unsafe {
         let menu = build_menu(items);
         let c = cursor();
@@ -982,6 +1013,9 @@ pub fn popup_menu(_hwnd: HWND, items: &[Item]) -> u32 {
 }
 
 fn alert(text: &str, buttons: &[&str]) -> isize {
+    if !on_main() {
+        return 0;
+    }
     autoreleasepool(|_| unsafe {
         let a: Id = msg_send![class!(NSAlert), alloc];
         let a: Id = msg_send![a, init];
@@ -1007,6 +1041,9 @@ pub fn ask(_owner: HWND, text: &str) -> bool {
 }
 
 fn open_dialog(title: &str, types: &[&str]) -> Option<std::path::PathBuf> {
+    if !on_main() {
+        return None;
+    }
     autoreleasepool(|_| unsafe {
         let panel: Id = msg_send![class!(NSOpenPanel), openPanel];
         let _: () = msg_send![panel, setMessage: nsstring(title)];

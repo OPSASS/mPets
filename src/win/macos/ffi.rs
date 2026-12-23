@@ -477,6 +477,7 @@ unsafe extern "C" {
     pub fn close(fd: c_int) -> c_int;
     pub fn flock(fd: c_int, op: c_int) -> c_int;
     pub fn getpid() -> c_int;
+    pub fn pthread_main_np() -> c_int;
     pub fn dlsym(handle: *mut c_void, name: *const c_char) -> *mut c_void;
     pub fn CC_SHA256(data: *const c_void, len: u32, out: *mut u8) -> *mut u8;
 }
