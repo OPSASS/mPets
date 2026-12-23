@@ -194,6 +194,10 @@ fn parse_manifest(json: &str, key_hex: &str) -> Option<Release> {
 /// The newest release if it is newer than this build.
 fn fetch_latest() -> Result<Option<Release>, String> {
     let body = http_get(&format!("{UPDATE_URL}{MANIFEST}"))?;
+    // A missing file is answered with the site's home page rather than a 404.
+    if !body.trim_ascii_start().starts_with(b"{") {
+        return Err("Chưa có bản phát hành nào.".into());
+    }
     let json = String::from_utf8_lossy(&body);
     let rel = parse_manifest(&json, PUBLIC_KEY).ok_or("Thông tin bản mới không hợp lệ hoặc sai chữ ký, đã bỏ qua.")?;
     Ok(is_newer(&rel.version, env!("CARGO_PKG_VERSION")).then_some(rel))
