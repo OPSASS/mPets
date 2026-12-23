@@ -68,6 +68,12 @@ const manifest = signed(exe, file);
 
 // The macOS app is built on a Mac or by the release workflow: put its zip in dist/ to ship it too.
 const macZip = process.env.MPETS_MAC_ZIP ?? join(root, "dist", `MPets-v${version}-macos.zip`);
+if (!existsSync(macZip) && !process.env.MPETS_MAC_ZIP) {
+  // The release workflow attaches it to the GitHub release of the same tag.
+  try {
+    execSync(`gh release download v${version} --pattern "*-macos.zip" --dir "${dirname(macZip)}" --clobber`, { cwd: root, stdio: "ignore" });
+  } catch {}
+}
 const hasMac = existsSync(macZip);
 if (hasMac && statSync(macZip).size > MAX_ASSET) throw new Error(`${macZip} is over the ${MAX_ASSET} byte asset limit`);
 
