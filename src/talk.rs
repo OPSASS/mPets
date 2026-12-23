@@ -75,6 +75,16 @@ pub enum Topic {
     WalkDog,
     /// Make-up together with the friend.
     BeautyTogether,
+    /// Music: humming along to a soft song, a sad song, swaying, dancing, house with the lights.
+    MusicCalm,
+    SadSong,
+    MusicSway,
+    MusicDance,
+    MusicHouse,
+    /// Worn out from dancing.
+    DanceTired,
+    /// The music stopped after a good dance.
+    MusicOver,
 }
 
 /// What the user asked the pet to do in a chat message.
@@ -92,6 +102,7 @@ pub enum Act {
     Sit,
     Lie,
     Dress,
+    Dance,
 }
 
 /// Who is talking to whom.
@@ -273,6 +284,7 @@ const ACTS: &[Rule] = &[
     act(&["yoga"], &["Tập yoga thôi!"], Act::Exercise(Some(Exercise::Yoga))),
     act(&["chay bo"], &["Chạy bộ nào!"], Act::Exercise(Some(Exercise::Run))),
     act(&["nhay day"], &["Nhảy dây nè!"], Act::Exercise(Some(Exercise::Rope))),
+    act(&["nhay di", "nhay mua", "nhay nao", "quay di", "quay len", "nhay theo nhac", "lac lu"], &["Quẩy thôi! Nhìn {me} nè!", "Bật nhạc lên nào!"], Act::Dance),
     act(&["nang ta", "tap ta", "tap gym", "di gym"], &["Lên tạ thôi!"], Act::Exercise(Some(Exercise::Weights))),
     act(&["dap xe"], &["Đạp xe nào!"], Act::Exercise(Some(Exercise::Bike))),
     act(&["tap the duc", "tap the thao", "van dong di", "aerobic", "squat", "gian co"], &["Tập thể dục thôi!", "Vận động cho khỏe nào!"], Act::Exercise(None)),
@@ -562,6 +574,13 @@ fn lines(t: Topic) -> &'static [&'static str] {
         Date => &["Mình đi dạo nhé!", "Nắm tay nè~", "Hôm nay đẹp trời ghê!"],
         WalkDog => &["Đi dạo thôi nào!", "Đi chơi nào bé ơi!", "Đi từ từ thôi nha!"],
         BeautyTogether => &["Làm đẹp cùng nhau nào!", "Màu son này hợp không?", "Chụp chung một tấm nha!"],
+        MusicCalm => &["Hmm hmm~ bài này nghe nhẹ lòng ghê...", "La la... {me} ngân nga theo nè ♪", "Nhạc êm quá {u} ơi...", "Ư hừm hừm~ ♪"],
+        SadSong => &["Bài này buồn quá {u} ơi...", "Nghe mà muốn khóc luôn á...", "Hức... sao nhạc buồn vậy..."],
+        MusicSway => &["Nhạc hay nè, lắc lư theo thôi ♪", "{U} ơi, bài này bắt tai ghê!", "Gật gù gật gù~"],
+        MusicDance => &["Nhạc lên! Quẩy thôi {u} ơi!", "Không nhảy thì phí bài này lắm!", "Nhìn {me} nhảy nè {u}!", "Lên nhạc là phải lên đồ!"],
+        MusicHouse => &["Bật đèn lên! Bay thôi!", "Nhạc house đây rồi, quẩy tung nóc!", "Ánh đèn này đúng chất bar luôn!", "Nhún theo nhịp nào {u}!"],
+        DanceTired => &["Phù... mệt quá, {me} ngồi lắc lư thôi...", "Nhảy nhiều đói bụng ghê {u} ơi...", "Hết pin rồi, cho {me} nghỉ chút..."],
+        MusicOver => &["Hết nhạc rồi à? Vui ghê!", "Cảm ơn {u} đã bật nhạc cho {me}!", "Diễn xong! {U} vỗ tay cho {me} đi!"],
         Gift => &["Tặng {u} nè!", "{Me} có quà cho {u} đó!"],
         Greet => &[
             "Hi {u}!",
@@ -741,7 +760,8 @@ impl Talker {
         if self.persona.animal {
             use Topic::*;
             let sad = matches!(topic, Hungry | Dirty | Lonely | Crying | GameLose | Bored | Annoyed | Dislike);
-            let happy = matches!(topic, Happy | Reunion | Petted | Full | BathDone | Gift | GameWin | Yummy);
+            let sad = sad || matches!(topic, SadSong | DanceTired);
+            let happy = matches!(topic, Happy | Reunion | Petted | Full | BathDone | Gift | GameWin | Yummy | MusicSway | MusicDance | MusicHouse | MusicOver);
             return self.meow(rng, sad, happy);
         }
         let l = lines(topic);
@@ -997,6 +1017,8 @@ mod tests {
         let st = Status { hour: 9, minute: 5, day: 3, month: 12, weekday: 4, ..Default::default() };
         assert_eq!(t.reply("Đi ngủ đi em", &st, &mut rng).act, Some(Act::Sleep));
         assert_eq!(t.reply("tập yoga nhé", &st, &mut rng).act, Some(Act::Exercise(Some(Exercise::Yoga))));
+        assert_eq!(t.reply("nhảy đi em", &st, &mut rng).act, Some(Act::Dance));
+        assert_eq!(t.reply("nhảy dây nhé", &st, &mut rng).act, Some(Act::Exercise(Some(Exercise::Rope))));
         assert!(t.reply("Em dễ thương quá", &st, &mut rng).praised);
         assert!(t.reply("Mấy giờ rồi?", &st, &mut rng).text.contains("9 giờ 05"));
         assert!(t.reply("Em tên là gì?", &st, &mut rng).text.contains("Mi"));

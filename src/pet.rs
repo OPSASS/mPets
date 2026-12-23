@@ -1,4 +1,5 @@
 mod animal;
+mod dance;
 mod human;
 #[cfg(test)]
 mod sim_tests;
@@ -11,6 +12,7 @@ use crate::brain::{Behavior, Brain, Effort, Feel, Personality};
 use crate::character::{holds, Glyph, Key, DANGLE, ROLL, RUN, SIT_STYLES, WALK};
 use crate::games::{PetCmd, PetInfo};
 use crate::mischief::{GrabState, Mischief};
+use crate::music::{Beat, Groove};
 use crate::needs::{Needs, FOOD_PRICE};
 use crate::props::{MarkKind, Ball, BallKind, Bowl, CursorState, FakeCursor, Gift, Poop, Props, Wc};
 use crate::rng::Rng;
@@ -166,6 +168,8 @@ pub enum Activity {
     Beauty,
     /// Doing something with the other pet (see `Social`).
     Social,
+    /// Dancing, swaying or humming along to the music playing (see `dance`).
+    Dance,
 }
 
 /// What two pets do together.
@@ -275,6 +279,7 @@ pub enum State {
     Thinking,
     Sad,
     Crying,
+    Dancing,
 }
 
 /// Body area under the cursor (decides how the pet reacts to being touched).
@@ -714,6 +719,20 @@ pub struct Pet {
     fond_cd: f32,
     /// Seconds before a person may hum or whistle to itself again.
     hum_cd: f32,
+    /// The music playing on the computer, set by the app every tick.
+    pub music: Option<Beat>,
+    /// Style danced to without music (an ordered dance), and seconds before dancing again.
+    own_groove: Groove,
+    dance_cd: f32,
+    /// Pose of this beat, beats danced, where in the beat it was last tick.
+    dance_key: Option<Key>,
+    beat_n: u32,
+    beat_phase: f32,
+    dance_move: usize,
+    /// Seconds danced, and of silence since the music stopped.
+    dance_t: f32,
+    quiet_t: f32,
+    dance_said: bool,
     /// After a shaking: 1 dizzy, 2 sick, played once it is back on its feet.
     sick: u8,
     step_t: f32,
@@ -894,6 +913,16 @@ impl Pet {
             dizzy_t: 0.0,
             fond_cd: 10.0,
             hum_cd: 0.0,
+            music: None,
+            own_groove: Groove::Dance,
+            dance_cd: 0.0,
+            dance_key: None,
+            beat_n: 0,
+            beat_phase: 0.0,
+            dance_move: 0,
+            dance_t: 0.0,
+            quiet_t: 0.0,
+            dance_said: false,
             sick: 0,
             step_t: 0.0,
             waking: false,
@@ -1589,6 +1618,9 @@ impl Pet {
     }
 
     pub fn key(&self) -> Key {
+        if let (Activity::Dance, Mode::Act, Some(k)) = (self.activity, self.mode, self.dance_key) {
+            return k;
+        }
         let blink = self.blink < 0.15;
         let walk = WALK[(self.anim * 7.0 * self.pace.min(1.4)) as usize % 4];
         let run = RUN[(self.anim * 9.0) as usize % 2];
@@ -1809,6 +1841,7 @@ impl Pet {
             Activity::Game | Activity::Gaming => return State::Gaming,
             Activity::Exercise => return State::Exercising,
             Activity::Sleep => return if self.waking { State::WakingUp } else { State::Sleeping },
+            Activity::Dance => return State::Dancing,
             Activity::None => {}
         }
         if self.waking {
@@ -1837,6 +1870,9 @@ impl Pet {
         }
         if matches!(self.activity, Activity::Exercise | Activity::Ball) {
             return Effort::Heavy;
+        }
+        if self.activity == Activity::Dance {
+            return self.dance_effort();
         }
         match self.mode {
             Mode::Chase | Mode::Hunt | Mode::Grab | Mode::Climb | Mode::Kick | Mode::Crouch => Effort::Heavy,
@@ -2267,6 +2303,7 @@ impl Pet {
                 }
             }
             Activity::Bath | Activity::Game | Activity::Work | Activity::Sleep | Activity::Exercise | Activity::Gaming | Activity::Beauty | Activity::Social => {}
+            Activity::Dance => self.dance_key = None,
             Activity::Play => {
                 if let Some(g) = &mut props.gift {
                     if g.held {
@@ -3182,6 +3219,7 @@ impl Pet {
             }
         }
 
+        self.hear_music(dt, props, mis, rng);
         if self.activity != Activity::None && self.run_activity(dt, inp, world, props, mis, rng) {
             return;
         }
@@ -3777,6 +3815,7 @@ impl Pet {
             Activity::Play => self.do_play(dt, inp, world, props, rng),
             Activity::Beauty => self.do_beauty(dt, world, props, rng),
             Activity::Social => self.do_social(dt, world, props, mis, rng),
+            Activity::Dance => self.do_dance(dt, props, rng),
         }
         true
     }

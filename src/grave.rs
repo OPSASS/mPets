@@ -17,6 +17,10 @@ const DAY: f32 = 24.0 * 3600.0;
 /// A clean grave is buried in weeds after this long, and after `FATE_TIME` more either the pet
 /// digs itself out or the place turns into a little wilderness.
 const WEEDS_TIME: f32 = 3.0 * DAY;
+/// The first grass always comes up within this long, offerings or not, so a new grave soon
+/// shows life; only the growth after that is slowed by tending.
+const SPROUT_TIME: f32 = 3600.0;
+const SPROUT: f32 = 0.15;
 const FATE_TIME: f32 = DAY;
 const WILD_TIME: f32 = 2.0 * DAY;
 const INCENSE_TIME: u64 = 15 * 60;
@@ -134,6 +138,22 @@ fn file() -> PathBuf {
     crate::config::data_dir().join("graves.txt")
 }
 
+/// Weeds after `secs` more seconds of growth at pace `k`, and the seconds left over once they
+/// are full. Sprouting runs at its own pace, the pace only slows what grows after.
+fn grow(mut weeds: f32, mut secs: f32, k: f32) -> (f32, f32) {
+    if weeds < SPROUT {
+        let need = (SPROUT - weeds) / SPROUT * SPROUT_TIME;
+        if secs < need {
+            return (weeds + secs / SPROUT_TIME * SPROUT, 0.0);
+        }
+        secs -= need;
+        weeds = SPROUT;
+    }
+    let rate = k * (1.0 - SPROUT) / WEEDS_TIME;
+    let grown = weeds + secs * rate;
+    if grown < 1.0 { (grown, 0.0) } else { (1.0, (grown - 1.0) / rate) }
+}
+
 impl Grave {
     fn new(name: String, now: u64, seed: i32) -> Grave {
         Grave {
@@ -216,14 +236,12 @@ impl Grave {
     fn age(&mut self, secs: f32, tended: bool, dice: f32) -> bool {
         if self.fate == Fate::Open {
             // The empty hole slowly fills in and grows over.
-            self.weeds = (self.weeds + secs / WEEDS_TIME).min(1.0);
+            self.weeds = grow(self.weeds, secs, 1.0).0;
             return false;
         }
         // A grave with offerings on it is visited: weeds take their time.
-        let k = if tended { 0.4 } else { 1.0 };
-        let grown = self.weeds + secs * k / WEEDS_TIME;
-        self.weeds = grown.min(1.0);
-        let mut over = (grown - 1.0).max(0.0) * WEEDS_TIME / k;
+        let (weeds, mut over) = grow(self.weeds, secs, if tended { 0.4 } else { 1.0 });
+        self.weeds = weeds;
         if self.fate == Fate::None && self.weeds >= 1.0 {
             self.full_t += over;
             if self.full_t < FATE_TIME {
@@ -859,7 +877,7 @@ mod tests {
     fn weeds_take_over_and_then_fate_strikes() {
         let mut g = grave();
         assert!(!g.age(DAY, false, 0.0));
-        assert!((0.3..0.4).contains(&g.weeds) && g.fate == Fate::None);
+        assert!((0.4..0.45).contains(&g.weeds) && g.fate == Fate::None);
         g.age(2.5 * DAY, false, 0.0);
         assert!(g.weeds >= 1.0 && g.fate == Fate::None, "overgrown first");
         assert!(g.age(DAY, false, 0.2), "the pet digs itself out");
@@ -867,6 +885,17 @@ mod tests {
         let mut g = grave();
         assert!(!g.age(10.0 * DAY, false, 0.9));
         assert!(g.fate == Fate::Wild && g.wild >= 1.0, "away for long: a forest by now");
+    }
+
+    #[test]
+    fn grass_sprouts_soon_even_on_a_tended_grave() {
+        for tended in [false, true] {
+            let mut g = grave();
+            g.age(20.0 * 60.0, tended, 0.0);
+            assert!(g.weeds >= 0.05, "blades show within 20 minutes");
+            g.age(40.0 * 60.0, tended, 0.0);
+            assert!(g.weeds >= SPROUT && g.state() == "Cỏ bắt đầu mọc");
+        }
     }
 
     #[test]
@@ -882,7 +911,7 @@ mod tests {
         let (mut a, mut b) = (grave(), grave());
         a.age(DAY, true, 0.0);
         b.age(DAY, false, 0.0);
-        assert!(a.weeds < b.weeds * 0.5);
+        assert!(a.weeds - SPROUT < (b.weeds - SPROUT) * 0.5);
         let mut g = grave();
         g.age(10.0 * DAY, false, 0.9);
         g.trim(2.0);

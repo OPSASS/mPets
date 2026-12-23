@@ -1542,3 +1542,60 @@ fn time_spent_playing_together_makes_it_fonder() {
     s.run(60.0, |_, _, _, _| {});
     assert!(s.pet.brain.affection > 44.0, "{}", s.pet.brain.affection);
 }
+
+/// Music with its beat moving on in real time from `t`.
+fn tune(groove: Groove, t: f32) -> Beat {
+    Beat { groove, period: 0.5, phase: (t / 0.5).fract(), energy: 0.8 }
+}
+
+#[test]
+fn pets_dance_to_music_get_happier_and_hungrier_and_stop_when_it_ends() {
+    for human in [false, true] {
+        let mut s = Sim::new(human);
+        s.pet.brain.energy = 90.0;
+        s.pet.needs.mood = 50.0;
+        s.pet.needs.hunger = 10.0;
+        let mut poses: Vec<Key> = Vec::new();
+        s.run(40.0, |p, _, _, t| {
+            p.music = Some(tune(Groove::House, t));
+            if p.activity == Activity::Dance && !poses.contains(&p.key()) {
+                poses.push(p.key());
+            }
+        });
+        assert_eq!(s.pet.activity, Activity::Dance, "states: {:?}", s.states);
+        assert!(poses.len() >= 3, "dances with several moves: {poses:?}");
+        assert!(s.pet.needs.mood > 55.0, "dancing cheers it up: {}", s.pet.needs.mood);
+        // 40 s of the usual hunger is under 1 point; house music burns about three times that.
+        assert!(s.pet.needs.hunger > 10.0 + 1.5, "hungry sooner: {}", s.pet.needs.hunger);
+        s.run(10.0, |p, _, _, _| p.music = None);
+        assert_ne!(s.pet.activity, Activity::Dance, "stops a while after the music ends");
+        assert_eq!(s.pet.sink_to, 0.0);
+    }
+}
+
+#[test]
+fn a_tired_pet_only_sways_and_a_sad_song_is_hummed_sitting() {
+    let mut s = Sim::new(false);
+    s.pet.brain.energy = 90.0;
+    s.run(15.0, |p, _, _, t| p.music = Some(tune(Groove::Calm, t)));
+    assert_eq!(s.pet.activity, Activity::Dance, "states: {:?}", s.states);
+    assert!(matches!(s.pet.key(), Key::SitSway0 | Key::SitSway1 | Key::SitBlink | Key::Loaf | Key::LoafBlink), "{:?}", s.pet.key());
+    assert!(s.pet.effort() == Effort::Rest);
+    s.pet.brain.energy = 12.0;
+    s.run(2.0, |p, _, _, t| p.music = Some(tune(Groove::Dance, t)));
+    assert_eq!(s.pet.groove(), Groove::Calm, "too tired to dance");
+    s.pet.brain.energy = 5.0;
+    s.run(2.0, |p, _, _, t| p.music = Some(tune(Groove::Dance, t)));
+    assert_ne!(s.pet.activity, Activity::Dance, "worn out");
+}
+
+#[test]
+fn an_ordered_dance_without_music_ends_by_itself() {
+    let mut s = Sim::new(true);
+    s.pet.brain.energy = 90.0;
+    s.pet.start_dance(&mut s.props, &mut s.mis, &mut s.rng);
+    s.watch = Some(Activity::Dance);
+    s.run(40.0, |_, _, _, _| {});
+    assert!(s.states.contains(&State::Dancing));
+    s.finished();
+}

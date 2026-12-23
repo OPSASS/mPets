@@ -59,6 +59,11 @@ impl Needs {
         false
     }
 
+    /// Hunger on top of the usual, `k` times its rate: hard play burns food.
+    pub fn burn(&mut self, dt: f32, k: f32) {
+        self.hunger = (self.hunger + dt * self.speed * HUNGER_RATE * k).min(100.0);
+    }
+
     pub fn bump(&mut self, d: f32) {
         self.mood = (self.mood + d).clamp(0.0, 100.0);
     }

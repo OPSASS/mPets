@@ -49,6 +49,9 @@ mod voxel;
 mod world;
 mod ws;
 mod parrot;
+mod music;
+mod disco;
+mod party;
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -224,6 +227,7 @@ fn state_name(s: State) -> &'static str {
         State::Thinking => "suy nghĩ",
         State::Sad => "buồn",
         State::Crying => "khóc",
+        State::Dancing => "nhảy múa",
     }
 }
 
@@ -267,6 +271,11 @@ mod cmd {
     pub const HOME_TOGGLE: u32 = 230;
     pub const GYM_TOGGLE: u32 = 231;
     pub const MIC_TOGGLE: u32 = 232;
+    pub const DANCE: u32 = 233;
+    pub const DANCE_TOGGLE: u32 = 234;
+    pub const BEAMS: u32 = 235;
+    pub const DISCO0: u32 = 236;
+    pub const DISCO_LAST: u32 = 238;
     pub const FRIEND0: u32 = 190;
     pub const FRIEND_LAST: u32 = 196;
     pub const SHOP: u32 = 126;
@@ -501,6 +510,10 @@ struct App {
     /// The tank has taken the pet's place (follows `cfg.tank_pet`).
     tank_main: bool,
     graves: grave::Graves,
+    /// Listens to the music the computer plays.
+    music: music::Music,
+    /// The mirror ball and its lights, for party music.
+    disco: disco::Disco,
 }
 
 /// Bedside hours: inside [sleep, wake) wrapping around midnight.
@@ -998,6 +1011,8 @@ impl App {
             tank: aquarium::Tank::load(offline),
             tank_main: false,
             graves: grave::Graves::load(),
+            music: music::Music::new(),
+            disco: disco::Disco::new(),
         };
         app.tray.set_tip(&app.tray_tip());
         if std::mem::take(&mut app.cfg.reborn) && !app.cfg.no_pet() {
@@ -1753,6 +1768,7 @@ impl App {
             Act::Sit => self.pet.command_pose(Mode::Sit, props, mis),
             Act::Lie => self.pet.command_pose(Mode::Lie, props, mis),
             Act::Dress => self.change_outfit(),
+            Act::Dance => self.pet.start_dance(props, mis, &mut self.rng),
             _ => {}
         }
     }
@@ -1890,7 +1906,7 @@ impl App {
         }
         let own = if self.cfg.no_pet() { 0.5 } else { self.pet.interval() };
         let mut iv = own.min(self.props.interval()).min(self.mis.interval());
-        iv = iv.min(self.tank.interval(win::input_idle_secs())).min(self.graves.interval());
+        iv = iv.min(self.tank.interval(win::input_idle_secs())).min(self.graves.interval()).min(self.disco.interval());
         // The second pet runs on the same loop: it must not be held to the main pet's pace.
         if let Some(f) = &self.friend {
             iv = iv.min(f.pet.interval()).min(f.props.interval());
@@ -1928,7 +1944,7 @@ impl App {
 
     fn handle(&mut self, ev: Ev) {
         let c = win::cursor();
-        if self.place_event(&ev, c) {
+        if self.place_event(&ev, c) || self.disco_event(&ev) {
             return;
         }
         let now = self.now();
@@ -2643,6 +2659,7 @@ impl App {
                 self.hide_mirrors();
                 self.pet_shown = !fs && alive;
                 if fs {
+                    self.disco.clear();
                     self.prop_views.clear();
                     self.grab_views.clear();
                     self.bubble = None;
@@ -2679,6 +2696,7 @@ impl App {
             self.save_t = 60.0;
             self.save();
         }
+        self.party_tick(dt);
         if self.cfg.no_pet() {
             self.tick_dead(dt);
             return;
@@ -3189,6 +3207,7 @@ impl App {
     /// props in front of it (desk, tub, blanket...), stinky-cursor flies, the bubble menu.
     fn restack(&mut self) {
         self.night.lower();
+        self.disco.raise();
         // Furniture stands behind everything else.
         for f in &self.furniture {
             f.raise();
@@ -3392,6 +3411,7 @@ impl App {
                 item(cmd::GROUP_GAMES, Icon::Rows(bubble::ICON_PAD), true, 0xFFFF_7EB6),
                 item(cmd::THROW_BALL, Icon::Rows(props::BALL), true, 0xFFF4_A259),
                 item(cmd::BEAUTY, Icon::Rows(bubble::ICON_MIRROR), true, busy(Activity::Beauty, 0xFFFF_7EB6)),
+                item(cmd::DANCE, Icon::Rows(party::ICON_NOTE), true, busy(Activity::Dance, 0xFFB4_5CFF)),
                 item(cmd::GROUP_PUZZLE, Icon::Rows(bubble::ICON_PUZZLE), self.in_room(), if self.net.puzzle.is_some() { 0xFFFF_B703 } else { 0xFF5A_A9E6 }),
                 item(net::LAN_DRAW, Icon::Rows(bubble::ICON_PENCIL), self.in_room(), if self.net.drawing() { 0xFFFF_B703 } else { 0xFFFF_8FAB }),
                 item(cmd::GROUP_TRICKS, Icon::Rows(bubble::ICON_HAND), true, 0xFFF4_A259),
@@ -3402,6 +3422,7 @@ impl App {
                 item(cmd::THROW_BALL, Icon::Rows(props::BALL), true, 0xFFF4_A259),
                 item(cmd::TOY_MOUSE, Icon::Rows(props::TOY_MOUSE), !p.human, 0xFF9A_A0A6),
                 item(cmd::LASER, Icon::Rows(props::LASER_PEN), !p.human, 0xFFFF_4D6D),
+                item(cmd::DANCE, Icon::Rows(party::ICON_NOTE), true, busy(Activity::Dance, 0xFFB4_5CFF)),
                 item(cmd::GROUP_PUZZLE, Icon::Rows(bubble::ICON_PUZZLE), self.in_room(), if self.net.puzzle.is_some() { 0xFFFF_B703 } else { 0xFF5A_A9E6 }),
                 item(net::LAN_DRAW, Icon::Rows(bubble::ICON_PENCIL), self.in_room(), if self.net.drawing() { 0xFFFF_B703 } else { 0xFFFF_8FAB }),
                 item(cmd::GROUP_TRICKS, Icon::Rows(bubble::ICON_PAW), true, 0xFFF4_A259),
@@ -3587,6 +3608,8 @@ impl App {
             cmd::GAMING => "Pet tự chơi game trên máy cầm tay",
             cmd::GROUP_GAMES => "Trò chơi: cầu lông, xếp gạch, bắn máy bay, chạy",
             cmd::THROW_BALL => "Ném bóng cho pet nhặt",
+            cmd::DANCE if self.pet.activity == Activity::Dance => "Thôi nhảy",
+            cmd::DANCE => "Nhảy múa, có nhạc thì nhảy theo nhạc",
             cmd::BEAUTY => "Làm đẹp",
             cmd::GROUP_TRICKS => "Trò nghịch và cử chỉ",
             cmd::TOY_MOUSE => "Thả chuột đồ chơi",
@@ -3671,6 +3694,8 @@ impl App {
                 self.pet.start_exercise(Exercise::ALL[i], props, mis);
             }
             cmd::THROW_BALL => self.pet.throw_ball(win::cursor(), props, mis, &mut self.rng),
+            cmd::DANCE if self.pet.activity == Activity::Dance => self.pet.end_activity(props, mis),
+            cmd::DANCE => self.pet.start_dance(props, mis, &mut self.rng),
             cmd::COVER => self.pet.want_stunt(pet::Stunt::Cover, props, mis),
             cmd::FLOWERS => self.pet.want_stunt(pet::Stunt::Flowers, props, mis),
             cmd::THROW_POOP => self.pet.want_stunt(pet::Stunt::Throw, props, mis),
@@ -3822,6 +3847,7 @@ impl App {
             Item::Cmd(cmd::VOL0 + 3, "Rất to", vol > 75),
         ];
         let mut sound = sound;
+        sound.extend(self.music_items());
         if self.is_parrot() {
             sound.extend([Item::Sep, Item::Cmd(cmd::MIC_TOGGLE, "Vẹt nhại tiếng", self.cfg.mic == Some(true))]);
         }
@@ -4065,6 +4091,7 @@ impl App {
                 self.sync_furniture();
                 self.save();
             }
+            cmd::DANCE_TOGGLE | cmd::BEAMS | cmd::DISCO0..=cmd::DISCO_LAST => self.music_setting(id),
             cmd::MIC_TOGGLE => {
                 self.cfg.mic = Some(self.cfg.mic != Some(true));
                 self.mic_warned = false;

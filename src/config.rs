@@ -68,6 +68,12 @@ pub struct Config {
     pub volume: u32,
     /// Dim the screen while the pet sleeps in bed.
     pub night: bool,
+    /// The pet listens to the music the computer plays and dances to it.
+    pub dance: bool,
+    /// When the disco ball comes down: 0 never, 1 for house, 2 for any dance music.
+    pub disco: u8,
+    /// The disco ball throws colored beams and spots over the screen.
+    pub beams: bool,
 
     /// The pet was set up in the creation dialog (shown once).
     pub created: bool,
@@ -187,6 +193,9 @@ impl Default for Config {
             sound: false,
             volume: 50,
             night: true,
+            dance: true,
+            disco: 1,
+            beams: true,
             created: false,
             name: String::new(),
             female: false,
@@ -290,6 +299,9 @@ impl Config {
                 "sound" => cfg.sound = v == "1",
                 "volume" => cfg.volume = v.parse::<u32>().unwrap_or(50).min(100),
                 "night" => cfg.night = v != "0",
+                "dance" => cfg.dance = v != "0",
+                "disco" => cfg.disco = v.parse::<u8>().unwrap_or(1).min(2),
+                "beams" => cfg.beams = v != "0",
                 "created" => cfg.created = v == "1",
                 "name" => cfg.name = clean(v),
                 "female" => cfg.female = v == "1",
@@ -379,6 +391,9 @@ impl Config {
             format!("sound={}", self.sound as u8),
             format!("volume={}", self.volume),
             format!("night={}", self.night as u8),
+            format!("dance={}", self.dance as u8),
+            format!("disco={}", self.disco),
+            format!("beams={}", self.beams as u8),
             format!("created={}", self.created as u8),
             format!("name={}", clean(&self.name)),
             format!("female={}", self.female as u8),

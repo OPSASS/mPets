@@ -68,6 +68,8 @@ Khi bạn để yên, pet tự sống cuộc đời của nó:
 
 **Đồ của pet**: mỗi thú cưng có một chỗ ở và một khu vui chơi riêng nằm trên màn hình (mèo có ổ mèo và trụ leo, chó có nhà chó và bục nhảy, thỏ có chuồng thỏ và lâu đài gỗ...). Pet về ổ của mình để ngủ, và thỉnh thoảng tự trèo lên khu vui chơi, nhảy từng bục lên đỉnh, nằm nghỉ trên đó rồi nhảy xuống. Bấm vào ổ để cho pet đi ngủ, bấm vào khu vui chơi để pet ra chơi. Kéo để đặt chúng ở chỗ khác. Bật tắt trong **Cài đặt > Đồ của pet**.
 
+**Nhảy theo nhạc**: khi máy tính phát nhạc (Spotify, YouTube, trình phát bất kỳ), pet nghe ra loại nhạc và nhảy theo đúng nhịp. Nhạc buồn, nhạc nhẹ thì pet ngồi lắc lư, ngân nga, có khi rơi nước mắt. Nhạc vừa phải thì gật gù, đung đưa. Nhạc sôi động thì nhảy, nhún, xoay người, bật nhảy. Nhạc house thì nhún theo phách, lắc vai, bước trượt ngang, và một **quả cầu disco** thả xuống từ mép trên màn hình, xoay lấp lánh, chiếu tia đèn nhiều màu như trong bar. Bấm vào quả cầu để bật tắt đèn chiếu. Nhảy làm pet vui lên, hết chán, nhưng đói nhanh hơn và mau mệt. Mệt thì pet chỉ ngồi lắc lư, kiệt sức thì nghỉ hẳn. Hết nhạc pet cúi chào. Bạn cũng có thể bảo pet nhảy trong nhóm **Vui chơi** hoặc gõ "nhảy đi" khi trò chuyện. Pet chỉ nghe âm thanh máy đang phát, không dùng micro. Bật tắt trong **Cài đặt > Âm thanh**: Nhảy theo nhạc, Quả cầu disco (tắt, khi nghe nhạc house, khi nghe nhạc sôi động), Đèn chiếu của quả cầu.
+
 Việc do bạn giao (bấm trong menu) thì pet làm tới nơi tới chốn: đi ngủ thì ngủ tới khi đầy vạch năng lượng, làm việc, chơi game, tập thể dục, làm đẹp thì làm tới khi đói hoặc kiệt sức, ngồi, nằm, nằm dài, năn nỉ, quay lưng, ngồi góc thì giữ nguyên tới khi đói. Bấm vào pet không làm pet bỏ dở. Chỉ khi bạn kéo pet ra chỗ khác (hoặc bấm lại đúng việc đó trong menu) pet mới dừng.
 
 ## Chơi với pet
@@ -106,7 +108,7 @@ Pet đói 100% thêm khoảng 3 giờ khi bạn đang dùng máy mà không cho 
 
 Pet chết thì để lại một ngôi mộ ở cạnh dưới màn hình, kéo sang trái phải được. Bấm chuột phải vào mộ để mở bong bóng:
 
-- **Thắp hương** (linh hồn pet hiện về), **đặt hoa**, **cúng cơm**. Có hương hoa thì cỏ mọc chậm lại.
+- **Thắp hương** (linh hồn pet hiện về), **đặt hoa**, **cúng cơm**. Mầm cỏ nhú lên ngay trong giờ đầu, có hương hoa thì cỏ mọc um tùm chậm hơn.
 - **Dọn sạch mộ**, hoặc cầm **liềm** rồi kéo qua cỏ để cắt.
 - **Hồi sinh** bằng 50 xu, hoặc **nuôi pet mới** và giữ lại ngôi mộ.
 
