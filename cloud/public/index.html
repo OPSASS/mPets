@@ -69,6 +69,9 @@
   .btn:active { transform: translate(6px, 6px); box-shadow: 0 0 0 var(--ink); }
   .btn[aria-disabled="true"] { background: var(--soft); pointer-events: none; }
   .btn svg { width: 26px; height: 26px; }
+  .btns { display: flex; flex-wrap: wrap; gap: 16px; align-items: center; }
+  .btn.alt { background: var(--sky); color: var(--ink); font-size: 17px; padding: 11px 20px; }
+  .btn.alt svg { width: 22px; height: 22px; }
   .meta { margin-top: 14px; font-size: 14px; color: var(--soft); }
   .meta b { color: var(--ink); }
   .notes { margin-top: 10px; font-size: 15px; background: var(--cream); border: 3px dashed var(--ink); padding: 8px 12px; display: none; white-space: pre-line; }
@@ -103,14 +106,15 @@
     <div class="body hero">
       <img src="/logo.png" alt="Logo MPets, chú mèo cam pixel" width="200" height="200">
       <div>
-        <h1>Thú cưng trên <span>màn hình</span> của&nbsp;bạn</h1>
+        <h1>Thú cưng trên <span>màn hình</span></h1>
         <p class="lead">Miễn phí, siêu nhẹ, không cần cài.</p>
-        <a class="btn" id="download" href="#" aria-disabled="true">
-          <svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M0 2.2 6.5 1.3v6.2H0zm7.3-1L16 0v7.5H7.3zM0 8.3h6.5v6.3L0 13.7zm7.3 0H16V16l-8.7-1.2z"/></svg>
-          <span id="label">Đang lấy bản mới nhất</span>
-        </a>
+        <div class="btns" id="btns">
+          <a class="btn" id="download" href="#" aria-disabled="true">
+            <svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M0 2.2 6.5 1.3v6.2H0zm7.3-1L16 0v7.5H7.3zM0 8.3h6.5v6.3L0 13.7zm7.3 0H16V16l-8.7-1.2z"/></svg>
+            <span id="label">Đang lấy bản mới nhất</span>
+          </a>
+        </div>
         <div class="meta" id="meta">Windows 10, 11.</div>
-        <div class="meta" id="other" hidden></div>
         <div class="notes" id="notes"></div>
       </div>
     </div>
@@ -167,48 +171,69 @@
   const fmtSize = (n) => (n / 1048576).toFixed(1) + " MB";
   const fmtDate = (s) => new Date(s).toLocaleDateString("vi-VN", { day: "numeric", month: "numeric", year: "numeric" });
   const get = (f) => fetch("/update/" + f, { cache: "no-store" }).then((r) => (r.ok ? r.json() : null)).catch(() => null);
+  const ICONS = {
+    win: '<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M0 2.2 6.5 1.3v6.2H0zm7.3-1L16 0v7.5H7.3zM0 8.3h6.5v6.3L0 13.7zm7.3 0H16V16l-8.7-1.2z"/></svg>',
+    mac: '<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M2 1h12a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1H9.5l.5 2h2v1H4v-1h2l.5-2H2a1 1 0 0 1-1-1V2a1 1 0 0 1 1-1zm0 1.5V10h12V2.5z"/></svg>',
+  };
+  /** Shows the install steps for Windows or for a Mac. */
+  const showGuide = (mac) => {
+    for (const id of ["steps-win", "tip-win"]) document.getElementById(id).hidden = mac;
+    for (const id of ["steps-mac", "tip-mac"]) document.getElementById(id).hidden = !mac;
+  };
   const onMac = /Mac/.test(navigator.platform || navigator.userAgent);
   const systems = {
-    win: { name: "Windows", needs: "Windows 10, 11.", save: "mpets.exe" },
-    mac: { name: "macOS", needs: "macOS 11 trở lên, chip Apple hoặc Intel.", save: "MPets-macos.zip" },
+    win: { name: "Windows", needs: "Windows 10, 11.", save: "mpets.exe", file: "latest.json" },
+    arm: { name: "Mac chip Apple", needs: "macOS 11 trở lên, máy chip Apple (M1 trở lên).", save: "MPets-macos-arm64.zip", file: "latest-macos-arm64.json" },
+    intel: { name: "Mac chip Intel", needs: "macOS 11 trở lên, máy chip Intel.", save: "MPets-macos-x64.zip", file: "latest-macos-x64.json" },
   };
-  Promise.all([get("latest.json"), get("latest-macos.json")]).then(([win, mac]) => {
-    const builds = { win, mac };
-    const main = onMac && mac ? "mac" : win ? "win" : mac ? "mac" : null;
+  const keys = Object.keys(systems);
+  // Until the Mac apps are published here, a test build shared on Google Drive.
+  const driveMac = { url: "https://drive.google.com/file/d/1WCvAC2cXvi8OSTNEWceSEoSYF2reWjkO/view?usp=sharing", version: "0.5.3" };
+  systems.drive = { name: "Mac", needs: "macOS 11 trở lên, chip Apple hoặc Intel. Tải từ Google Drive." };
+  Promise.all(keys.map((k) => get(systems[k].file))).then((found) => {
+    const builds = Object.fromEntries(keys.map((k, i) => [k, found[i]]));
+    if (!builds.arm && !builds.intel) builds.drive = driveMac;
+    const order = onMac ? ["arm", "intel", "drive", "win"] : ["win", "arm", "intel", "drive"];
+    const main = order.find((k) => builds[k]);
     if (!main) {
       document.getElementById("label").textContent = "Chưa có bản để tải";
       return;
     }
     const m = builds[main];
     const sys = systems[main];
+    const mac = main !== "win";
     const a = document.getElementById("download");
-    a.href = "/update/" + encodeURIComponent(m.file);
-    a.setAttribute("download", sys.save);
+    a.href = m.url || "/update/" + encodeURIComponent(m.file);
+    if (m.url) a.target = "_blank";
+    else a.setAttribute("download", sys.save);
     a.removeAttribute("aria-disabled");
-    if (main === "mac") a.querySelector("svg").style.display = "none";
+    if (mac) a.querySelector("svg").outerHTML = ICONS.mac;
     document.getElementById("label").textContent = "Tải cho " + sys.name + " v" + m.version;
-    document.getElementById("meta").innerHTML =
-      sys.needs + " <b>" + fmtSize(+m.size) + "</b>" + (m.date ? ", " + fmtDate(m.date) : "") + ".";
-    const alt = main === "mac" ? "win" : "mac";
-    if (builds[alt]) {
-      const o = document.getElementById("other");
+    document.getElementById("meta").innerHTML = m.size
+      ? sys.needs + " <b>" + fmtSize(+m.size) + "</b>" + (m.date ? ", " + fmtDate(m.date) : "") + "."
+      : sys.needs;
+    const others = order.filter((k) => k !== main && builds[k]);
+    for (const k of others) {
+      const b = builds[k];
       const link = document.createElement("a");
-      link.href = "/update/" + encodeURIComponent(builds[alt].file);
-      link.setAttribute("download", systems[alt].save);
-      link.textContent = "Tải cho " + systems[alt].name;
-      o.append("Dùng máy khác? ", link);
-      o.hidden = false;
+      link.className = "btn alt";
+      link.href = b.url || "/update/" + encodeURIComponent(b.file);
+      if (b.url) link.target = "_blank";
+      else link.setAttribute("download", systems[k].save);
+      link.innerHTML = (k === "win" ? ICONS.win : ICONS.mac) + "<span></span>";
+      link.querySelector("span").textContent = "Tải cho " + systems[k].name;
+      link.addEventListener("click", () => showGuide(k !== "win"));
+      document.getElementById("btns").append(link);
     }
-    if (main === "mac") {
-      for (const id of ["steps-win", "tip-win"]) document.getElementById(id).hidden = true;
-      for (const id of ["steps-mac", "tip-mac"]) document.getElementById(id).hidden = false;
-    }
+    showGuide(mac);
+    a.addEventListener("click", () => showGuide(mac));
     if (m.notes) {
       const n = document.getElementById("notes");
       n.textContent = "Mới: " + m.notes;
       n.style.display = "block";
     }
     const sha = document.getElementById("sha");
+    if (!m.sha256) return;
     sha.append("SHA-256: ");
     const c = document.createElement("code");
     c.textContent = m.sha256;

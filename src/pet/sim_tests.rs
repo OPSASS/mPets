@@ -764,7 +764,10 @@ fn the_pet_carries_the_pointer_off_and_chases_it_when_taken_back() {
     // The user takes it back to a spot on the floor: the pet runs over and grabs it again.
     s.pet.cursor_snatched(&mut s.props);
     assert!(s.props.cursor.is_none(), "lets go");
-    s.inp.cursor = (s.pet.x - 260.0, floor_y - 20.0);
+    // Toward the side with room: on a small screen the pet may stand near an edge.
+    let floor = s.world.surfaces.iter().find(|f| f.hwnd == 0).copied().expect("a monitor");
+    let dx = if s.pet.x - floor.left as f32 > floor.right as f32 - s.pet.x { -260.0 } else { 260.0 };
+    s.inp.cursor = (s.pet.x + dx, floor_y - 20.0);
     let mut regrab = false;
     s.run(CHASE_BACK, |_, props, _, _| regrab |= held(props));
     assert!(regrab, "catches the pointer again");

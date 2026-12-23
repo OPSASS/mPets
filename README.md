@@ -8,9 +8,11 @@ Tải `mpets.exe` mới nhất ở [trang tải MPets](https://mpets.pages.dev/)
 
 ### macOS
 
-Bản macOS đang thử nghiệm, chạy trên macOS 11 trở lên, cả máy chip Apple lẫn chip Intel.
+Bản macOS đang thử nghiệm, chạy trên macOS 11 trở lên. Có hai bản: một cho máy chip Apple (M1 trở lên) và một cho máy chip Intel. Không rõ máy mình dùng chip gì thì bấm vào biểu tượng Apple ở góc trái màn hình, chọn **Giới thiệu về máy Mac này** và xem dòng **Chip** hoặc **Bộ xử lý**.
 
-1. Mở [trang tải MPets](https://mpets.pages.dev/) trên máy Mac và tải file zip (hoặc tải `MPets-vX.Y.Z-macos.zip` ở [trang phát hành](https://github.com/OPSASS/mPets/releases)), giải nén rồi kéo **MPets** vào thư mục **Ứng dụng** (Applications).
+Trong lúc chờ bản chính thức lên trang tải, bạn tải bản thử nghiệm [MPets-v0.5.3-macos.zip ở Google Drive](https://drive.google.com/file/d/1WCvAC2cXvi8OSTNEWceSEoSYF2reWjkO/view?usp=sharing). Bản này chạy trên cả máy chip Apple lẫn chip Intel. Sau khi tải, làm từ bước giải nén ở dưới.
+
+1. Mở [trang tải MPets](https://mpets.pages.dev/) trên máy Mac và tải file zip đúng loại chip (hoặc tải `MPets-vX.Y.Z-macos-arm64.zip` cho chip Apple, `MPets-vX.Y.Z-macos-x64.zip` cho chip Intel ở [trang phát hành](https://github.com/OPSASS/mPets/releases)), giải nén rồi kéo **MPets** vào thư mục **Ứng dụng** (Applications).
 2. Lần đầu mở, nếu macOS báo không mở được vì không xác minh được nhà phát triển: bấm chuột phải vào MPets, chọn **Mở** rồi chọn **Mở** lần nữa. Nếu vẫn bị chặn, vào **Cài đặt hệ thống > Quyền riêng tư & Bảo mật** và bấm **Vẫn mở**.
 3. MPets không có biểu tượng ở Dock. Biểu tượng của app nằm trên thanh menu ở góc trên bên phải màn hình.
 
