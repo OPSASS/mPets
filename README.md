@@ -230,7 +230,7 @@ above, contact [CONTACT EMAIL].
 
 ## Tác giả
 
-Tạo bởi [MinhPN](https://github.com/OPSASS).
+Tạo bởi [OPSASS](https://github.com/OPSASS).
 
 ## Buy me a coffee
 

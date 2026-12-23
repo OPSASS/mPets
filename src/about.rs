@@ -376,7 +376,7 @@ impl Ui {
         self.text("×", W - 18, 6, self.bold, INK);
         self.text(&format!("Pet nhỏ sống trên màn hình · v{}", env!("CARGO_PKG_VERSION")), 12 + DX, 44, self.font, SOFT);
         self.text("Tạo bởi", 12 + DX, LINK.1 + 3, self.font, INK);
-        self.text_center("MinhPN · GitHub", (LINK.0, LINK.1, LINK.2 - 10, LINK.3 - 2), self.bold, INK);
+        self.text_center("OPSASS · GitHub", (LINK.0, LINK.1, LINK.2 - 10, LINK.3 - 2), self.bold, INK);
         self.text(coffee, cup_x + 17, 80, self.bold, INK);
         self.text(OWNER, BANK_LOGO.0 + BANK_LOGO.2 + 5, CARD.1 + 4, self.bold, INK);
         self.text(ACCOUNT, BANK_LOGO.0 + BANK_LOGO.2 + 5, CARD.1 + 17, self.font, SOFT);
@@ -628,7 +628,7 @@ mod tests {
     #[test]
     fn copyright_comes_from_the_license_header() {
         let c = copyright();
-        assert!(c.starts_with("© 2026") && c.ends_with(" MinhPN"), "{c}");
+        assert!(c.starts_with("© 2026") && c.ends_with(" OPSASS"), "{c}");
         assert!(!c.contains("All rights"), "{c}");
     }
 

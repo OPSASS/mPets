@@ -1,6 +1,6 @@
 name: License year
 
-# Keeps "Copyright (c) <first year>-<current year> MinhPN" in LICENSE up to date.
+# Keeps "Copyright (c) <first year>-<current year> OPSASS" in LICENSE up to date.
 on:
   schedule:
     - cron: "0 1 1 1 *"
@@ -17,7 +17,7 @@ jobs:
       - name: Update copyright year
         run: |
           year=$(date -u +%Y)
-          sed -i -E "s/^Copyright \(c\) ([0-9]{4})(-[0-9]{4})? MinhPN\./Copyright (c) \1-${year} MinhPN./; s/^Copyright \(c\) (${year})-${year} MinhPN\./Copyright (c) \1 MinhPN./" LICENSE
+          sed -i -E "s/^Copyright \(c\) ([0-9]{4})(-[0-9]{4})? OPSASS\./Copyright (c) \1-${year} OPSASS./; s/^Copyright \(c\) (${year})-${year} OPSASS\./Copyright (c) \1 OPSASS./" LICENSE
           head -n 5 LICENSE
       - name: Commit
         run: |
