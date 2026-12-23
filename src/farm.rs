@@ -4,7 +4,7 @@ mod view;
 
 use std::path::PathBuf;
 
-use windows_sys::Win32::Foundation::RECT;
+use crate::win::RECT;
 
 use crate::cells::Cells;
 use crate::music::{Beat, Groove};

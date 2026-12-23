@@ -1,16 +1,6 @@
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver};
 
-use windows_sys::Win32::Networking::WinHttp::{
-    WinHttpCloseHandle, WinHttpConnect, WinHttpOpen, WinHttpOpenRequest, WinHttpQueryHeaders, WinHttpReadData,
-    WinHttpReceiveResponse, WinHttpSendRequest, WinHttpSetTimeouts, WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_FLAG_SECURE,
-    WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_QUERY_STATUS_CODE,
-};
-use windows_sys::Win32::Security::Cryptography::{
-    BCryptDestroyKey, BCryptHash, BCryptImportKeyPair, BCryptVerifySignature, BCRYPT_ECCKEY_BLOB, BCRYPT_ECCPUBLIC_BLOB,
-    BCRYPT_ECDSA_P256_ALG_HANDLE, BCRYPT_ECDSA_PUBLIC_P256_MAGIC, BCRYPT_KEY_HANDLE, BCRYPT_SHA256_ALG_HANDLE,
-};
-
 use crate::win;
 
 /// Where new versions are published (`npm run release` in `cloud/`): `latest.json` and the executable.
@@ -20,6 +10,8 @@ const UPDATE_URL: &str = "https://mpets.pages.dev/update/";
 const PUBLIC_KEY: &str = "81df8f3d035cd0eb4f327cca6e66fa2e3b4d3421065180203f7a45045b40cc9b9986be3533f9086c4c843d0393bc30761923702bf4afa65e5376b03481304885";
 /// Command-line flag given to the new process after an update.
 pub const UPDATED_FLAG: &str = "--updated";
+/// The signed description of the newest release for this platform.
+const MANIFEST: &str = if cfg!(windows) { "latest.json" } else { "latest-macos.json" };
 /// Downloads larger than this are refused.
 const MAX_BYTES: usize = 64 << 20;
 
@@ -180,21 +172,7 @@ fn verify(key_hex: &str, hash: &[u8; 32], sig: &[u8]) -> bool {
     if sig.len() != 64 {
         return false;
     }
-    let head = BCRYPT_ECCKEY_BLOB { dwMagic: BCRYPT_ECDSA_PUBLIC_P256_MAGIC, cbKey: 32 };
-    let mut blob = Vec::with_capacity(8 + 64);
-    blob.extend_from_slice(&head.dwMagic.to_le_bytes());
-    blob.extend_from_slice(&head.cbKey.to_le_bytes());
-    blob.extend_from_slice(&xy);
-    let mut key: BCRYPT_KEY_HANDLE = std::ptr::null_mut();
-    // SAFETY: the blob is a well-formed ECC public key blob; the key handle is destroyed below.
-    unsafe {
-        if BCryptImportKeyPair(BCRYPT_ECDSA_P256_ALG_HANDLE, std::ptr::null_mut(), BCRYPT_ECCPUBLIC_BLOB, &mut key, blob.as_ptr(), blob.len() as u32, 0) != 0 {
-            return false;
-        }
-        let ok = BCryptVerifySignature(key, std::ptr::null(), hash.as_ptr(), 32, sig.as_ptr(), 64, 0) == 0;
-        BCryptDestroyKey(key);
-        ok
-    }
+    win::verify_p256(&xy, hash, sig)
 }
 
 /// Reads `latest.json`; None when a field is missing or the signature by `key_hex` does not hold.
@@ -215,18 +193,13 @@ fn parse_manifest(json: &str, key_hex: &str) -> Option<Release> {
 
 /// The newest release if it is newer than this build.
 fn fetch_latest() -> Result<Option<Release>, String> {
-    let body = http_get(&format!("{UPDATE_URL}latest.json"))?;
+    let body = http_get(&format!("{UPDATE_URL}{MANIFEST}"))?;
     let json = String::from_utf8_lossy(&body);
     let rel = parse_manifest(&json, PUBLIC_KEY).ok_or("Thông tin bản mới không hợp lệ hoặc sai chữ ký, đã bỏ qua.")?;
     Ok(is_newer(&rel.version, env!("CARGO_PKG_VERSION")).then_some(rel))
 }
 
-pub(crate) fn sha256(data: &[u8]) -> Option<[u8; 32]> {
-    let mut out = [0u8; 32];
-    // SAFETY: the SHA-256 pseudo-handle needs no setup; input and output buffers are valid.
-    let st = unsafe { BCryptHash(BCRYPT_SHA256_ALG_HANDLE, std::ptr::null(), 0, data.as_ptr(), data.len() as u32, out.as_mut_ptr(), 32) };
-    (st == 0).then_some(out)
-}
+pub(crate) use win::sha256;
 
 /// First 64 hex digits of a checksum file ("<hash>  mpets.exe").
 fn parse_sum(text: &str) -> Option<[u8; 32]> {
@@ -245,66 +218,99 @@ fn exe_path() -> Result<PathBuf, String> {
     std::env::current_exe().map_err(|e| format!("Không tìm thấy file chạy của app: {e}"))
 }
 
-fn old_path(exe: &Path) -> PathBuf {
-    exe.with_extension("old")
+/// What an update replaces: the executable on Windows, the whole `MPets.app` on macOS.
+fn installed_path() -> Result<PathBuf, String> {
+    let exe = exe_path()?;
+    if cfg!(windows) {
+        return Ok(exe);
+    }
+    exe.ancestors()
+        .nth(3)
+        .filter(|a| a.extension().is_some_and(|e| e == "app"))
+        .map(Path::to_path_buf)
+        .ok_or_else(|| "App không chạy từ MPets.app nên không tự cập nhật được. Hãy tải bản mới thủ công.".into())
 }
 
-/// Removes the executable left behind by the previous update (it was still running then).
+fn old_path(p: &Path) -> PathBuf {
+    p.with_extension("old")
+}
+
+fn remove_any(p: &Path) {
+    let _ = std::fs::remove_file(p);
+    let _ = std::fs::remove_dir_all(p);
+}
+
+/// Removes what the previous update left behind (it was still running then).
 pub fn cleanup() {
-    if let Ok(exe) = exe_path() {
-        let _ = std::fs::remove_file(old_path(&exe));
-        let _ = std::fs::remove_file(exe.with_extension("new"));
+    if let Ok(p) = installed_path() {
+        remove_any(&old_path(&p));
+        remove_any(&p.with_extension("new"));
     }
 }
 
-/// Downloads the new executable, checks it against the signed size and SHA-256 and swaps it in.
-/// A running exe cannot be overwritten on Windows but it can be renamed, so the current one becomes `.old`.
+/// Downloads the new release, checks it against the signed size and SHA-256 and swaps it in.
+/// A running program cannot be overwritten on Windows but it can be renamed, so the current one
+/// becomes `.old`.
 fn install(rel: &Release) -> Result<(), String> {
-    let exe_bytes = http_get(&rel.page)?;
-    if !exe_bytes.starts_with(b"MZ") {
-        return Err("File tải về không phải chương trình Windows.".into());
+    let bytes = http_get(&rel.page)?;
+    let kind_ok = if cfg!(windows) { bytes.starts_with(b"MZ") } else { bytes.starts_with(b"PK") };
+    if !kind_ok {
+        return Err("File tải về không đúng loại, đã huỷ cập nhật.".into());
     }
-    if exe_bytes.len() != rel.size || sha256(&exe_bytes) != Some(rel.sha) {
+    if bytes.len() != rel.size || sha256(&bytes) != Some(rel.sha) {
         return Err("File tải về không khớp checksum, đã huỷ cập nhật.".into());
     }
-    let exe = exe_path()?;
-    let new = exe.with_extension("new");
-    let old = old_path(&exe);
+    let target = installed_path()?;
+    let new = target.with_extension("new");
+    let old = old_path(&target);
     let denied = |e: std::io::Error| format!("Không ghi được vào thư mục của app ({e}). Hãy tải bản mới thủ công.");
-    std::fs::write(&new, &exe_bytes).map_err(denied)?;
-    let _ = std::fs::remove_file(&old);
-    std::fs::rename(&exe, &old).map_err(denied)?;
-    if let Err(e) = std::fs::rename(&new, &exe) {
-        let _ = std::fs::rename(&old, &exe);
+    remove_any(&new);
+    if cfg!(windows) {
+        std::fs::write(&new, &bytes).map_err(denied)?;
+    } else {
+        unpack_app(&bytes, &new)?;
+    }
+    remove_any(&old);
+    std::fs::rename(&target, &old).map_err(denied)?;
+    if let Err(e) = std::fs::rename(&new, &target) {
+        let _ = std::fs::rename(&old, &target);
         return Err(denied(e));
     }
     Ok(())
 }
 
-/// Starts the freshly installed executable; it waits for this process to exit.
+/// Unzips a release's `MPets.app` into `dest` with the system's `ditto`.
+fn unpack_app(zip: &[u8], dest: &Path) -> Result<(), String> {
+    let fail = || "Không giải nén được bản mới. Hãy tải bản mới thủ công.".to_string();
+    let parent = dest.parent().ok_or_else(fail)?;
+    let work = parent.join(".mpets-update");
+    remove_any(&work);
+    std::fs::create_dir_all(&work).map_err(|_| fail())?;
+    let file = work.join("update.zip");
+    std::fs::write(&file, zip).map_err(|_| fail())?;
+    let ok = std::process::Command::new("ditto").arg("-x").arg("-k").arg(&file).arg(&work).status().is_ok_and(|s| s.success());
+    let app = work.join("MPets.app");
+    let result = if ok && app.join("Contents").join("MacOS").join("mpets").exists() {
+        std::fs::rename(&app, dest).map_err(|_| fail())
+    } else {
+        Err(fail())
+    };
+    remove_any(&work);
+    result
+}
+
+/// Starts the freshly installed version; it waits for this process to exit.
 pub fn restart() {
-    if let Ok(exe) = exe_path() {
-        let _ = std::process::Command::new(exe).arg(UPDATED_FLAG).spawn();
-    }
-}
-
-fn wide(s: &str) -> Vec<u16> {
-    s.encode_utf16().chain(Some(0)).collect()
-}
-
-/// Closes a WinHTTP handle when dropped.
-struct Handle(*mut core::ffi::c_void);
-
-impl Drop for Handle {
-    fn drop(&mut self) {
-        if !self.0.is_null() {
-            // SAFETY: the handle came from WinHTTP and is closed once.
-            unsafe { WinHttpCloseHandle(self.0) };
+    if cfg!(windows) {
+        if let Ok(exe) = exe_path() {
+            let _ = std::process::Command::new(exe).arg(UPDATED_FLAG).spawn();
         }
+    } else if let Ok(app) = installed_path() {
+        let _ = std::process::Command::new("open").arg("-n").arg(&app).arg("--args").arg(UPDATED_FLAG).spawn();
     }
 }
 
-/// GET through WinHTTP (system proxy settings, redirects followed, no cached copy). Returns the body
+/// GET with the system's proxy settings, redirects followed, no cached copy. Returns the body
 /// of a 200 answer. Plain http only for this computer, to try a local server.
 pub(crate) fn http_get(url: &str) -> Result<Vec<u8>, String> {
     let (secure, rest) = match (url.strip_prefix("https://"), url.strip_prefix("http://")) {
@@ -317,64 +323,13 @@ pub(crate) fn http_get(url: &str) -> Result<Vec<u8>, String> {
         Some((h, p)) => (h, p.parse::<u16>().map_err(|_| "Địa chỉ không hợp lệ.".to_string())?),
         None => (authority, if secure { 443 } else { 80 }),
     };
-    let offline = |what: &str| format!("Không kết nối được tới máy chủ ({what}).");
-    let agent = wide(concat!("MPets/", env!("CARGO_PKG_VERSION")));
-    let (host_w, path_w, verb) = (wide(host), wide(&path), wide("GET"));
-    let headers = wide("Cache-Control: no-cache\r\n");
-    // SAFETY: plain WinHTTP calls on handles owned by `Handle`; every buffer outlives its call.
-    unsafe {
-        let session = Handle(WinHttpOpen(agent.as_ptr(), WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, std::ptr::null(), std::ptr::null(), 0));
-        if session.0.is_null() {
-            return Err(offline("mở phiên"));
-        }
-        WinHttpSetTimeouts(session.0, 10_000, 10_000, 15_000, 30_000);
-        let conn = Handle(WinHttpConnect(session.0, host_w.as_ptr(), port, 0));
-        if conn.0.is_null() {
-            return Err(offline("kết nối"));
-        }
-        let flags = if secure { WINHTTP_FLAG_SECURE } else { 0 };
-        let req = Handle(WinHttpOpenRequest(conn.0, verb.as_ptr(), path_w.as_ptr(), std::ptr::null(), std::ptr::null(), std::ptr::null(), flags));
-        if req.0.is_null() {
-            return Err(offline("tạo yêu cầu"));
-        }
-        if WinHttpSendRequest(req.0, headers.as_ptr(), (headers.len() - 1) as u32, std::ptr::null(), 0, 0, 0) == 0
-            || WinHttpReceiveResponse(req.0, std::ptr::null_mut()) == 0
-        {
-            return Err(offline("gửi yêu cầu"));
-        }
-        let mut status = 0u32;
-        let mut len = 4u32;
-        WinHttpQueryHeaders(
-            req.0,
-            WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
-            std::ptr::null(),
-            &mut status as *mut u32 as *mut _,
-            &mut len,
-            std::ptr::null_mut(),
-        );
-        match status {
-            200 => {}
-            404 => return Err("Chưa có bản phát hành nào.".into()),
-            403 | 429 => return Err("Máy chủ cập nhật tạm thời từ chối, thử lại sau.".into()),
-            s => return Err(format!("Máy chủ cập nhật trả về lỗi {s}.")),
-        }
-        let mut body = Vec::new();
-        let mut buf = vec![0u8; 64 * 1024];
-        loop {
-            let mut got = 0u32;
-            if WinHttpReadData(req.0, buf.as_mut_ptr() as *mut _, buf.len() as u32, &mut got) == 0 {
-                return Err(offline("tải dữ liệu"));
-            }
-            if got == 0 {
-                break;
-            }
-            body.extend_from_slice(&buf[..got as usize]);
-            if body.len() > MAX_BYTES {
-                return Err("File tải về quá lớn.".into());
-            }
-        }
-        Ok(body)
-    }
+    win::http_get(secure, host, port, &path, MAX_BYTES).map_err(|e| match e {
+        win::HttpErr::Offline(what) => format!("Không kết nối được tới máy chủ ({what})."),
+        win::HttpErr::Status(404) => "Chưa có bản phát hành nào.".into(),
+        win::HttpErr::Status(403 | 429) => "Máy chủ cập nhật tạm thời từ chối, thử lại sau.".into(),
+        win::HttpErr::Status(s) => format!("Máy chủ cập nhật trả về lỗi {s}."),
+        win::HttpErr::TooBig => "File tải về quá lớn.".into(),
+    })
 }
 
 #[cfg(test)]

@@ -1,10 +1,5 @@
 use std::sync::Arc;
 
-use windows_sys::Win32::Media::Audio::{
-    waveInAddBuffer, waveInClose, waveInOpen, waveInPrepareHeader, waveInReset, waveInStart, waveInUnprepareHeader, HWAVEIN,
-    WAVEFORMATEX, WAVEHDR, WAVE_FORMAT_PCM, WAVE_MAPPER, WHDR_DONE,
-};
-
 const RATE: u32 = 22050;
 /// One buffer: a tenth of a second.
 const CHUNK: usize = RATE as usize / 10;
@@ -99,101 +94,36 @@ impl Phrases {
 /// The parrot's ear: the default microphone, read in small chunks while the app runs.
 /// What it hears stays in memory and is never written anywhere.
 pub struct Ear {
-    dev: HWAVEIN,
-    bufs: Vec<(Box<WAVEHDR>, Box<[i16]>)>,
-    next: usize,
+    mic: crate::win::MicIn,
     phrases: Phrases,
 }
 
 impl Ear {
     pub fn open() -> Option<Ear> {
-        let fmt = WAVEFORMATEX {
-            wFormatTag: WAVE_FORMAT_PCM as u16,
-            nChannels: 1,
-            nSamplesPerSec: RATE,
-            nAvgBytesPerSec: RATE * 2,
-            nBlockAlign: 2,
-            wBitsPerSample: 16,
-            cbSize: 0,
-        };
-        let size = std::mem::size_of::<WAVEHDR>() as u32;
-        // SAFETY: headers and buffers are boxed, so they stay put while the driver fills them;
-        // Drop resets the device and unprepares them before they are freed.
-        unsafe {
-            let mut dev: HWAVEIN = std::mem::zeroed();
-            if waveInOpen(&mut dev, WAVE_MAPPER, &fmt, 0, 0, 0) != 0 {
-                return None;
-            }
-            let mut ear = Ear { dev, bufs: Vec::with_capacity(BUFS), next: 0, phrases: Phrases::new() };
-            for _ in 0..BUFS {
-                let mut buf: Box<[i16]> = vec![0i16; CHUNK].into_boxed_slice();
-                let mut hdr: Box<WAVEHDR> = Box::new(std::mem::zeroed());
-                hdr.lpData = buf.as_mut_ptr() as *mut u8;
-                hdr.dwBufferLength = (CHUNK * 2) as u32;
-                if waveInPrepareHeader(dev, &mut *hdr, size) != 0 {
-                    return None;
-                }
-                ear.bufs.push((hdr, buf));
-                let last = ear.bufs.len() - 1;
-                if waveInAddBuffer(dev, &mut *ear.bufs[last].0, size) != 0 {
-                    return None;
-                }
-            }
-            if waveInStart(dev) != 0 {
-                return None;
-            }
-            Some(ear)
-        }
+        Some(Ear { mic: crate::win::MicIn::open(RATE, CHUNK, BUFS)?, phrases: Phrases::new() })
     }
 
     /// Reads every chunk the driver has filled and queues it again. `deaf`: what came in is
     /// dropped (the pet's own sounds). Returns a phrase, tidied up, once one ends.
     pub fn poll(&mut self, deaf: bool) -> Option<Arc<[i16]>> {
-        let size = std::mem::size_of::<WAVEHDR>() as u32;
         let mut out = None;
-        for _ in 0..BUFS {
-            let (hdr, buf) = &mut self.bufs[self.next];
-            // SAFETY: the driver sets the flag from its own thread. WAVEHDR is packed, so the
-            // field is read through a raw pointer without assuming alignment.
-            let flags = unsafe { std::ptr::addr_of!(hdr.dwFlags).read_unaligned() };
-            if flags & WHDR_DONE == 0 {
-                break;
-            }
-            let n = (hdr.dwBytesRecorded as usize / 2).min(buf.len());
+        let phrases = &mut self.phrases;
+        self.mic.drain(|chunk| {
             if deaf {
-                self.phrases.reset();
-            } else if let Some(p) = self.phrases.feed(&buf[..n]) {
+                phrases.reset();
+            } else if let Some(p) = phrases.feed(chunk) {
                 let raw: Vec<f32> = p.iter().map(|&v| v as f32 / 32768.0).collect();
                 let clip = crate::voice::tidy(&raw);
                 if !clip.is_empty() {
                     out = Some(clip.into());
                 }
             }
-            hdr.dwFlags &= !WHDR_DONE;
-            hdr.dwBytesRecorded = 0;
-            // SAFETY: the header is still prepared on this device.
-            unsafe { waveInAddBuffer(self.dev, &mut **hdr, size) };
-            self.next = (self.next + 1) % BUFS;
-        }
+        });
         out
     }
 
     pub fn blocked(&self) -> bool {
         self.phrases.blocked()
-    }
-}
-
-impl Drop for Ear {
-    fn drop(&mut self) {
-        let size = std::mem::size_of::<WAVEHDR>() as u32;
-        // SAFETY: reset hands every buffer back before they are unprepared and freed.
-        unsafe {
-            waveInReset(self.dev);
-            for (hdr, _) in &mut self.bufs {
-                waveInUnprepareHeader(self.dev, &mut **hdr, size);
-            }
-            waveInClose(self.dev);
-        }
     }
 }
 

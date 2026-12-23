@@ -110,6 +110,7 @@
           <span id="label">Đang lấy bản mới nhất</span>
         </a>
         <div class="meta" id="meta">Windows 10, 11.</div>
+        <div class="meta" id="other" hidden></div>
         <div class="notes" id="notes"></div>
       </div>
     </div>
@@ -132,12 +133,18 @@
   <section class="win">
     <div class="bar">Cài đặt</div>
     <div class="body">
-      <ol class="steps">
+      <ol class="steps" id="steps-win">
         <li>Tải <b>mpets.exe</b>, đặt vào thư mục Tài liệu.</li>
         <li>Mở lên là dùng ngay.</li>
         <li><b>Chuột phải vào pet</b> để mở menu.</li>
       </ol>
-      <div class="tip">Windows cảnh báo? Bấm <b>More info</b> rồi <b>Run anyway</b>.</div>
+      <div class="tip" id="tip-win">Windows cảnh báo? Bấm <b>More info</b> rồi <b>Run anyway</b>.</div>
+      <ol class="steps" id="steps-mac" hidden>
+        <li>Tải file zip, giải nén rồi kéo <b>MPets</b> vào thư mục <b>Ứng dụng</b>.</li>
+        <li>Mở lên, biểu tượng MPets nằm trên thanh menu.</li>
+        <li><b>Chuột phải vào pet</b> để mở menu.</li>
+      </ol>
+      <div class="tip" id="tip-mac" hidden>macOS chặn? Bấm chuột phải vào MPets, chọn <b>Mở</b> rồi <b>Mở</b> lần nữa.</div>
       <p class="meta" id="sha"></p>
     </div>
   </section>
@@ -159,30 +166,54 @@
 <script>
   const fmtSize = (n) => (n / 1048576).toFixed(1) + " MB";
   const fmtDate = (s) => new Date(s).toLocaleDateString("vi-VN", { day: "numeric", month: "numeric", year: "numeric" });
-  fetch("/update/latest.json", { cache: "no-store" })
-    .then((r) => (r.ok ? r.json() : Promise.reject(r.status)))
-    .then((m) => {
-      const a = document.getElementById("download");
-      a.href = "/update/" + encodeURIComponent(m.file);
-      a.setAttribute("download", "mpets.exe");
-      a.removeAttribute("aria-disabled");
-      document.getElementById("label").textContent = "Tải cho Windows v" + m.version;
-      document.getElementById("meta").innerHTML =
-        "Windows 10, 11. <b>" + fmtSize(+m.size) + "</b>" + (m.date ? ", " + fmtDate(m.date) : "") + ".";
-      if (m.notes) {
-        const n = document.getElementById("notes");
-        n.textContent = "Mới: " + m.notes;
-        n.style.display = "block";
-      }
-      const sha = document.getElementById("sha");
-      sha.append("SHA-256: ");
-      const c = document.createElement("code");
-      c.textContent = m.sha256;
-      sha.append(c);
-    })
-    .catch(() => {
+  const get = (f) => fetch("/update/" + f, { cache: "no-store" }).then((r) => (r.ok ? r.json() : null)).catch(() => null);
+  const onMac = /Mac/.test(navigator.platform || navigator.userAgent);
+  const systems = {
+    win: { name: "Windows", needs: "Windows 10, 11.", save: "mpets.exe" },
+    mac: { name: "macOS", needs: "macOS 11 trở lên, chip Apple hoặc Intel.", save: "MPets-macos.zip" },
+  };
+  Promise.all([get("latest.json"), get("latest-macos.json")]).then(([win, mac]) => {
+    const builds = { win, mac };
+    const main = onMac && mac ? "mac" : win ? "win" : mac ? "mac" : null;
+    if (!main) {
       document.getElementById("label").textContent = "Chưa có bản để tải";
-    });
+      return;
+    }
+    const m = builds[main];
+    const sys = systems[main];
+    const a = document.getElementById("download");
+    a.href = "/update/" + encodeURIComponent(m.file);
+    a.setAttribute("download", sys.save);
+    a.removeAttribute("aria-disabled");
+    if (main === "mac") a.querySelector("svg").style.display = "none";
+    document.getElementById("label").textContent = "Tải cho " + sys.name + " v" + m.version;
+    document.getElementById("meta").innerHTML =
+      sys.needs + " <b>" + fmtSize(+m.size) + "</b>" + (m.date ? ", " + fmtDate(m.date) : "") + ".";
+    const alt = main === "mac" ? "win" : "mac";
+    if (builds[alt]) {
+      const o = document.getElementById("other");
+      const link = document.createElement("a");
+      link.href = "/update/" + encodeURIComponent(builds[alt].file);
+      link.setAttribute("download", systems[alt].save);
+      link.textContent = "Tải cho " + systems[alt].name;
+      o.append("Dùng máy khác? ", link);
+      o.hidden = false;
+    }
+    if (main === "mac") {
+      for (const id of ["steps-win", "tip-win"]) document.getElementById(id).hidden = true;
+      for (const id of ["steps-mac", "tip-mac"]) document.getElementById(id).hidden = false;
+    }
+    if (m.notes) {
+      const n = document.getElementById("notes");
+      n.textContent = "Mới: " + m.notes;
+      n.style.display = "block";
+    }
+    const sha = document.getElementById("sha");
+    sha.append("SHA-256: ");
+    const c = document.createElement("code");
+    c.textContent = m.sha256;
+    sha.append(c);
+  });
 </script>
 </body>
 </html>

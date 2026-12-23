@@ -1,7 +1,7 @@
 use crate::character::{Character, Key};
 use crate::rng::Rng;
 use crate::win::{EvKind, PetWindow, WinKind};
-use windows_sys::Win32::Foundation::RECT;
+use crate::win::RECT;
 
 /// What the giant hand does.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]

@@ -1,7 +1,7 @@
 use std::time::Duration;
 
-use windows_sys::Win32::Foundation::RECT;
-use windows_sys::Win32::Graphics::Gdi::HFONT;
+use crate::win::RECT;
+use crate::win::HFONT;
 
 use crate::character::{Character, Key};
 use crate::setup::{blend, BG, GREEN, GREEN_D, INK, PINK, PINK_D, PINK_L, RED, SKY, SKY_D, SOFT, WHITE, YELLOW, YELLOW_D};
@@ -664,11 +664,7 @@ mod live {
     #[ignore]
     fn about_live() {
         let dir = std::env::var("MPETS_PREVIEW").expect("MPETS_PREVIEW");
-        unsafe {
-            windows_sys::Win32::UI::HiDpi::SetProcessDpiAwarenessContext(
-                windows_sys::Win32::UI::HiDpi::DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
-            );
-        }
+        crate::win::dpi_aware();
         let shot = std::thread::spawn(move || {
             let snap = |name: &str| {
                 std::thread::sleep(Duration::from_millis(1200));
@@ -682,11 +678,7 @@ mod live {
                     });
                     img.save(format!("{dir}/{name}.png")).unwrap();
                 }
-                unsafe {
-                    use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
-                    keybd_event(VK_ESCAPE as u8, 0, 0, 0);
-                    keybd_event(VK_ESCAPE as u8, 0, KEYEVENTF_KEYUP, 0);
-                }
+                crate::win::tap_key(0x1B);
             };
             // Esc on the license page goes back to the main page, then closes the window.
             snap("about_license");

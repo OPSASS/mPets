@@ -2292,7 +2292,7 @@ pub fn label_sheet(img: &mut RgbaImage) {
         dib.buffer().fill(0);
         let (_, th) = crate::win::measure_text(dib.dc(), font, label, lw);
         let top = ((ch - th) / 2).max(0);
-        crate::win::draw_text(dib.dc(), font, label, windows_sys::Win32::Foundation::RECT { left: 0, top, right: lw, bottom: ch }, 0x2B2233);
+        crate::win::draw_text(dib.dc(), font, label, crate::win::RECT { left: 0, top, right: lw, bottom: ch }, 0x2B2233);
         let buf = dib.buffer();
         for y in 0..ch {
             for x in 0..lw {

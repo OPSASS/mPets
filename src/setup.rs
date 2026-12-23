@@ -1,7 +1,7 @@
 use std::time::{Duration, Instant};
 
-use windows_sys::Win32::Foundation::RECT;
-use windows_sys::Win32::Graphics::Gdi::HFONT;
+use crate::win::RECT;
+use crate::win::HFONT;
 
 use crate::character::{Character, Key};
 use crate::look::{Look, ACCESSORIES, HAIRS, HAIR_COLORS, HATS, OUTFITS};
@@ -699,11 +699,7 @@ mod live {
     #[ignore]
     fn setup_live() {
         let dir = std::env::var("MPETS_PREVIEW").expect("MPETS_PREVIEW");
-        unsafe {
-            windows_sys::Win32::UI::HiDpi::SetProcessDpiAwarenessContext(
-                windows_sys::Win32::UI::HiDpi::DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
-            );
-        }
+        crate::win::dpi_aware();
         let shot = std::thread::spawn(move || {
             std::thread::sleep(Duration::from_millis(1500));
             let area = win::work_area();
@@ -722,11 +718,7 @@ mod live {
             let wait = std::env::var("MPETS_SETUP_WAIT").ok().and_then(|v| v.parse().ok()).unwrap_or(300);
             std::thread::sleep(Duration::from_millis(wait));
             // Close it with Esc (the window has the keyboard focus).
-            unsafe {
-                use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
-                keybd_event(VK_ESCAPE as u8, 0, 0, 0);
-                keybd_event(VK_ESCAPE as u8, 0, KEYEVENTF_KEYUP, 0);
-            }
+            crate::win::tap_key(0x1B);
         });
         let p = Profile {
             name: "Mi".into(),

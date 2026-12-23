@@ -1,6 +1,6 @@
 use std::f32::consts::{PI, TAU};
 
-use windows_sys::Win32::Foundation::RECT;
+use crate::win::RECT;
 
 use crate::cells::{mix, noise, Cells};
 use crate::music::Beat;

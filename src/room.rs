@@ -1,8 +1,8 @@
 use std::net::SocketAddr;
 use std::time::{Duration, Instant};
 
-use windows_sys::Win32::Foundation::RECT;
-use windows_sys::Win32::Graphics::Gdi::HFONT;
+use crate::win::RECT;
+use crate::win::HFONT;
 
 use crate::lan::{self, Finder, Found, Lobby, PublicRoom};
 use crate::setup::{BG, GREEN, GREEN_D, INK, PINK, PINK_D, PINK_L, RED, SKY, SKY_D, SOFT, WHITE, YELLOW, YELLOW_D};
@@ -223,7 +223,7 @@ pub fn run(server: Option<String>) -> Option<Choice> {
     let mut ui = Ui { win: window, dib: Dib::new(W, H), p, font: win::pixel_font(10, false), bold: win::pixel_font(11, true), big: win::pixel_font(15, true) };
     let finder = Finder::start();
     let lobby = server.as_deref().map(Lobby::start);
-    let base_note = if finder.listening { "Windows hỏi quyền mạng thì chọn Cho phép." } else { "Không dò được phòng, hãy nhập IP." };
+    let base_note = if finder.listening { if cfg!(windows) { "Windows hỏi quyền mạng thì chọn Cho phép." } else { "macOS hỏi quyền mạng thì chọn Cho phép." } } else { "Không dò được phòng, hãy nhập IP." };
     let mut note = base_note.to_string();
     let (mut ip, mut pin) = (String::new(), String::new());
     let mut focus = Some(Focus::Pin);
@@ -388,9 +388,7 @@ mod live {
     #[ignore]
     fn room_live() {
         let dir = std::env::var("MPETS_PREVIEW").expect("MPETS_PREVIEW");
-        unsafe {
-            windows_sys::Win32::UI::HiDpi::SetProcessDpiAwarenessContext(windows_sys::Win32::UI::HiDpi::DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
-        }
+        crate::win::dpi_aware();
         let host = lan::Lan::host(lan::Member::new("Mèo Mun", "mèo", "vui"), 0).ok();
         // With MPETS_ROOMS set, a public Internet room shows in the list too.
         let server = lan::cloud_server("").filter(|_| std::env::var_os("MPETS_ROOMS").is_some());
@@ -410,11 +408,7 @@ mod live {
                 });
                 img.save(format!("{dir}/room.png")).unwrap();
             }
-            unsafe {
-                use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
-                keybd_event(VK_ESCAPE as u8, 0, 0, 0);
-                keybd_event(VK_ESCAPE as u8, 0, KEYEVENTF_KEYUP, 0);
-            }
+            crate::win::tap_key(0x1B);
         });
         let _ = run(server);
         let _ = shot.join();

@@ -3,6 +3,7 @@ name: Release
 # Pushing a tag like v0.2.0 builds MPets and publishes a GitHub Release with:
 #   mpets.exe + mpets.exe.sha256   (used by the in-app updater)
 #   MPets-v0.2.0-win-x64.zip       (exe + LICENSE + THIRD-PARTY-NOTICES + README, for people)
+#   MPets-v0.2.0-macos.zip         (MPets.app for Apple Silicon and Intel Macs)
 on:
   push:
     tags: ["v*.*.*"]
@@ -55,5 +56,55 @@ jobs:
 
           Download \`MPets-${GITHUB_REF_NAME}-win-x64.zip\`. Existing installs can update from
           Settings > Cập nhật inside the app.
+
+          On a Mac, download \`MPets-${GITHUB_REF_NAME}-macos.zip\` (added a few minutes later), unzip it,
+          move MPets to Applications and open it. If macOS says it cannot check the developer, use right click > Open the first time.
           EOF
           gh release create "$GITHUB_REF_NAME" dist/* LICENSE --title "MPets $GITHUB_REF_NAME" --notes-file notes.md
+
+  macos:
+    needs: release
+    runs-on: macos-latest
+    env:
+      HAS_CERT: ${{ secrets.MACOS_CERT_P12 != '' }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Test
+        run: |
+          rustup toolchain install stable --profile minimal
+          # AppKit windows may only be made on the main thread, where one test thread runs.
+          cargo test --release -- --test-threads=1
+
+      - name: Load the signing certificate
+        if: env.HAS_CERT == 'true'
+        env:
+          MACOS_CERT_P12: ${{ secrets.MACOS_CERT_P12 }}
+          MACOS_CERT_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD }}
+        run: |
+          keychain="$RUNNER_TEMP/sign.keychain-db"
+          pass=$(openssl rand -hex 16)
+          echo "$MACOS_CERT_P12" | base64 --decode > "$RUNNER_TEMP/cert.p12"
+          security create-keychain -p "$pass" "$keychain"
+          security set-keychain-settings -lut 3600 "$keychain"
+          security unlock-keychain -p "$pass" "$keychain"
+          security import "$RUNNER_TEMP/cert.p12" -k "$keychain" -P "$MACOS_CERT_PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$pass" "$keychain"
+          security list-keychains -d user -s "$keychain" $(security list-keychains -d user | tr -d '"')
+          rm "$RUNNER_TEMP/cert.p12"
+
+      - name: Build MPets.app
+        env:
+          MPETS_SIGN_ID: ${{ secrets.MACOS_SIGN_ID }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
+        run: |
+          # Without the certificate the app is built with an ad-hoc signature.
+          [ "$HAS_CERT" = true ] || unset MPETS_SIGN_ID
+          macos/build-app.sh
+
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "$GITHUB_REF_NAME" "dist/MPets-${GITHUB_REF_NAME}-macos.zip"

@@ -31,42 +31,74 @@ use windows_sys::Win32::UI::Shell::{
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
+mod audio;
+mod desktop;
+mod net;
+pub use audio::*;
+pub use desktop::*;
+pub use net::*;
+
+use super::{resize_zone, Ev, EvKind, Item, WinKind};
+pub use windows_sys::Win32::Foundation::{HWND, POINT, RECT, SIZE};
+pub use windows_sys::Win32::Graphics::Gdi::{HDC, HFONT};
+pub use windows_sys::Win32::UI::WindowsAndMessaging::HICON;
+
+/// Makes the process per-monitor DPI aware, so every window works in real screen pixels.
+pub fn dpi_aware() {
+    unsafe {
+        windows_sys::Win32::UI::HiDpi::SetProcessDpiAwarenessContext(
+            windows_sys::Win32::UI::HiDpi::DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+        );
+    }
+}
+
+/// Size of the primary screen in pixels.
+#[cfg(test)]
+pub fn screen_size() -> (i32, i32) {
+    unsafe { (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)) }
+}
+
+/// Captures a screen region (screen coordinates). Pixels are 0xAARRGGBB, alpha = 255.
+/// The capture stays in RAM only and is never saved.
+pub fn capture_screen(r: RECT) -> Option<Vec<u32>> {
+    let (w, h) = (r.right - r.left, r.bottom - r.top);
+    if w <= 0 || h <= 0 {
+        return None;
+    }
+    unsafe {
+        let screen = GetDC(null_mut());
+        let mem = CreateCompatibleDC(screen);
+        let bmi = bitmap_info(w, h);
+        let mut bits = null_mut();
+        let bmp = CreateDIBSection(mem, &bmi, DIB_RGB_COLORS, &mut bits, null_mut(), 0);
+        let old = SelectObject(mem, bmp);
+        let ok = BitBlt(mem, 0, 0, w, h, screen, r.left, r.top, SRCCOPY) != 0;
+        let out = if ok && !bits.is_null() {
+            let src = std::slice::from_raw_parts(bits as *const u32, (w * h) as usize);
+            Some(src.iter().map(|&c| c | 0xFF00_0000).collect())
+        } else {
+            None
+        };
+        SelectObject(mem, old);
+        DeleteObject(bmp);
+        DeleteDC(mem);
+        ReleaseDC(null_mut(), screen);
+        out
+    }
+}
+
+/// Presses and releases a key, for the live preview tests that close their windows.
+#[cfg(test)]
+pub fn tap_key(vk: u16) {
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{keybd_event, KEYEVENTF_KEYUP};
+    unsafe {
+        keybd_event(vk as u8, 0, 0, 0);
+        keybd_event(vk as u8, 0, KEYEVENTF_KEYUP, 0);
+    }
+}
+
 pub fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(Some(0)).collect()
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum EvKind {
-    LDown,
-    LUp,
-    Move,
-    CaptureLost,
-    RDown,
-    RUp,
-    TrayMenu,
-    TrayClick,
-    TaskbarCreated,
-    Wake,
-    Deactivate,
-    Escape,
-    KeyDown(u16),
-    KeyUp(u16),
-    /// WM_COMMAND from a child control: (control id, notification code).
-    Command(u16, u16),
-    /// Enter / Esc pressed in a text box (sent for its parent window).
-    InputEnter,
-    InputEsc,
-    Close,
-    /// A typed character (UTF-16 unit, WM_CHAR).
-    Char(u16),
-    /// Mouse wheel turned (WHEEL_DELTA = 120 per notch, positive = away from the user).
-    Wheel(i16),
-}
-
-#[derive(Debug, Clone, Copy)]
-pub struct Ev {
-    pub kind: EvKind,
-    pub hwnd: usize,
 }
 
 thread_local!(static EVENTS: RefCell<Vec<Ev>> = const { RefCell::new(Vec::new()) });
@@ -92,13 +124,6 @@ fn set_grip(hwnd: usize, px: i32, frame: Option<RECT>) {
             g.push((hwnd, px, frame));
         }
     });
-}
-
-/// Which edges a point (`x`, `y`) inside a `w` x `h` window is on: left, right, top, bottom.
-/// The top edge counts only at the corners (the rest of it is for moving and buttons).
-pub fn resize_zone(x: i32, y: i32, w: i32, h: i32, grip: i32) -> (bool, bool, bool, bool) {
-    let (l, r, b) = (x < grip, x >= w - grip, y >= h - grip);
-    (l, r, y < grip && (l || r), b)
 }
 
 /// The resize arrow for the cursor over `hwnd`, if it is on a resizing edge.
@@ -232,19 +257,6 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             _ => DefWindowProcW(hwnd, msg, wp, lp),
         }
     }
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum WinKind {
-    /// The pet: clickable, never takes focus.
-    Pet,
-    /// Props and UI patches: click-through and hidden from screen capture,
-    /// so the app's own scans always see the real windows underneath.
-    Overlay,
-    /// Bubble menu: clickable and takes focus (closes when focus is lost).
-    Menu,
-    /// An app window (shop, settings): takes focus, has a taskbar button, stays on top.
-    Dialog,
 }
 
 fn class_name() -> Vec<u16> {
@@ -677,17 +689,9 @@ pub fn clipboard_text() -> Option<String> {
     }
 }
 
-/// Opens a web search for `query` in the default browser.
-pub fn search_web(query: &str) {
-    let mut q = String::new();
-    for b in query.trim().bytes() {
-        match b {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => q.push(b as char),
-            b' ' => q.push('+'),
-            _ => q.push_str(&format!("%{b:02X}")),
-        }
-    }
-    open_url(&format!("https://www.google.com/search?q={q}"));
+/// Shows a file selected in Explorer.
+pub fn reveal_file(path: &std::path::Path) {
+    let _ = std::process::Command::new("explorer").arg(format!("/select,{}", path.display())).spawn();
 }
 
 /// Opens a URL in the default browser.
@@ -940,14 +944,6 @@ impl Tray {
     pub fn remove(&self) {
         unsafe { Shell_NotifyIconW(NIM_DELETE, &self.nid) };
     }
-}
-
-pub enum Item<'a> {
-    Cmd(u32, &'a str, bool),
-    /// Greyed-out line of information.
-    Info(String),
-    Sub(&'a str, Vec<Item<'a>>),
-    Sep,
 }
 
 fn build_menu(items: &[Item]) -> HMENU {

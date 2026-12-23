@@ -191,10 +191,12 @@ pub fn cut_out(img: &RgbaImage) -> Result<RgbaImage, String> {
 
     let fg = mask.iter().filter(|&&a| a >= 128).count();
     if fg < n / 200 || fg > n * 97 / 100 {
-        return Err("Không tách được nhân vật khỏi nền.\n\
+        let tool = if cfg!(windows) { "Windows Paint / Photos có nút \"Remove background\"" } else { "Xem trước (Preview) có mục \"Xoá nền\"" };
+        return Err(format!(
+            "Không tách được nhân vật khỏi nền.\n\
              Mẹo: dùng ảnh nền trơn (tường, phông một màu), hoặc xoá nền trước \
-             (Windows Paint / Photos có nút \"Remove background\") rồi chọn file PNG."
-            .into());
+             ({tool}) rồi chọn file PNG."
+        ));
     }
 
     // Crop tightly to the character.

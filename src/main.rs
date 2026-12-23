@@ -59,7 +59,7 @@ use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
 
-use windows_sys::Win32::Foundation::RECT;
+use crate::win::RECT;
 
 use brain::{Brain, Personality};
 use bubble::{BubbleItem, BubbleMenu, Icon};
@@ -1097,14 +1097,22 @@ impl App {
         if std::mem::replace(&mut self.mic_warned, true) {
             return;
         }
-        let open = win::ask(
-            self.win.hwnd,
+        #[cfg(windows)]
+        let (text, page) = (
             "Vẹt không nghe được gì từ micro.\n\n\
              Có thể máy chưa có micro, micro đang tắt tiếng, hoặc Windows chưa cho ứng dụng dùng micro.\n\n\
              Mở trang cài đặt micro của Windows?\n(Bật \"Cho phép ứng dụng truy cập micro\" và \"Cho phép ứng dụng máy tính truy cập micro\")",
+            "ms-settings:privacy-microphone",
         );
-        if open {
-            win::open_url("ms-settings:privacy-microphone");
+        #[cfg(not(windows))]
+        let (text, page) = (
+            "Vẹt không nghe được gì từ micro.\n\n\
+             Có thể máy chưa có micro, micro đang tắt tiếng, hoặc macOS chưa cho MPets dùng micro.\n\n\
+             Mở trang quyền Micro trong Cài đặt hệ thống?\n(Bật MPets trong danh sách)",
+            "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone",
+        );
+        if win::ask(self.win.hwnd, text) {
+            win::open_url(page);
         }
     }
 
@@ -3963,7 +3971,7 @@ impl App {
         mod_items.extend([Item::Sep, Item::Cmd(cmd::MOD_EDIT, "Chỉnh ảnh mod", false), Item::Cmd(cmd::MOD_RELOAD, "Nạp lại mod", false), Item::Cmd(cmd::MOD_OPEN, "Mở thư mục mod", false)]);
         let app = vec![
             Item::Sub("Cập nhật", self.update_items()),
-            Item::Cmd(cmd::AUTOSTART, "Khởi động cùng Windows", self.cfg.autostart),
+            Item::Cmd(cmd::AUTOSTART, if cfg!(windows) { "Khởi động cùng Windows" } else { "Khởi động cùng máy" }, self.cfg.autostart),
             Item::Cmd(cmd::ABOUT, "Giới thiệu", false),
         ];
         if self.cfg.tank_pet {
@@ -4721,11 +4729,7 @@ fn log_panics() {
 
 fn main() {
     log_panics();
-    unsafe {
-        windows_sys::Win32::UI::HiDpi::SetProcessDpiAwarenessContext(
-            windows_sys::Win32::UI::HiDpi::DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
-        );
-    }
+    crate::win::dpi_aware();
     // Right after an update the old version may still be closing.
     let updated = std::env::args().any(|a| a == update::UPDATED_FLAG);
     if !second_copy() && !win::single_instance(if updated { 15 } else { 0 }) {

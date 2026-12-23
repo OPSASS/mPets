@@ -6,6 +6,23 @@ Thú cưng nhỏ sống ngay trên màn hình Windows của bạn. Pet đi lại
 
 Tải `mpets.exe` mới nhất ở [trang tải MPets](https://mpets.pages.dev/) rồi mở lên là dùng, không cần cài đặt. Nên đặt file trong thư mục của bạn (ví dụ Tài liệu) để app tự cập nhật được.
 
+### macOS
+
+Bản macOS đang thử nghiệm, chạy trên macOS 11 trở lên, cả máy chip Apple lẫn chip Intel.
+
+1. Mở [trang tải MPets](https://mpets.pages.dev/) trên máy Mac và tải file zip (hoặc tải `MPets-vX.Y.Z-macos.zip` ở [trang phát hành](https://github.com/OPSASS/mPets/releases)), giải nén rồi kéo **MPets** vào thư mục **Ứng dụng** (Applications).
+2. Lần đầu mở, nếu macOS báo không mở được vì không xác minh được nhà phát triển: bấm chuột phải vào MPets, chọn **Mở** rồi chọn **Mở** lần nữa. Nếu vẫn bị chặn, vào **Cài đặt hệ thống > Quyền riêng tư & Bảo mật** và bấm **Vẫn mở**.
+3. MPets không có biểu tượng ở Dock. Biểu tượng của app nằm trên thanh menu ở góc trên bên phải màn hình.
+
+Một số tính năng cần bạn cho phép trong **Cài đặt hệ thống > Quyền riêng tư & Bảo mật**, macOS sẽ tự hỏi khi cần:
+
+- **Ghi âm thanh hệ thống** (macOS 14.2 trở lên): để pet nghe nhạc đang phát và nhảy theo. Máy cũ hơn thì pet chỉ nhảy khi bạn bảo. Nếu Spotify hoặc Nhạc đang phát, macOS hỏi thêm một lần để pet xem tên bài.
+- **Trợ năng**: để rạp phim đặt khung phim vào giữa sân khấu và để pet lấy nút trên cửa sổ khác. macOS hỏi lần đầu bạn mở rạp phim. Rạp phim cần Chrome, Edge hoặc Brave. Không có thì phim mở bằng trình duyệt mặc định.
+- **Ghi màn hình**: để pet nhặt chữ và hình trên màn hình. Thiếu quyền này pet vẫn đứng được lên cửa sổ của app khác.
+- **Micro**: lần đầu chọn vẹt.
+
+App tự cập nhật giống bản Windows, miễn là MPets nằm trong thư mục **Ứng dụng**.
+
 Lần đầu mở, bạn tạo pet của mình: đặt tên, chọn loại, ngoại hình và cách pet xưng hô với bạn. Pet mới nhận nuôi là một em bé. Đổi lại bất cứ lúc nào ở **Cài đặt → Hồ sơ pet**.
 
 Mọi thứ đều nằm trong menu: **chuột phải vào pet**.

@@ -1,7 +1,7 @@
 use std::time::Duration;
 
-use windows_sys::Win32::Foundation::RECT;
-use windows_sys::Win32::Graphics::Gdi::HFONT;
+use crate::win::RECT;
+use crate::win::HFONT;
 
 use crate::character::{blit_rows, rows_size, Character, Key};
 use crate::look::{Look, Wear};
@@ -661,11 +661,7 @@ mod live {
     #[ignore]
     fn shop_live() {
         let dir = std::env::var("MPETS_PREVIEW").expect("MPETS_PREVIEW");
-        unsafe {
-            windows_sys::Win32::UI::HiDpi::SetProcessDpiAwarenessContext(
-                windows_sys::Win32::UI::HiDpi::DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
-            );
-        }
+        crate::win::dpi_aware();
         let photo = std::env::var("MPETS_PHOTO").ok().and_then(|p| image::open(p).ok()).map(|i| i.to_rgba8());
         for (name, human, photo) in [("shop_person", true, None), ("shop_pet", false, None), ("shop_photo", false, photo)] {
             if name == "shop_photo" && photo.is_none() {
@@ -690,11 +686,7 @@ mod live {
                     });
                     img.save(format!("{dir}/{name}.png")).unwrap();
                 }
-                unsafe {
-                    use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
-                    keybd_event(VK_ESCAPE as u8, 0, 0, 0);
-                    keybd_event(VK_ESCAPE as u8, 0, KEYEVENTF_KEYUP, 0);
-                }
+                crate::win::tap_key(0x1B);
             });
             run(st, None);
             shot.join().unwrap();

@@ -6,7 +6,6 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use windows_sys::Win32::Security::Cryptography::{BCryptGenRandom, BCRYPT_USE_SYSTEM_PREFERRED_RNG};
 
 use crate::win;
 use crate::ws::Ws;
@@ -353,9 +352,7 @@ enum Ctl {
 
 /// Fills a buffer from the system's secure random generator.
 pub(crate) fn random(buf: &mut [u8]) {
-    // SAFETY: the buffer is valid for its length; the system RNG needs no algorithm handle.
-    let st = unsafe { BCryptGenRandom(std::ptr::null_mut(), buf.as_mut_ptr(), buf.len() as u32, BCRYPT_USE_SYSTEM_PREFERRED_RNG) };
-    if st != 0 {
+    if !crate::win::random_bytes(buf) {
         let t = Instant::now().elapsed().as_nanos() as u64 ^ std::process::id() as u64;
         for (i, b) in buf.iter_mut().enumerate() {
             *b = (t >> (i % 8 * 8)) as u8 ^ i as u8;
@@ -1081,30 +1078,7 @@ fn guest(mut s: TcpStream, hub: Arc<Mutex<Hub>>) {
 /// A UDP socket on `port` that other sockets may bind too (SO_REUSEADDR): every listener on this
 /// computer (another window, a second copy of the app) hears the room broadcasts.
 fn shared_udp(port: u16) -> Option<UdpSocket> {
-    use std::os::windows::io::FromRawSocket;
-    use windows_sys::Win32::Networking::WinSock::{
-        bind, closesocket, setsockopt, socket, AF_INET, INVALID_SOCKET, IPPROTO_UDP, SOCKADDR, SOCKADDR_IN, SOCK_DGRAM, SOL_SOCKET,
-        SO_REUSEADDR,
-    };
-    // Creating a std socket first makes std start WinSock.
-    drop(UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)));
-    unsafe {
-        let s = socket(AF_INET as i32, SOCK_DGRAM, IPPROTO_UDP);
-        if s == INVALID_SOCKET {
-            return None;
-        }
-        let on: i32 = 1;
-        setsockopt(s, SOL_SOCKET, SO_REUSEADDR, (&on as *const i32).cast(), 4);
-        let mut addr: SOCKADDR_IN = std::mem::zeroed();
-        addr.sin_family = AF_INET;
-        addr.sin_port = port.to_be();
-        if bind(s, (&addr as *const SOCKADDR_IN).cast::<SOCKADDR>(), std::mem::size_of::<SOCKADDR_IN>() as i32) != 0 {
-            closesocket(s);
-            return None;
-        }
-        // SAFETY: `s` is a bound socket we own, handed over to the UdpSocket.
-        Some(UdpSocket::from_raw_socket(s as u64))
-    }
+    crate::win::shared_udp(port)
 }
 
 /// A room heard on the local network.

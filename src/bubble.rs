@@ -1,8 +1,8 @@
 use std::f32::consts::PI;
 
-use windows_sys::Win32::Foundation::RECT;
+use crate::win::RECT;
 
-use windows_sys::Win32::Graphics::Gdi::HFONT;
+use crate::win::HFONT;
 
 use crate::character::{blit_rows, rows_size};
 use crate::win::{self, EvKind, PetWindow, WinKind};
