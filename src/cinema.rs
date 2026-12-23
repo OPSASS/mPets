@@ -92,17 +92,55 @@ fn player_target(play: &str) -> String {
     }
 }
 
-/// Height of the title bar Edge draws on an app window, in pixels (under the 40 px valance).
+/// Height of the title bar the browser draws on an app window, in pixels (under the 40 px valance).
 fn player_caption() -> i32 {
-    (33.0 * win::system_scale()).round() as i32
+    let pt = if cfg!(windows) { 33.0 } else { 28.0 };
+    (pt * win::system_scale()).round() as i32
 }
 
+/// The browser that plays the videos: Edge on Windows, a Chromium browser on macOS.
+#[cfg(windows)]
 fn edge_path() -> Option<PathBuf> {
     ["ProgramFiles(x86)", "ProgramFiles", "LocalAppData"]
         .iter()
         .filter_map(std::env::var_os)
         .map(|d| PathBuf::from(d).join("Microsoft\\Edge\\Application\\msedge.exe"))
         .find(|p| p.exists())
+}
+
+#[cfg(not(windows))]
+fn edge_path() -> Option<PathBuf> {
+    let home = std::env::var_os("HOME").map(|h| PathBuf::from(h).join("Applications"));
+    let apps = [Some(PathBuf::from("/Applications")), home];
+    let browsers = ["Google Chrome", "Microsoft Edge", "Brave Browser", "Chromium"];
+    apps.iter().flatten().flat_map(|d| browsers.iter().map(move |b| d.join(format!("{b}.app/Contents/MacOS/{b}")))).find(|p| p.exists())
+}
+
+/// The picture size the theater starts with on a work area.
+fn default_size(vertical: bool, area: RECT, k: f32) -> (i32, i32) {
+    let (aw, ah) = (area.right - area.left, area.bottom - area.top);
+    let (side, top, bottom) = ((34.0 * k) as i32, (40.0 * k) as i32, (18.0 * k) as i32);
+    let (vw, vh) = if vertical {
+        let h = ((ah as f32 * 0.62) as i32).min(ah - top - bottom);
+        (h * 9 / 16, h)
+    } else {
+        let w = ((aw as f32 * 0.45) as i32).min((ah as f32 * 0.6 * 16.0 / 9.0) as i32).min(aw - 2 * side);
+        (w, (w * 9 / 16).min(ah - top - bottom))
+    };
+    (vw.max((MIN_W * k) as i32), vh.max((MIN_H * k) as i32))
+}
+
+/// Where the player window starts, as browser arguments. On Windows it starts off the screen
+/// until it is fitted into the frame. macOS keeps windows on the screen, so it starts right
+/// over the picture, in points, which also serves when it may not be moved later.
+fn start_place(video: RECT) -> [String; 2] {
+    if cfg!(windows) {
+        return [format!("--window-position={},{}", -32000, -32000), "--window-size=640,360".into()];
+    }
+    let s = win::system_scale();
+    let pt = |v: i32| (v as f32 / s).round() as i32;
+    let top = video.top - player_caption();
+    [format!("--window-position={},{}", pt(video.left), pt(top)), format!("--window-size={},{}", pt(video.right - video.left), pt(video.bottom - top))]
 }
 
 /// Buttons on the theater's valance, right to left.
@@ -202,14 +240,17 @@ impl Cinema {
         }
         let (aw, ah) = (area.right - area.left, area.bottom - area.top);
         let center = (area.left + aw / 2, area.top + ah * 2 / 5);
+        let (vw, vh) = default_size(vertical, area, k);
+        let (side, top, bottom) = ((34.0 * k) as i32, (40.0 * k) as i32, (18.0 * k) as i32);
+        let (x, y) = (center.0 - (vw + 2 * side) / 2 + side, center.1 - (vh + top + bottom) / 2 + top);
+        let first = RECT { left: x, top: y, right: x + vw, bottom: y + vh };
         let before = win::browser_windows();
         let mut c = Cinema {
             frame: PetWindow::create(WinKind::Pet),
             player: Command::new(edge_path()?)
                 .arg(format!("--app={}", player_target(&play)))
                 .arg(format!("--user-data-dir={}", profile.display()))
-                .arg(format!("--window-position={},{}", -32000, -32000))
-                .arg("--window-size=640,360")
+                .args(start_place(first))
                 .args(["--autoplay-policy=no-user-gesture-required", "--no-first-run", "--no-default-browser-check", "--disable-features=Translate,TranslateUI,msEdgeTranslate", "--disable-translate"])
                 .spawn()
                 .ok()?,
@@ -235,18 +276,9 @@ impl Cinema {
 
     /// Sizes the theater for the current scale around its center, redraws it and moves the player.
     fn layout(&mut self) {
-        let (k, area) = (self.k, self.area);
-        let (aw, ah) = (area.right - area.left, area.bottom - area.top);
+        let k = self.k;
         let (side, top, bottom) = ((34.0 * k) as i32, (40.0 * k) as i32, (18.0 * k) as i32);
-        let (vw, vh) = self.size.unwrap_or_else(|| {
-            if self.vertical {
-                let h = ((ah as f32 * 0.62) as i32).min(ah - top - bottom);
-                (h * 9 / 16, h)
-            } else {
-                let w = ((aw as f32 * 0.45) as i32).min((ah as f32 * 0.6 * 16.0 / 9.0) as i32).min(aw - 2 * side);
-                (w, (w * 9 / 16).min(ah - top - bottom))
-            }
-        });
+        let (vw, vh) = self.size.unwrap_or_else(|| default_size(self.vertical, self.area, k));
         let (vw, vh) = (vw.max((MIN_W * k) as i32), vh.max((MIN_H * k) as i32));
         self.size = Some((vw, vh));
         let (fw, fh) = (vw + 2 * side, vh + top + bottom);
@@ -486,7 +518,9 @@ impl Cinema {
                     // Edge puts its window back where it likes when shown again: back into the frame.
                     let (v, cut) = (self.video, player_caption());
                     let r = win::visible_rect(h);
-                    if (r.left, r.top, r.right, r.bottom) != (v.left, v.top - cut, v.right, v.bottom) {
+                    // A pixel off is rounding between points and pixels on macOS, not a move.
+                    let off = [r.left - v.left, r.top - (v.top - cut), r.right - v.right, r.bottom - v.bottom];
+                    if off.iter().any(|d| d.abs() > 1) {
                         if self.refit_t <= 0.0 {
                             self.refit_t = 0.25;
                             self.fit_player();

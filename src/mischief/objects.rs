@@ -4,7 +4,7 @@ use crate::win::RECT;
 
 use super::{capture, detect, diff, Element};
 
-/// What a piece of the screen is, as far as Windows can tell.
+/// What a piece of the screen is, as far as the system can tell.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 #[cfg_attr(not(windows), allow(dead_code))]
 pub enum Kind {
@@ -64,19 +64,16 @@ fn contains(r: &RECT, x: i32, y: i32) -> bool {
     x >= r.left && x < r.right && y >= r.top && y < r.bottom
 }
 
+#[cfg(target_os = "macos")]
+mod macos;
 #[cfg(windows)]
 mod windows;
+#[cfg(target_os = "macos")]
+use macos::object_at;
 #[cfg(windows)]
 use windows::object_at;
 
-/// Only pixels are looked at where the system does not say what is on the screen.
-#[cfg(not(windows))]
-fn object_at(_x: i32, _y: i32) -> Option<Found> {
-    None
-}
-
 /// The widest piece of a title bar the pet takes.
-#[cfg_attr(not(windows), allow(dead_code))]
 pub(super) const MAX_TITLE: i32 = 720;
 
 /// Things found at `points`, nearest first as the points are given, without looking past

@@ -98,6 +98,7 @@ unsafe extern "C" {
     pub static kCFTypeDictionaryKeyCallBacks: CFDictionaryKeyCallBacks;
     pub static kCFTypeDictionaryValueCallBacks: CFDictionaryValueCallBacks;
     pub static kCFBooleanTrue: CFBooleanRef;
+    pub static kCFBooleanFalse: CFBooleanRef;
     pub fn CFRelease(cf: CFTypeRef);
     pub fn CFRetain(cf: CFTypeRef) -> CFTypeRef;
     pub fn CFStringCreateWithBytes(alloc: CFTypeRef, bytes: *const u8, len: CFIndex, enc: u32, external: u8) -> CFStringRef;
@@ -367,6 +368,28 @@ unsafe extern "C" {
     pub fn AudioDeviceDestroyIOProcID(dev: AudioObjectID, id: AudioDeviceIOProcID) -> OSStatus;
     pub fn AudioDeviceStart(dev: AudioObjectID, id: AudioDeviceIOProcID) -> OSStatus;
     pub fn AudioDeviceStop(dev: AudioObjectID, id: AudioDeviceIOProcID) -> OSStatus;
+}
+
+pub type AXUIElementRef = *const c_void;
+pub type AXValueRef = *const c_void;
+pub const kAXValueCGPointType: u32 = 1;
+pub const kAXValueCGSizeType: u32 = 2;
+
+#[link(name = "ApplicationServices", kind = "framework")]
+unsafe extern "C" {
+    pub static kAXTrustedCheckOptionPrompt: CFStringRef;
+    pub fn AXIsProcessTrusted() -> u8;
+    pub fn AXIsProcessTrustedWithOptions(options: CFDictionaryRef) -> u8;
+    pub fn AXUIElementCreateApplication(pid: c_int) -> AXUIElementRef;
+    pub fn AXUIElementCreateSystemWide() -> AXUIElementRef;
+    pub fn AXUIElementCopyAttributeValue(el: AXUIElementRef, attr: CFStringRef, out: *mut CFTypeRef) -> i32;
+    pub fn AXUIElementSetAttributeValue(el: AXUIElementRef, attr: CFStringRef, value: CFTypeRef) -> i32;
+    pub fn AXUIElementPerformAction(el: AXUIElementRef, action: CFStringRef) -> i32;
+    pub fn AXUIElementCopyElementAtPosition(app: AXUIElementRef, x: f32, y: f32, out: *mut AXUIElementRef) -> i32;
+    pub fn AXUIElementGetPid(el: AXUIElementRef, pid: *mut c_int) -> i32;
+    pub fn AXUIElementSetMessagingTimeout(el: AXUIElementRef, secs: f32) -> i32;
+    pub fn AXValueCreate(kind: u32, value: *const c_void) -> AXValueRef;
+    pub fn AXValueGetValue(v: AXValueRef, kind: u32, out: *mut c_void) -> u8;
 }
 
 pub const RTLD_DEFAULT: *mut c_void = -2isize as *mut c_void;

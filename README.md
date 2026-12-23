@@ -11,10 +11,17 @@ Tải `mpets.exe` mới nhất ở [trang tải MPets](https://mpets.pages.dev/)
 Bản macOS đang thử nghiệm, chạy trên macOS 11 trở lên, cả máy chip Apple lẫn chip Intel.
 
 1. Tải `MPets-vX.Y.Z-macos.zip` ở [trang phát hành](https://github.com/OPSASS/mPets/releases), giải nén rồi kéo **MPets** vào thư mục **Ứng dụng** (Applications).
-2. Lần đầu mở: bấm chuột phải vào MPets, chọn **Mở** rồi chọn **Mở** lần nữa. App chưa được Apple chứng nhận nên mở bằng cách bấm đúp sẽ bị chặn. Nếu vẫn bị chặn, vào **Cài đặt hệ thống > Quyền riêng tư & Bảo mật** và bấm **Vẫn mở**.
+2. Lần đầu mở, nếu macOS báo không mở được vì không xác minh được nhà phát triển: bấm chuột phải vào MPets, chọn **Mở** rồi chọn **Mở** lần nữa. Nếu vẫn bị chặn, vào **Cài đặt hệ thống > Quyền riêng tư & Bảo mật** và bấm **Vẫn mở**.
 3. MPets không có biểu tượng ở Dock. Biểu tượng của app nằm trên thanh menu ở góc trên bên phải màn hình.
 
-Trên macOS chưa có: tự cập nhật (tải bản mới ở trang phát hành), nhảy theo nhạc đang phát, rạp phim, và trò lấy nút trên cửa sổ khác. Pet chỉ nhận ra cửa sổ của app khác để đứng lên, còn nhặt chữ và hình trên màn hình chỉ chạy khi bạn cho MPets quyền **Ghi màn hình**. Lần đầu chọn vẹt, macOS hỏi quyền dùng micro.
+Một số tính năng cần bạn cho phép trong **Cài đặt hệ thống > Quyền riêng tư & Bảo mật**, macOS sẽ tự hỏi khi cần:
+
+- **Ghi âm thanh hệ thống** (macOS 14.2 trở lên): để pet nghe nhạc đang phát và nhảy theo. Máy cũ hơn thì pet chỉ nhảy khi bạn bảo. Nếu Spotify hoặc Nhạc đang phát, macOS hỏi thêm một lần để pet xem tên bài.
+- **Trợ năng**: để rạp phim đặt khung phim vào giữa sân khấu và để pet lấy nút trên cửa sổ khác. macOS hỏi lần đầu bạn mở rạp phim. Rạp phim cần Chrome, Edge hoặc Brave. Không có thì phim mở bằng trình duyệt mặc định.
+- **Ghi màn hình**: để pet nhặt chữ và hình trên màn hình. Thiếu quyền này pet vẫn đứng được lên cửa sổ của app khác.
+- **Micro**: lần đầu chọn vẹt.
+
+App tự cập nhật giống bản Windows, miễn là MPets nằm trong thư mục **Ứng dụng**.
 
 Lần đầu mở, bạn tạo pet của mình: đặt tên, chọn loại, ngoại hình và cách pet xưng hô với bạn. Pet mới nhận nuôi là một em bé. Đổi lại bất cứ lúc nào ở **Cài đặt → Hồ sơ pet**.
 

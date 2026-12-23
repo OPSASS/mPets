@@ -4,6 +4,7 @@ use objc2::msg_send;
 use objc2::rc::autoreleasepool;
 
 use super::app::{self, from_cocoa, is_ours, own_number, own_rect, Id};
+use super::ax;
 use super::ffi::*;
 use super::RECT;
 
@@ -204,11 +205,11 @@ pub fn windows_of(pid: u32) -> Vec<usize> {
     on_screen().into_iter().filter(|w| w.pid as u32 == pid && w.layer == 0).map(|w| w.id as usize).collect()
 }
 
-/// Visible windows of Chromium browsers (the cinema player runs in one on Windows only).
+/// Visible windows of Chromium browsers, where the cinema player runs.
 pub fn browser_windows() -> Vec<usize> {
     on_screen()
         .into_iter()
-        .filter(|w| w.layer == 0 && matches!(w.owner.as_str(), "Google Chrome" | "Microsoft Edge" | "Chromium"))
+        .filter(|w| w.layer == 0 && matches!(w.owner.as_str(), "Google Chrome" | "Microsoft Edge" | "Chromium" | "Brave Browser"))
         .map(|w| w.id as usize)
         .collect()
 }
@@ -226,8 +227,27 @@ pub fn window_alive(hwnd: usize) -> bool {
     is_ours(hwnd) || one(hwnd as u32).is_some()
 }
 
-/// Other programs' windows cannot be moved without the Accessibility permission: left alone.
-pub fn place_topmost_cut(_hwnd: usize, _x: i32, _y: i32, _w: i32, _h: i32, _cut: i32) {}
+/// Puts another program's window at (x, y, w, h) with its top `cut` pixels (the title bar) above
+/// that, in front of other windows. Needs the Accessibility permission, which is asked for once.
+pub fn place_topmost_cut(hwnd: usize, x: i32, y: i32, w: i32, h: i32, cut: i32) {
+    if let Some(win) = one(hwnd as u32) {
+        ax::place(win.pid, win.id, win.bounds, RECT { left: x, top: y - cut, right: x + w, bottom: y + h });
+    }
+}
+
+/// Minimizes another program's window or brings it back.
+pub(super) fn show_foreign(hwnd: usize, show: bool) {
+    if let Some(win) = one(hwnd as u32) {
+        ax::minimize(win.pid, win.id, win.bounds, !show);
+    }
+}
+
+/// Asks another program's window to close.
+pub(super) fn close_foreign(hwnd: usize) {
+    if let Some(win) = one(hwnd as u32) {
+        ax::close(win.pid, win.id, win.bounds);
+    }
+}
 
 /// Where a window shows on the screen.
 pub fn visible_rect(hwnd: usize) -> RECT {

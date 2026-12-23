@@ -817,6 +817,8 @@ pub fn show_window(hwnd: usize, show: bool) {
                 let _: () = msg_send![(*p).win, orderOut: null_mut::<AnyObject>()];
             }
         }
+    } else {
+        super::desktop::show_foreign(hwnd, show);
     }
 }
 
@@ -831,6 +833,8 @@ pub fn set_owner(hwnd: usize, owner: usize) {
 pub fn close_window(hwnd: usize) {
     if is_ours(hwnd) {
         push(EvKind::Close, hwnd);
+    } else {
+        super::desktop::close_foreign(hwnd);
     }
 }
 
