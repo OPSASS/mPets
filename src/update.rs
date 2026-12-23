@@ -1,16 +1,6 @@
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver};
 
-use windows_sys::Win32::Networking::WinHttp::{
-    WinHttpCloseHandle, WinHttpConnect, WinHttpOpen, WinHttpOpenRequest, WinHttpQueryHeaders, WinHttpReadData,
-    WinHttpReceiveResponse, WinHttpSendRequest, WinHttpSetTimeouts, WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_FLAG_SECURE,
-    WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_QUERY_STATUS_CODE,
-};
-use windows_sys::Win32::Security::Cryptography::{
-    BCryptDestroyKey, BCryptHash, BCryptImportKeyPair, BCryptVerifySignature, BCRYPT_ECCKEY_BLOB, BCRYPT_ECCPUBLIC_BLOB,
-    BCRYPT_ECDSA_P256_ALG_HANDLE, BCRYPT_ECDSA_PUBLIC_P256_MAGIC, BCRYPT_KEY_HANDLE, BCRYPT_SHA256_ALG_HANDLE,
-};
-
 use crate::win;
 
 /// Where new versions are published (`npm run release` in `cloud/`): `latest.json` and the executable.
@@ -180,21 +170,7 @@ fn verify(key_hex: &str, hash: &[u8; 32], sig: &[u8]) -> bool {
     if sig.len() != 64 {
         return false;
     }
-    let head = BCRYPT_ECCKEY_BLOB { dwMagic: BCRYPT_ECDSA_PUBLIC_P256_MAGIC, cbKey: 32 };
-    let mut blob = Vec::with_capacity(8 + 64);
-    blob.extend_from_slice(&head.dwMagic.to_le_bytes());
-    blob.extend_from_slice(&head.cbKey.to_le_bytes());
-    blob.extend_from_slice(&xy);
-    let mut key: BCRYPT_KEY_HANDLE = std::ptr::null_mut();
-    // SAFETY: the blob is a well-formed ECC public key blob; the key handle is destroyed below.
-    unsafe {
-        if BCryptImportKeyPair(BCRYPT_ECDSA_P256_ALG_HANDLE, std::ptr::null_mut(), BCRYPT_ECCPUBLIC_BLOB, &mut key, blob.as_ptr(), blob.len() as u32, 0) != 0 {
-            return false;
-        }
-        let ok = BCryptVerifySignature(key, std::ptr::null(), hash.as_ptr(), 32, sig.as_ptr(), 64, 0) == 0;
-        BCryptDestroyKey(key);
-        ok
-    }
+    win::verify_p256(&xy, hash, sig)
 }
 
 /// Reads `latest.json`; None when a field is missing or the signature by `key_hex` does not hold.
@@ -221,12 +197,7 @@ fn fetch_latest() -> Result<Option<Release>, String> {
     Ok(is_newer(&rel.version, env!("CARGO_PKG_VERSION")).then_some(rel))
 }
 
-pub(crate) fn sha256(data: &[u8]) -> Option<[u8; 32]> {
-    let mut out = [0u8; 32];
-    // SAFETY: the SHA-256 pseudo-handle needs no setup; input and output buffers are valid.
-    let st = unsafe { BCryptHash(BCRYPT_SHA256_ALG_HANDLE, std::ptr::null(), 0, data.as_ptr(), data.len() as u32, out.as_mut_ptr(), 32) };
-    (st == 0).then_some(out)
-}
+pub(crate) use win::sha256;
 
 /// First 64 hex digits of a checksum file ("<hash>  mpets.exe").
 fn parse_sum(text: &str) -> Option<[u8; 32]> {
@@ -288,23 +259,7 @@ pub fn restart() {
     }
 }
 
-fn wide(s: &str) -> Vec<u16> {
-    s.encode_utf16().chain(Some(0)).collect()
-}
-
-/// Closes a WinHTTP handle when dropped.
-struct Handle(*mut core::ffi::c_void);
-
-impl Drop for Handle {
-    fn drop(&mut self) {
-        if !self.0.is_null() {
-            // SAFETY: the handle came from WinHTTP and is closed once.
-            unsafe { WinHttpCloseHandle(self.0) };
-        }
-    }
-}
-
-/// GET through WinHTTP (system proxy settings, redirects followed, no cached copy). Returns the body
+/// GET with the system's proxy settings, redirects followed, no cached copy. Returns the body
 /// of a 200 answer. Plain http only for this computer, to try a local server.
 pub(crate) fn http_get(url: &str) -> Result<Vec<u8>, String> {
     let (secure, rest) = match (url.strip_prefix("https://"), url.strip_prefix("http://")) {
@@ -317,64 +272,13 @@ pub(crate) fn http_get(url: &str) -> Result<Vec<u8>, String> {
         Some((h, p)) => (h, p.parse::<u16>().map_err(|_| "Địa chỉ không hợp lệ.".to_string())?),
         None => (authority, if secure { 443 } else { 80 }),
     };
-    let offline = |what: &str| format!("Không kết nối được tới máy chủ ({what}).");
-    let agent = wide(concat!("MPets/", env!("CARGO_PKG_VERSION")));
-    let (host_w, path_w, verb) = (wide(host), wide(&path), wide("GET"));
-    let headers = wide("Cache-Control: no-cache\r\n");
-    // SAFETY: plain WinHTTP calls on handles owned by `Handle`; every buffer outlives its call.
-    unsafe {
-        let session = Handle(WinHttpOpen(agent.as_ptr(), WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, std::ptr::null(), std::ptr::null(), 0));
-        if session.0.is_null() {
-            return Err(offline("mở phiên"));
-        }
-        WinHttpSetTimeouts(session.0, 10_000, 10_000, 15_000, 30_000);
-        let conn = Handle(WinHttpConnect(session.0, host_w.as_ptr(), port, 0));
-        if conn.0.is_null() {
-            return Err(offline("kết nối"));
-        }
-        let flags = if secure { WINHTTP_FLAG_SECURE } else { 0 };
-        let req = Handle(WinHttpOpenRequest(conn.0, verb.as_ptr(), path_w.as_ptr(), std::ptr::null(), std::ptr::null(), std::ptr::null(), flags));
-        if req.0.is_null() {
-            return Err(offline("tạo yêu cầu"));
-        }
-        if WinHttpSendRequest(req.0, headers.as_ptr(), (headers.len() - 1) as u32, std::ptr::null(), 0, 0, 0) == 0
-            || WinHttpReceiveResponse(req.0, std::ptr::null_mut()) == 0
-        {
-            return Err(offline("gửi yêu cầu"));
-        }
-        let mut status = 0u32;
-        let mut len = 4u32;
-        WinHttpQueryHeaders(
-            req.0,
-            WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
-            std::ptr::null(),
-            &mut status as *mut u32 as *mut _,
-            &mut len,
-            std::ptr::null_mut(),
-        );
-        match status {
-            200 => {}
-            404 => return Err("Chưa có bản phát hành nào.".into()),
-            403 | 429 => return Err("Máy chủ cập nhật tạm thời từ chối, thử lại sau.".into()),
-            s => return Err(format!("Máy chủ cập nhật trả về lỗi {s}.")),
-        }
-        let mut body = Vec::new();
-        let mut buf = vec![0u8; 64 * 1024];
-        loop {
-            let mut got = 0u32;
-            if WinHttpReadData(req.0, buf.as_mut_ptr() as *mut _, buf.len() as u32, &mut got) == 0 {
-                return Err(offline("tải dữ liệu"));
-            }
-            if got == 0 {
-                break;
-            }
-            body.extend_from_slice(&buf[..got as usize]);
-            if body.len() > MAX_BYTES {
-                return Err("File tải về quá lớn.".into());
-            }
-        }
-        Ok(body)
-    }
+    win::http_get(secure, host, port, &path, MAX_BYTES).map_err(|e| match e {
+        win::HttpErr::Offline(what) => format!("Không kết nối được tới máy chủ ({what})."),
+        win::HttpErr::Status(404) => "Chưa có bản phát hành nào.".into(),
+        win::HttpErr::Status(403 | 429) => "Máy chủ cập nhật tạm thời từ chối, thử lại sau.".into(),
+        win::HttpErr::Status(s) => format!("Máy chủ cập nhật trả về lỗi {s}."),
+        win::HttpErr::TooBig => "File tải về quá lớn.".into(),
+    })
 }
 
 #[cfg(test)]

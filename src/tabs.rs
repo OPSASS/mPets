@@ -1,5 +1,5 @@
-use windows_sys::Win32::Foundation::RECT;
-use windows_sys::Win32::Graphics::Gdi::{HDC, HFONT};
+use crate::win::RECT;
+use crate::win::{HDC, HFONT};
 
 use crate::setup::{BG, INK, PINK_D, PINK_L};
 use crate::win;

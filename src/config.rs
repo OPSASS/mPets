@@ -154,11 +154,13 @@ pub struct Config {
     pub mic: Option<bool>,
 }
 
+/// `%APPDATA%\MPets` on Windows, `~/Library/Application Support/MPets` on macOS.
 pub fn data_dir() -> PathBuf {
-    let base = std::env::var_os("APPDATA")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("."));
-    base.join("MPets")
+    #[cfg(windows)]
+    let base = std::env::var_os("APPDATA").map(PathBuf::from);
+    #[cfg(not(windows))]
+    let base = std::env::var_os("HOME").map(|h| PathBuf::from(h).join("Library").join("Application Support"));
+    base.unwrap_or_else(|| PathBuf::from(".")).join("MPets")
 }
 
 pub fn characters_dir() -> PathBuf {

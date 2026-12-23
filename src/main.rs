@@ -59,7 +59,7 @@ use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
 
-use windows_sys::Win32::Foundation::RECT;
+use crate::win::RECT;
 
 use brain::{Brain, Personality};
 use bubble::{BubbleItem, BubbleMenu, Icon};
@@ -4721,11 +4721,7 @@ fn log_panics() {
 
 fn main() {
     log_panics();
-    unsafe {
-        windows_sys::Win32::UI::HiDpi::SetProcessDpiAwarenessContext(
-            windows_sys::Win32::UI::HiDpi::DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
-        );
-    }
+    crate::win::dpi_aware();
     // Right after an update the old version may still be closing.
     let updated = std::env::args().any(|a| a == update::UPDATED_FLAG);
     if !second_copy() && !win::single_instance(if updated { 15 } else { 0 }) {

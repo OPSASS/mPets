@@ -6,7 +6,7 @@ mod sim_tests;
 #[cfg(test)]
 mod vdesk;
 
-use windows_sys::Win32::Foundation::RECT;
+use crate::win::RECT;
 
 use crate::brain::{Behavior, Brain, Effort, Feel, Personality};
 use crate::character::{holds, Glyph, Key, DANGLE, ROLL, RUN, SIT_STYLES, WALK};

@@ -1,13 +1,6 @@
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
-use windows_sys::Win32::Foundation::CloseHandle;
-use windows_sys::Win32::Media::Audio::{
-    waveOutClose, waveOutOpen, waveOutPrepareHeader, waveOutReset, waveOutUnprepareHeader, waveOutWrite, CALLBACK_EVENT,
-    HWAVEOUT, WAVEFORMATEX, WAVEHDR, WAVE_FORMAT_PCM, WAVE_MAPPER, WHDR_DONE,
-};
-use windows_sys::Win32::System::Threading::{CreateEventW, WaitForSingleObject};
-
 use crate::rng::Rng;
 use crate::voxel::Species;
 
@@ -400,70 +393,32 @@ impl Mix {
     }
 }
 
-/// Audio thread: keeps a few short buffers queued on the wave device while anything plays,
+/// Audio thread: keeps a few short buffers queued on the output device while anything plays,
 /// and sleeps on a condition variable otherwise.
 fn run(sh: Arc<Shared>) {
-    const BUFS: usize = 4;
-    const LEN: usize = 1024;
-    // SAFETY: plain winmm calls; the buffers and headers live until the device is closed below.
-    unsafe {
-        let ev = CreateEventW(std::ptr::null(), 0, 0, std::ptr::null());
-        let fmt = WAVEFORMATEX {
-            wFormatTag: WAVE_FORMAT_PCM as u16,
-            nChannels: 1,
-            nSamplesPerSec: RATE,
-            nAvgBytesPerSec: RATE * 2,
-            nBlockAlign: 2,
-            wBitsPerSample: 16,
-            cbSize: 0,
-        };
-        let mut dev: HWAVEOUT = std::mem::zeroed();
-        if waveOutOpen(&mut dev, WAVE_MAPPER, &fmt, ev as usize, 0, CALLBACK_EVENT) != 0 {
-            CloseHandle(ev);
-            return;
-        }
-        let mut bufs = vec![[0i16; LEN]; BUFS];
-        let mut hdrs: Vec<WAVEHDR> = (0..BUFS).map(|_| std::mem::zeroed()).collect();
-        let mut busy = [false; BUFS];
-        for i in 0..BUFS {
-            hdrs[i].lpData = bufs[i].as_mut_ptr() as *mut u8;
-            hdrs[i].dwBufferLength = (LEN * 2) as u32;
-            waveOutPrepareHeader(dev, &mut hdrs[i], std::mem::size_of::<WAVEHDR>() as u32);
-        }
-        loop {
-            for i in 0..BUFS {
-                if busy[i] && hdrs[i].dwFlags & WHDR_DONE != 0 {
-                    busy[i] = false;
-                }
+    let Some(mut out) = crate::win::AudioOut::open(RATE) else { return };
+    loop {
+        let busy = out.playing();
+        {
+            let mut m = sh.mix.lock().unwrap();
+            if m.quit {
+                break;
             }
-            {
-                let mut m = sh.mix.lock().unwrap();
+            if m.voices.is_empty() && !busy {
+                m = sh.wake.wait_while(m, |m| m.voices.is_empty() && !m.quit).unwrap();
                 if m.quit {
                     break;
                 }
-                if m.voices.is_empty() && !busy.iter().any(|&b| b) {
-                    m = sh.wake.wait_while(m, |m| m.voices.is_empty() && !m.quit).unwrap();
-                    if m.quit {
-                        break;
-                    }
-                }
-                for i in 0..BUFS {
-                    if !busy[i] && !m.voices.is_empty() {
-                        m.render(&mut bufs[i]);
-                        hdrs[i].dwFlags &= !WHDR_DONE;
-                        waveOutWrite(dev, &mut hdrs[i], std::mem::size_of::<WAVEHDR>() as u32);
-                        busy[i] = true;
-                    }
-                }
             }
-            WaitForSingleObject(ev, 40);
+            out.fill(|buf| {
+                if m.voices.is_empty() {
+                    return false;
+                }
+                m.render(buf);
+                true
+            });
         }
-        waveOutReset(dev);
-        for h in hdrs.iter_mut() {
-            waveOutUnprepareHeader(dev, h, std::mem::size_of::<WAVEHDR>() as u32);
-        }
-        waveOutClose(dev);
-        CloseHandle(ev);
+        out.wait(40);
     }
 }
 

@@ -1,8 +1,8 @@
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use windows_sys::Win32::Foundation::RECT;
-use windows_sys::Win32::Graphics::Gdi::{HDC, HFONT};
+use crate::win::RECT;
+use crate::win::{HDC, HFONT};
 
 use crate::character::{Character, Key};
 use crate::mods::Base;
@@ -79,10 +79,10 @@ fn sheet_prompt(base: Base) -> String {
 /// Saves `base`'s pose sheet, made big on white for AI tools, in the user's Downloads folder
 /// and shows it in Explorer.
 fn save_sample(base: Base) -> Result<std::path::PathBuf, String> {
-    let downloads = std::env::var_os("USERPROFILE").map(|h| PathBuf::from(h).join("Downloads")).filter(|d| d.is_dir()).unwrap_or_else(crate::config::data_dir);
+    let downloads = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).map(|h| PathBuf::from(h).join("Downloads")).filter(|d| d.is_dir()).unwrap_or_else(crate::config::data_dir);
     let path = downloads.join(format!("mpets-mau-{}.png", base.file()));
     crate::builder::pose_sheet_for_ai(&base.template(), 4).save(&path).map_err(|e| format!("Không lưu được ảnh mẫu: {e}"))?;
-    let _ = std::process::Command::new("explorer").arg(format!("/select,{}", path.display())).spawn();
+    crate::win::reveal_file(&path);
     Ok(path)
 }
 
@@ -621,11 +621,7 @@ mod tests {
     #[ignore]
     fn import_live() {
         let dir = std::env::var("MPETS_PREVIEW").expect("MPETS_PREVIEW");
-        unsafe {
-            windows_sys::Win32::UI::HiDpi::SetProcessDpiAwarenessContext(
-                windows_sys::Win32::UI::HiDpi::DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
-            );
-        }
+        crate::win::dpi_aware();
         let dib = Dib::new(W, MAX_H);
         let h = Layout::new(dib.dc(), &fonts(), MAX_H).h;
         for (name, tab) in [("import_2d", 0u8), ("import_3d", 1), ("import_sheet", 2)] {
@@ -645,11 +641,7 @@ mod tests {
                     });
                     img.save(format!("{dir}/{name}.png")).unwrap();
                 }
-                unsafe {
-                    use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
-                    keybd_event(VK_ESCAPE as u8, 0, 0, 0);
-                    keybd_event(VK_ESCAPE as u8, 0, KEYEVENTF_KEYUP, 0);
-                }
+                crate::win::tap_key(0x1B);
             });
             assert!(run_tab(true, tab, Base::ALL[2], false, None).0.is_none());
             shot.join().unwrap();

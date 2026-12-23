@@ -2,12 +2,8 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use windows_sys::Win32::Foundation::RECT;
-use windows_sys::Win32::Graphics::Gdi::HFONT;
-use windows_sys::Win32::Media::Audio::{
-    waveInAddBuffer, waveInClose, waveInOpen, waveInPrepareHeader, waveInReset, waveInStart, waveInUnprepareHeader, HWAVEIN,
-    WAVEFORMATEX, WAVEHDR, WAVE_FORMAT_PCM, WAVE_MAPPER, WHDR_DONE,
-};
+use crate::win::RECT;
+use crate::win::HFONT;
 
 use crate::character::{Character, Key};
 use crate::setup::{blend, BG, GREEN, GREEN_D, INK, PINK, PINK_D, PINK_L, RED, SKY, SKY_D, SOFT, WHITE, YELLOW, YELLOW_D};
@@ -244,57 +240,33 @@ pub fn encode(s: &[i16]) -> Vec<u8> {
 
 /// Microphone recording into one buffer of up to MAX_SECS.
 struct Recorder {
-    dev: HWAVEIN,
-    hdr: Box<WAVEHDR>,
-    buf: Box<[i16]>,
+    mic: win::MicIn,
+    full: Option<Vec<i16>>,
     started: Instant,
 }
 
 impl Recorder {
     fn start() -> Option<Recorder> {
-        let fmt = WAVEFORMATEX {
-            wFormatTag: WAVE_FORMAT_PCM as u16,
-            nChannels: 1,
-            nSamplesPerSec: RATE,
-            nAvgBytesPerSec: RATE * 2,
-            nBlockAlign: 2,
-            wBitsPerSample: 16,
-            cbSize: 0,
-        };
-        let mut buf: Box<[i16]> = vec![0i16; (MAX_SECS * RATE as f32) as usize].into_boxed_slice();
-        // SAFETY: the buffer and header are boxed, so they stay put until `finish` unprepares them.
-        unsafe {
-            let mut dev: HWAVEIN = std::mem::zeroed();
-            if waveInOpen(&mut dev, WAVE_MAPPER, &fmt, 0, 0, 0) != 0 {
-                return None;
-            }
-            let mut hdr: Box<WAVEHDR> = Box::new(std::mem::zeroed());
-            hdr.lpData = buf.as_mut_ptr() as *mut u8;
-            hdr.dwBufferLength = (buf.len() * 2) as u32;
-            let size = std::mem::size_of::<WAVEHDR>() as u32;
-            if waveInPrepareHeader(dev, &mut *hdr, size) != 0 || waveInAddBuffer(dev, &mut *hdr, size) != 0 || waveInStart(dev) != 0 {
-                waveInClose(dev);
-                return None;
-            }
-            Some(Recorder { dev, hdr, buf, started: Instant::now() })
-        }
+        let mic = win::MicIn::open(RATE, (MAX_SECS * RATE as f32) as usize, 1)?;
+        Some(Recorder { mic, full: None, started: Instant::now() })
     }
 
-    fn full(&self) -> bool {
-        self.hdr.dwFlags & WHDR_DONE != 0
+    fn full(&mut self) -> bool {
+        if self.full.is_none() {
+            let full = &mut self.full;
+            self.mic.drain(|c| *full = Some(c.to_vec()));
+        }
+        self.full.is_some()
     }
 
     /// Stops and returns what was recorded.
-    fn finish(mut self) -> Vec<i16> {
-        // SAFETY: same device and header as in `start`.
-        unsafe {
-            waveInReset(self.dev);
-            let n = (self.hdr.dwBytesRecorded / 2) as usize;
-            waveInUnprepareHeader(self.dev, &mut *self.hdr, std::mem::size_of::<WAVEHDR>() as u32);
-            waveInClose(self.dev);
-            let raw: Vec<f32> = self.buf[..n.min(self.buf.len())].iter().map(|v| *v as f32 / 32768.0).collect();
-            tidy(&raw)
-        }
+    fn finish(self) -> Vec<i16> {
+        let got = match self.full {
+            Some(v) => v,
+            None => self.mic.stop(),
+        };
+        let raw: Vec<f32> = got.iter().map(|v| *v as f32 / 32768.0).collect();
+        tidy(&raw)
     }
 }
 
@@ -559,7 +531,7 @@ pub fn run(ch: &Character, sound: &mut Sound, on: &mut bool, volume: &mut u32, a
         let c = win::cursor();
         let (ux, uy) = ((c.0 as i32 - wx).div_euclid(p), (c.1 as i32 - wy).div_euclid(p));
         let mut done = false;
-        let mut stop_rec = rec.as_ref().is_some_and(|(_, r)| r.full());
+        let mut stop_rec = rec.as_mut().is_some_and(|(_, r)| r.full());
         for ev in win::take_events() {
             if ev.hwnd != hwnd {
                 others.push(ev);
@@ -748,11 +720,7 @@ mod live {
     #[ignore]
     fn voice_live() {
         let dir = std::env::var("MPETS_PREVIEW").expect("MPETS_PREVIEW");
-        unsafe {
-            windows_sys::Win32::UI::HiDpi::SetProcessDpiAwarenessContext(
-                windows_sys::Win32::UI::HiDpi::DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
-            );
-        }
+        crate::win::dpi_aware();
         let h = height();
         let shot = std::thread::spawn(move || {
             std::thread::sleep(Duration::from_millis(2500));
@@ -769,11 +737,7 @@ mod live {
                 });
                 img.save(format!("{dir}/voice.png")).unwrap();
             }
-            unsafe {
-                use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
-                keybd_event(VK_ESCAPE as u8, 0, 0, 0);
-                keybd_event(VK_ESCAPE as u8, 0, KEYEVENTF_KEYUP, 0);
-            }
+            crate::win::tap_key(0x1B);
         });
         let ch = Character::cat_3d(1);
         let mut sound = Sound::new(false, 0.5);

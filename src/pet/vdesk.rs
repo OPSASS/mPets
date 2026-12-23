@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::fmt::Write as _;
 
 use image::RgbaImage;
-use windows_sys::Win32::Foundation::RECT;
+use crate::win::RECT;
 
 use super::*;
 use crate::character::{Character, Style, KEY_COUNT};

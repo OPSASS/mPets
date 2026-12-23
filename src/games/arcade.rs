@@ -1,5 +1,5 @@
-use windows_sys::Win32::Foundation::RECT;
-use windows_sys::Win32::Graphics::Gdi::HFONT;
+use crate::win::RECT;
+use crate::win::HFONT;
 
 use super::{fill, Blocks, GameKind, Shooter, COLS, GOAL_KILLS, GOAL_LINES, HANDOVER, ROWS};
 use crate::rng::Rng;

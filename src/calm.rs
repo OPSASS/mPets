@@ -1,5 +1,5 @@
-use windows_sys::Win32::Foundation::RECT;
-use windows_sys::Win32::Graphics::Gdi::HFONT;
+use crate::win::RECT;
+use crate::win::HFONT;
 
 use crate::character::Key;
 use crate::sound::Sfx;

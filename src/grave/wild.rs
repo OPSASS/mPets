@@ -1,4 +1,4 @@
-use windows_sys::Win32::Foundation::RECT;
+use crate::win::RECT;
 
 use crate::cells::Cells;
 use crate::rng::Rng;

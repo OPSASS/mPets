@@ -5,7 +5,7 @@ use std::process::{Child, Command};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
-use windows_sys::Win32::Foundation::RECT;
+use crate::win::RECT;
 
 use crate::win::{self, PetWindow, WinKind};
 
@@ -954,9 +954,7 @@ mod tests {
     #[test]
     #[ignore]
     fn cinema_handoff() {
-        unsafe {
-            windows_sys::Win32::UI::HiDpi::SetProcessDpiAwarenessContext(windows_sys::Win32::UI::HiDpi::DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
-        }
+        crate::win::dpi_aware();
         // An Edge left running on the player profile (the app was killed with a theater open).
         let profile = crate::config::data_dir().join("cinema");
         let mut left = Command::new(edge_path().expect("edge")).arg("--app=about:blank").arg(format!("--user-data-dir={}", profile.display())).spawn().unwrap();
@@ -982,9 +980,7 @@ mod tests {
     #[ignore]
     fn cinema_live() {
         let dir = std::env::var("MPETS_PREVIEW").expect("MPETS_PREVIEW");
-        unsafe {
-            windows_sys::Win32::UI::HiDpi::SetProcessDpiAwarenessContext(windows_sys::Win32::UI::HiDpi::DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
-        }
+        crate::win::dpi_aware();
         let area = win::work_area();
         let shot = |name: &str| {
             if let Some(px) = crate::mischief::capture(area) {

@@ -267,7 +267,7 @@ fn with_tower(s: &mut Sim) -> Vec<(f32, f32)> {
     ];
     s.world.set_extra(ledges.clone());
     // The tower's window, which the pet rides on like any other.
-    let r = |left, top, right, bottom| windows_sys::Win32::Foundation::RECT { left, top, right, bottom };
+    let r = |left, top, right, bottom| crate::win::RECT { left, top, right, bottom };
     crate::world::fake::set(crate::world::fake::Desk { screen: r(0, 0, 3840, 1080), work: r(0, 0, 3840, 1040), wins: vec![(777, r(1000, 870, 1110, 1040))] });
     ledges.iter().map(|l| ((l.left + l.right) as f32 / 2.0, l.y as f32)).collect()
 }
@@ -565,8 +565,8 @@ fn free_roam_walks_diagonally_and_stays_on_screen() {
     let (x, y) = (s.pet.x, (v.top + 200) as f32);
     s.pet.end_activity(&mut s.props, &mut s.mis);
     s.pet.press((x, s.pet.y - 20.0));
-    s.pet.drag_move((x, y - 20.0), 1.0, windows_sys::Win32::Foundation::RECT { left: v.left, top: v.top, right: v.right, bottom: v.bottom });
-    s.pet.drag_move((x, y - 20.0), 1.2, windows_sys::Win32::Foundation::RECT { left: v.left, top: v.top, right: v.right, bottom: v.bottom });
+    s.pet.drag_move((x, y - 20.0), 1.0, crate::win::RECT { left: v.left, top: v.top, right: v.right, bottom: v.bottom });
+    s.pet.drag_move((x, y - 20.0), 1.2, crate::win::RECT { left: v.left, top: v.top, right: v.right, bottom: v.bottom });
     let (w, r) = (&s.world as *const World, &mut s.rng as *mut Rng);
     // SAFETY: separate fields of `s`.
     unsafe { s.pet.release((x, y - 20.0), 2.0, &*w, &mut s.props, &mut s.mis, &mut *r) };
@@ -620,7 +620,7 @@ fn a_roaming_pet_moved_by_the_user_carries_on_from_where_it_was_put() {
     s.run(1.0, |_, _, _, _| {});
     assert!(s.pet.path.is_some());
     // Picked up and dropped far away from its route.
-    let area = windows_sys::Win32::Foundation::RECT { left: v.left, top: v.top, right: v.right, bottom: v.bottom };
+    let area = crate::win::RECT { left: v.left, top: v.top, right: v.right, bottom: v.bottom };
     let drop = (v.right as f32 - 300.0, v.top as f32 + 500.0);
     s.pet.press((s.pet.x, s.pet.y - 20.0));
     s.pet.drag_move((drop.0, drop.1 - 20.0), 1.0, area);
@@ -1006,7 +1006,7 @@ fn shaken_hard_it_gets_dizzy_and_shaken_long_it_is_sick() {
     for (swings, dizzy, sick) in [(2, false, false), (12, true, false), (40, true, true)] {
         let mut s = Sim::new(true);
         let v = s.world.virt;
-        let area = windows_sys::Win32::Foundation::RECT { left: v.left, top: v.top, right: v.right, bottom: v.bottom };
+        let area = crate::win::RECT { left: v.left, top: v.top, right: v.right, bottom: v.bottom };
         let (x, y) = (s.pet.x, s.pet.y - 20.0);
         let hunger = s.pet.needs.hunger;
         s.pet.press((x, y));

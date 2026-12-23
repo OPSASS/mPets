@@ -3,7 +3,7 @@ mod wild;
 
 use std::path::PathBuf;
 
-use windows_sys::Win32::Foundation::RECT;
+use crate::win::RECT;
 
 use crate::bubble::{self, Icon, Panel, PanelItem, Stat};
 use crate::cells::{mix, noise, Cells};

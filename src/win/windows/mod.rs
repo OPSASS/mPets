@@ -31,6 +31,71 @@ use windows_sys::Win32::UI::Shell::{
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
+mod audio;
+mod desktop;
+mod net;
+pub use audio::*;
+pub use desktop::*;
+pub use net::*;
+
+pub use windows_sys::Win32::Foundation::{HWND, POINT, RECT, SIZE};
+pub use windows_sys::Win32::Graphics::Gdi::{HDC, HFONT};
+pub use windows_sys::Win32::UI::WindowsAndMessaging::HICON;
+
+/// Makes the process per-monitor DPI aware, so every window works in real screen pixels.
+pub fn dpi_aware() {
+    unsafe {
+        windows_sys::Win32::UI::HiDpi::SetProcessDpiAwarenessContext(
+            windows_sys::Win32::UI::HiDpi::DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+        );
+    }
+}
+
+/// Size of the primary screen in pixels.
+#[cfg(test)]
+pub fn screen_size() -> (i32, i32) {
+    unsafe { (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)) }
+}
+
+/// Captures a screen region (screen coordinates). Pixels are 0xAARRGGBB, alpha = 255.
+/// The capture stays in RAM only and is never saved.
+pub fn capture_screen(r: RECT) -> Option<Vec<u32>> {
+    let (w, h) = (r.right - r.left, r.bottom - r.top);
+    if w <= 0 || h <= 0 {
+        return None;
+    }
+    unsafe {
+        let screen = GetDC(null_mut());
+        let mem = CreateCompatibleDC(screen);
+        let bmi = bitmap_info(w, h);
+        let mut bits = null_mut();
+        let bmp = CreateDIBSection(mem, &bmi, DIB_RGB_COLORS, &mut bits, null_mut(), 0);
+        let old = SelectObject(mem, bmp);
+        let ok = BitBlt(mem, 0, 0, w, h, screen, r.left, r.top, SRCCOPY) != 0;
+        let out = if ok && !bits.is_null() {
+            let src = std::slice::from_raw_parts(bits as *const u32, (w * h) as usize);
+            Some(src.iter().map(|&c| c | 0xFF00_0000).collect())
+        } else {
+            None
+        };
+        SelectObject(mem, old);
+        DeleteObject(bmp);
+        DeleteDC(mem);
+        ReleaseDC(null_mut(), screen);
+        out
+    }
+}
+
+/// Presses and releases a key, for the live preview tests that close their windows.
+#[cfg(test)]
+pub fn tap_key(vk: u16) {
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{keybd_event, KEYEVENTF_KEYUP};
+    unsafe {
+        keybd_event(vk as u8, 0, 0, 0);
+        keybd_event(vk as u8, 0, KEYEVENTF_KEYUP, 0);
+    }
+}
+
 pub fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(Some(0)).collect()
 }
@@ -688,6 +753,11 @@ pub fn search_web(query: &str) {
         }
     }
     open_url(&format!("https://www.google.com/search?q={q}"));
+}
+
+/// Shows a file selected in Explorer.
+pub fn reveal_file(path: &std::path::Path) {
+    let _ = std::process::Command::new("explorer").arg(format!("/select,{}", path.display())).spawn();
 }
 
 /// Opens a URL in the default browser.

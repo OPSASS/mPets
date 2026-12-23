@@ -1,8 +1,4 @@
-use std::mem::{size_of, zeroed};
-use std::ptr::null_mut;
-
-use windows_sys::Win32::Foundation::RECT;
-use windows_sys::Win32::Graphics::Gdi::*;
+use crate::win::RECT;
 
 use crate::world::{Surface, World};
 
@@ -22,36 +18,7 @@ const RETURN_TIME: f32 = 0.8;
 /// The capture stays in RAM only and is never saved. Only a bit the pet picks up is shown to
 /// the members of a LAN room.
 pub fn capture(r: RECT) -> Option<Vec<u32>> {
-    let (w, h) = (r.right - r.left, r.bottom - r.top);
-    if w <= 0 || h <= 0 {
-        return None;
-    }
-    unsafe {
-        let screen = GetDC(null_mut());
-        let mem = CreateCompatibleDC(screen);
-        let mut bmi: BITMAPINFO = zeroed();
-        bmi.bmiHeader.biSize = size_of::<BITMAPINFOHEADER>() as u32;
-        bmi.bmiHeader.biWidth = w;
-        bmi.bmiHeader.biHeight = -h;
-        bmi.bmiHeader.biPlanes = 1;
-        bmi.bmiHeader.biBitCount = 32;
-        bmi.bmiHeader.biCompression = BI_RGB;
-        let mut bits = null_mut();
-        let bmp = CreateDIBSection(mem, &bmi, DIB_RGB_COLORS, &mut bits, null_mut(), 0);
-        let old = SelectObject(mem, bmp);
-        let ok = BitBlt(mem, 0, 0, w, h, screen, r.left, r.top, SRCCOPY) != 0;
-        let out = if ok && !bits.is_null() {
-            let src = std::slice::from_raw_parts(bits as *const u32, (w * h) as usize);
-            Some(src.iter().map(|&c| c | 0xFF00_0000).collect())
-        } else {
-            None
-        };
-        SelectObject(mem, old);
-        DeleteObject(bmp);
-        DeleteDC(mem);
-        ReleaseDC(null_mut(), screen);
-        out
-    }
+    crate::win::capture_screen(r)
 }
 
 #[inline]
@@ -1032,15 +999,8 @@ mod live {
     #[ignore]
     fn live_scan() {
         let dir = std::env::var("MPETS_PREVIEW").expect("MPETS_PREVIEW");
-        unsafe {
-            windows_sys::Win32::UI::HiDpi::SetProcessDpiAwarenessContext(
-                windows_sys::Win32::UI::HiDpi::DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
-            );
-        }
-        let (w, h) = unsafe {
-            use windows_sys::Win32::UI::WindowsAndMessaging::*;
-            (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN))
-        };
+        crate::win::dpi_aware();
+        let (w, h) = crate::win::screen_size();
         let r = RECT { left: 0, top: h - 140, right: w, bottom: h };
         let px = capture(r).unwrap();
         let (cw, ch) = (w as usize, 140usize);
