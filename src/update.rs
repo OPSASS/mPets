@@ -10,6 +10,8 @@ const UPDATE_URL: &str = "https://mpets.pages.dev/update/";
 const PUBLIC_KEY: &str = "81df8f3d035cd0eb4f327cca6e66fa2e3b4d3421065180203f7a45045b40cc9b9986be3533f9086c4c843d0393bc30761923702bf4afa65e5376b03481304885";
 /// Command-line flag given to the new process after an update.
 pub const UPDATED_FLAG: &str = "--updated";
+/// The signed description of the newest release for this platform.
+const MANIFEST: &str = if cfg!(windows) { "latest.json" } else { "latest-macos.json" };
 /// Downloads larger than this are refused.
 const MAX_BYTES: usize = 64 << 20;
 
@@ -191,10 +193,7 @@ fn parse_manifest(json: &str, key_hex: &str) -> Option<Release> {
 
 /// The newest release if it is newer than this build.
 fn fetch_latest() -> Result<Option<Release>, String> {
-    if !cfg!(windows) {
-        return Err("Bản macOS chưa tự cập nhật được. Hãy tải bản mới ở trang tải MPets.".into());
-    }
-    let body = http_get(&format!("{UPDATE_URL}latest.json"))?;
+    let body = http_get(&format!("{UPDATE_URL}{MANIFEST}"))?;
     let json = String::from_utf8_lossy(&body);
     let rel = parse_manifest(&json, PUBLIC_KEY).ok_or("Thông tin bản mới không hợp lệ hoặc sai chữ ký, đã bỏ qua.")?;
     Ok(is_newer(&rel.version, env!("CARGO_PKG_VERSION")).then_some(rel))
@@ -219,46 +218,95 @@ fn exe_path() -> Result<PathBuf, String> {
     std::env::current_exe().map_err(|e| format!("Không tìm thấy file chạy của app: {e}"))
 }
 
-fn old_path(exe: &Path) -> PathBuf {
-    exe.with_extension("old")
+/// What an update replaces: the executable on Windows, the whole `MPets.app` on macOS.
+fn installed_path() -> Result<PathBuf, String> {
+    let exe = exe_path()?;
+    if cfg!(windows) {
+        return Ok(exe);
+    }
+    exe.ancestors()
+        .nth(3)
+        .filter(|a| a.extension().is_some_and(|e| e == "app"))
+        .map(Path::to_path_buf)
+        .ok_or_else(|| "App không chạy từ MPets.app nên không tự cập nhật được. Hãy tải bản mới thủ công.".into())
 }
 
-/// Removes the executable left behind by the previous update (it was still running then).
+fn old_path(p: &Path) -> PathBuf {
+    p.with_extension("old")
+}
+
+fn remove_any(p: &Path) {
+    let _ = std::fs::remove_file(p);
+    let _ = std::fs::remove_dir_all(p);
+}
+
+/// Removes what the previous update left behind (it was still running then).
 pub fn cleanup() {
-    if let Ok(exe) = exe_path() {
-        let _ = std::fs::remove_file(old_path(&exe));
-        let _ = std::fs::remove_file(exe.with_extension("new"));
+    if let Ok(p) = installed_path() {
+        remove_any(&old_path(&p));
+        remove_any(&p.with_extension("new"));
     }
 }
 
-/// Downloads the new executable, checks it against the signed size and SHA-256 and swaps it in.
-/// A running exe cannot be overwritten on Windows but it can be renamed, so the current one becomes `.old`.
+/// Downloads the new release, checks it against the signed size and SHA-256 and swaps it in.
+/// A running program cannot be overwritten on Windows but it can be renamed, so the current one
+/// becomes `.old`.
 fn install(rel: &Release) -> Result<(), String> {
-    let exe_bytes = http_get(&rel.page)?;
-    if !exe_bytes.starts_with(b"MZ") {
-        return Err("File tải về không phải chương trình Windows.".into());
+    let bytes = http_get(&rel.page)?;
+    let kind_ok = if cfg!(windows) { bytes.starts_with(b"MZ") } else { bytes.starts_with(b"PK") };
+    if !kind_ok {
+        return Err("File tải về không đúng loại, đã huỷ cập nhật.".into());
     }
-    if exe_bytes.len() != rel.size || sha256(&exe_bytes) != Some(rel.sha) {
+    if bytes.len() != rel.size || sha256(&bytes) != Some(rel.sha) {
         return Err("File tải về không khớp checksum, đã huỷ cập nhật.".into());
     }
-    let exe = exe_path()?;
-    let new = exe.with_extension("new");
-    let old = old_path(&exe);
+    let target = installed_path()?;
+    let new = target.with_extension("new");
+    let old = old_path(&target);
     let denied = |e: std::io::Error| format!("Không ghi được vào thư mục của app ({e}). Hãy tải bản mới thủ công.");
-    std::fs::write(&new, &exe_bytes).map_err(denied)?;
-    let _ = std::fs::remove_file(&old);
-    std::fs::rename(&exe, &old).map_err(denied)?;
-    if let Err(e) = std::fs::rename(&new, &exe) {
-        let _ = std::fs::rename(&old, &exe);
+    remove_any(&new);
+    if cfg!(windows) {
+        std::fs::write(&new, &bytes).map_err(denied)?;
+    } else {
+        unpack_app(&bytes, &new)?;
+    }
+    remove_any(&old);
+    std::fs::rename(&target, &old).map_err(denied)?;
+    if let Err(e) = std::fs::rename(&new, &target) {
+        let _ = std::fs::rename(&old, &target);
         return Err(denied(e));
     }
     Ok(())
 }
 
-/// Starts the freshly installed executable; it waits for this process to exit.
+/// Unzips a release's `MPets.app` into `dest` with the system's `ditto`.
+fn unpack_app(zip: &[u8], dest: &Path) -> Result<(), String> {
+    let fail = || "Không giải nén được bản mới. Hãy tải bản mới thủ công.".to_string();
+    let parent = dest.parent().ok_or_else(fail)?;
+    let work = parent.join(".mpets-update");
+    remove_any(&work);
+    std::fs::create_dir_all(&work).map_err(|_| fail())?;
+    let file = work.join("update.zip");
+    std::fs::write(&file, zip).map_err(|_| fail())?;
+    let ok = std::process::Command::new("ditto").arg("-x").arg("-k").arg(&file).arg(&work).status().is_ok_and(|s| s.success());
+    let app = work.join("MPets.app");
+    let result = if ok && app.join("Contents").join("MacOS").join("mpets").exists() {
+        std::fs::rename(&app, dest).map_err(|_| fail())
+    } else {
+        Err(fail())
+    };
+    remove_any(&work);
+    result
+}
+
+/// Starts the freshly installed version; it waits for this process to exit.
 pub fn restart() {
-    if let Ok(exe) = exe_path() {
-        let _ = std::process::Command::new(exe).arg(UPDATED_FLAG).spawn();
+    if cfg!(windows) {
+        if let Ok(exe) = exe_path() {
+            let _ = std::process::Command::new(exe).arg(UPDATED_FLAG).spawn();
+        }
+    } else if let Ok(app) = installed_path() {
+        let _ = std::process::Command::new("open").arg("-n").arg(&app).arg("--args").arg(UPDATED_FLAG).spawn();
     }
 }
 

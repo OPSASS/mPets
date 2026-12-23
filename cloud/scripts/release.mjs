@@ -46,20 +46,41 @@ if (!built.includes(publicHex(key))) {
   throw new Error("this mpets.exe does not carry the public key of the signing key: rebuild after updating src/update.rs");
 }
 
+const notes = process.argv.slice(2).join(" ");
+
+/** The signed manifest of one platform's download. */
+function signed(path, file) {
+  const data = readFileSync(path);
+  const m = {
+    version,
+    file,
+    sha256: createHash("sha256").update(data).digest("hex"),
+    size: String(data.length),
+    notes,
+    date: new Date(statSync(path).mtime).toISOString(),
+  };
+  m.sig = sign("sha256", Buffer.from(signedText(m)), { key, dsaEncoding: "ieee-p1363" }).toString("hex");
+  return m;
+}
+
 const file = `mpets-${version}.exe`;
-const manifest = {
-  version,
-  file,
-  sha256: createHash("sha256").update(bytes).digest("hex"),
-  size: String(bytes.length),
-  notes: process.argv.slice(2).join(" "),
-  date: new Date(statSync(exe).mtime).toISOString(),
-};
-manifest.sig = sign("sha256", Buffer.from(signedText(manifest)), { key, dsaEncoding: "ieee-p1363" }).toString("hex");
+const manifest = signed(exe, file);
+
+// The macOS app is built on a Mac or by the release workflow: put its zip in dist/ to ship it too.
+const macZip = process.env.MPETS_MAC_ZIP ?? join(root, "dist", `MPets-v${version}-macos.zip`);
+const hasMac = existsSync(macZip);
+if (hasMac && statSync(macZip).size > MAX_ASSET) throw new Error(`${macZip} is over the ${MAX_ASSET} byte asset limit`);
 
 mkdirSync(OUT, { recursive: true });
 for (const f of readdirSync(OUT)) rmSync(join(OUT, f));
 copyFileSync(exe, join(OUT, file));
 writeFileSync(join(OUT, "latest.json"), JSON.stringify(manifest, null, 2));
-console.log(`Signed v${version} (${manifest.sha256.slice(0, 12)}...), deploying.`);
+if (hasMac) {
+  const macFile = `mpets-${version}-macos.zip`;
+  copyFileSync(macZip, join(OUT, macFile));
+  writeFileSync(join(OUT, "latest-macos.json"), JSON.stringify(signed(macZip, macFile), null, 2));
+} else {
+  console.log(`No ${macZip}: macOS users keep their version until it is shipped.`);
+}
+console.log(`Signed v${version} (${manifest.sha256.slice(0, 12)}...)${hasMac ? " with the macOS app" : ""}, deploying.`);
 execSync("npm run deploy", { cwd: cloud, stdio: "inherit" });
