@@ -8,6 +8,7 @@ use std::path::PathBuf;
 use windows_sys::Win32::Foundation::RECT;
 
 use crate::cells::{noise, Cells};
+use crate::music::{Beat, Groove};
 use crate::rng::Rng;
 use crate::sound::Sfx;
 use crate::win::{self, EvKind, PetWindow, WinKind};
@@ -130,8 +131,10 @@ pub struct Fish {
     /// Seconds it keeps fleeing, and stays blown up (puffers).
     scared: f32,
     puffed: f32,
+    /// Wears sunglasses while the music plays.
+    shades: bool,
     sprite: Sprite,
-    sprite_key: (u8, bool),
+    sprite_key: (u8, bool, bool),
     out: Option<Out>,
 }
 
@@ -157,8 +160,9 @@ impl Fish {
             phase: 0.0,
             scared: 0.0,
             puffed: 0.0,
+            shades: false,
             sprite: Sprite::new(&KINDS[kind], variety as usize, 1.0, false),
-            sprite_key: (99, false),
+            sprite_key: (99, false, false),
             out: None,
         };
         f.resprite();
@@ -181,10 +185,11 @@ impl Fish {
 
     /// Redraws its picture when it grew or blew up.
     fn resprite(&mut self) {
-        let key = ((self.growth * 2.0) as u8, self.puffed > 0.0);
+        let key = ((self.growth * 2.0) as u8, self.puffed > 0.0, self.shades && !self.dead);
         if key != self.sprite_key {
             self.sprite_key = key;
-            self.sprite = Sprite::new(self.info(), self.variety as usize, 0.6 + 0.2 * key.0 as f32, key.1);
+            let s = Sprite::new(self.info(), self.variety as usize, 0.6 + 0.2 * key.0 as f32, key.1);
+            self.sprite = if key.2 { s.shaded() } else { s };
         }
     }
 
@@ -320,6 +325,10 @@ pub struct Tank {
     pub restack: bool,
     /// Something worth saving happened.
     pub changed: bool,
+    /// The beat of the music playing, which the fish dance to.
+    pub music: Option<Beat>,
+    /// Beats danced since the music began, plus the part of the current one.
+    dance: Option<f32>,
 }
 
 fn file() -> PathBuf {
@@ -378,6 +387,8 @@ impl Tank {
             pearls: 0,
             restack: false,
             changed: false,
+            music: None,
+            dance: None,
         };
         t.set_size(1);
         t
@@ -603,6 +614,7 @@ impl Tank {
         } else {
             self.dirt = (self.dirt + self.dirt_rate() * slow).min(100.0);
         }
+        self.groove();
         self.grow_algae(slow);
         self.move_food(dt);
         self.move_bubbles(dt);
@@ -628,6 +640,45 @@ impl Tank {
             self.notes.push("Trong bể đói meo rồi, cho ăn đi.".into());
         } else if !self.living().any(|f| f.hunger > 60.0) {
             self.warned.1 = false;
+        }
+    }
+
+    /// Follows the music: counts its beats, and hands out sunglasses when a song starts.
+    fn groove(&mut self) {
+        let Some(b) = self.music else {
+            if self.dance.take().is_some() {
+                for f in &mut self.fish {
+                    f.shades = false;
+                }
+            }
+            return;
+        };
+        let d = match self.dance {
+            None => {
+                for f in &mut self.fish {
+                    f.shades = !f.dead && self.rng.chance(0.5);
+                }
+                b.phase
+            }
+            Some(d) => {
+                let whole = if b.phase < d.fract() - 0.3 { d.floor() + 1.0 } else { d.floor() };
+                whole + b.phase
+            }
+        };
+        self.dance = Some(d);
+    }
+
+    /// How far the dance has come, in beats, while the fish dance.
+    fn dancing(&self) -> Option<f32> {
+        self.dance.filter(|_| self.change.is_none())
+    }
+
+    /// How hard they dance: a slow song only sways them.
+    fn dance_strength(&self) -> f32 {
+        match self.music.map(|b| b.groove) {
+            Some(Groove::Calm) => 0.4,
+            Some(Groove::Sway) => 0.7,
+            _ => 1.0,
         }
     }
 
@@ -732,6 +783,7 @@ impl Tank {
             (dx.abs() < w && dy.abs() < h).then(|| (push(dx), push(dy)))
         });
         let (night, gasping, t, top) = (!self.light, self.dirt > 72.0, self.t, self.surface());
+        let dancing = self.dancing().is_some();
         let f = &mut self.fish[i];
         if f.dead {
             // Floats up and drifts.
@@ -777,6 +829,8 @@ impl Tank {
             speed *= 3.0;
         } else if night && meal.is_none() {
             speed *= 0.25;
+        } else if dancing && meal.is_none() {
+            speed *= 0.4;
         }
         if let (None, Some((ax, ay))) = (meal, away) {
             f.vx += ax * dt * 14.0;
@@ -1013,6 +1067,8 @@ impl Tank {
     fn fps(&self, away: f32) -> f32 {
         if self.drag != Drag::None || self.change.is_some() {
             20.0
+        } else if self.dancing().is_some() {
+            15.0
         } else if away > 120.0 || !self.light {
             5.0
         } else {
@@ -1028,6 +1084,9 @@ impl Tank {
         let flying = self.fish.iter().any(|f| f.out.as_ref().is_some_and(|o| !o.landed || o.grab.is_some()));
         if flying || self.drag != Drag::None || (self.tool != Tool::None && self.tool_idle < 1.0) {
             return 1.0 / 60.0;
+        }
+        if self.fish.iter().any(|f| f.out.as_ref().is_some_and(|o| o.vx != 0.0)) {
+            return 1.0 / 30.0;
         }
         1.0 / self.fps(away)
     }
@@ -1067,6 +1126,25 @@ impl Tank {
                     o.landed = true;
                     (o.vx, o.vy) = (0.0, 0.0);
                 }
+            } else if !f.dead && KINDS[f.kind].amphibious() {
+                // Breathes air: strolls about on the floor, stopping now and then.
+                o.y = floor;
+                o.hop -= dt;
+                if o.hop <= 0.0 {
+                    o.hop = self.rng.range(1.5, 5.0);
+                    let pace = KINDS[f.kind].speed.clamp(4.0, 9.0) * 4.0 * k * if old { 0.6 } else { 1.0 };
+                    o.vx = if self.rng.chance(0.3) { 0.0 } else { self.rng.sign() * pace };
+                }
+                x += o.vx * dt;
+                let (l, r) = (area.left as f32 + half, area.right as f32 - half);
+                if x < l || x > r {
+                    x = x.clamp(l, r.max(l));
+                    o.vx = -o.vx;
+                }
+                if o.vx != 0.0 {
+                    f.face = o.vx.signum();
+                    f.turn = f.face;
+                }
             } else {
                 o.y = floor;
                 o.hop -= dt;
@@ -1083,8 +1161,9 @@ impl Tank {
             }
             o.x = Some(x);
             let dry = !f.dead && !KINDS[f.kind].amphibious();
-            if !f.dead && !dry {
-                f.phase = (f.phase + dt * 6.0) % std::f32::consts::TAU;
+            let walking = !f.dead && !dry && o.landed && o.vx != 0.0;
+            if walking {
+                f.phase = (f.phase + dt * 9.0) % std::f32::consts::TAU;
             }
             if dry {
                 o.left -= dt;
@@ -1096,7 +1175,7 @@ impl Tank {
                     f.phase = (f.phase + dt * 16.0) % std::f32::consts::TAU;
                 }
             }
-            let beat = if f.dead { 0 } else { (f.phase * 1.3) as u64 };
+            let beat = if f.dead || (!dry && !walking) { 0 } else { (f.phase * 1.3) as u64 };
             let shown = 1 + beat + 10 * o.left.max(0.0) as u64 + 10_000 * (f.face > 0.0) as u64 + 100_000 * f.dead as u64;
             if o.win.is_none() {
                 o.win = Some(PetWindow::create(WinKind::Pet));
@@ -1108,8 +1187,10 @@ impl Tank {
             if o.shown != shown {
                 o.shown = shown;
                 let mut c = Cells::new(w, h);
-                let (wag, gray) = if f.dead { (0.0, 0.6) } else { (2.5, if old { 0.3 } else { 0.0 }) };
-                f.sprite.draw(&mut c, w as f32 / 2.0, 6.0 + f.sprite.h as f32 / 2.0, f.face, f.phase, wag, f.dead, (0x8A8F98, gray));
+                let (wag, gray) = if f.dead { (0.0, 0.6) } else { (if dry { 2.5 } else { 0.4 }, if old { 0.3 } else { 0.0 }) };
+                // A walker's body rocks a little with each step.
+                let step = if walking && f.phase.sin() > 0.0 { -1.0 } else { 0.0 };
+                f.sprite.draw(&mut c, w as f32 / 2.0, 6.0 + step + f.sprite.h as f32 / 2.0, f.face, f.phase, wag, f.dead, (0x8A8F98, gray));
                 if dry && !f.dead {
                     // Time left, as a bar that turns from blue to red.
                     let (len, part) = (w - 4, o.left / OUT_LIFE);
@@ -1642,13 +1723,18 @@ mod tests {
         save(&mut t, "tank_big");
         t.light = false;
         save(&mut t, "tank_night");
-        let mut c = Cells::new(220, 380);
+        let mut t = tank(&["guppy", "neon", "clown", "goldfish", "perch", "mudskipper", "angel", "betta"]);
+        t.music = Some(Beat { groove: Groove::House, period: 0.5, phase: 0.2, energy: 0.8 });
+        run(&mut t, 20.0);
+        save(&mut t, "tank_dance");
+        let mut c = Cells::new(220, 420);
         let mut y = 2;
         for k in KINDS {
             let mut x = 2;
             let mut tall = 0;
-            for v in 0..k.varieties() {
-                let s = Sprite::new(k, v, 1.0, false);
+            for v in 0..k.varieties() + 1 {
+                let s = Sprite::new(k, v.min(k.varieties() - 1), 1.0, false);
+                let s = if v == k.varieties() { s.shaded() } else { s };
                 s.draw(&mut c, (x + s.w / 2) as f32, y as f32 + s.h as f32 / 2.0, 1.0, 0.0, 0.0, false, (0, 0.0));
                 x += s.w + 3;
                 tall = tall.max(s.h);
@@ -1656,7 +1742,7 @@ mod tests {
             y += tall + 3;
         }
         t.cells = c;
-        let img = image::RgbaImage::from_fn(880, 1520, |x, y| {
+        let img = image::RgbaImage::from_fn(880, 1680, |x, y| {
             let c = t.cells.get(x as i32 / 4, y as i32 / 4);
             if c == 0 { image::Rgba([120, 190, 220, 255]) } else { image::Rgba([(c >> 16) as u8, (c >> 8) as u8, c as u8, 255]) }
         });
@@ -1667,6 +1753,38 @@ mod tests {
             run(&mut t, 20.0);
             save(&mut t, &format!("scene_{i}"));
         }
+    }
+
+    #[test]
+    fn fish_dance_to_music_some_in_sunglasses() {
+        let mut t = tank(&["guppy", "guppy", "neon", "clown", "goldfish", "angel", "betta", "platy"]);
+        t.music = Some(Beat { groove: Groove::Dance, period: 0.5, phase: 0.1, energy: 0.8 });
+        run(&mut t, 2.0);
+        assert!(t.dancing().is_some());
+        assert!(t.fish.iter().any(|f| f.shades));
+        assert!(t.fish.iter().any(|f| f.sprite_key.2));
+        t.music = None;
+        run(&mut t, 1.0);
+        assert!(t.dancing().is_none());
+        assert!(t.fish.iter().all(|f| !f.shades && !f.sprite_key.2));
+    }
+
+    #[test]
+    fn fish_that_breathe_air_walk_about_outside() {
+        let mut t = tank(&["mudskipper", "guppy"]);
+        let area = RECT { left: 0, top: 0, right: 1600, bottom: 900 };
+        t.take_out(0, (800.0, 880.0), (0.0, 0.0));
+        t.take_out(1, (400.0, 880.0), (0.0, 0.0));
+        let mut xs = Vec::new();
+        for _ in 0..400 {
+            t.move_out(0.05, (0.0, 0.0), &|_, _| area);
+            xs.push(t.fish[0].out.as_ref().unwrap().x.unwrap());
+        }
+        let o = t.fish[0].out.as_ref().unwrap();
+        assert!(o.landed && o.left == OUT_LIFE);
+        assert!(xs.iter().any(|x| (x - 800.0).abs() > 20.0));
+        // A fish that cannot breathe flops and runs out of time.
+        assert!(t.fish[1].out.as_ref().unwrap().left < OUT_LIFE);
     }
 
     /// Draws the bubbles of every level: `MPETS_PREVIEW=dir cargo test tank_panels -- --ignored`

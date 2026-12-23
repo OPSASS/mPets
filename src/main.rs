@@ -52,6 +52,7 @@ mod parrot;
 mod music;
 mod disco;
 mod party;
+mod farm;
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -338,6 +339,8 @@ mod cmd {
     pub const GROUP_PUZZLE: u32 = 176;
     /// The fish tank: set up, or its menu opened.
     pub const TANK: u32 = 177;
+    /// The poultry yard: set up, or its menu opened.
+    pub const FARM: u32 = 239;
     pub const MORTAL: u32 = 178;
     /// Opens the bubbles of the dead pet's grave.
     pub const GRAVE: u32 = 185;
@@ -507,6 +510,7 @@ struct App {
     emote_next: f64,
     net: net::Net,
     tank: aquarium::Tank,
+    farm: farm::Farm,
     /// The tank has taken the pet's place (follows `cfg.tank_pet`).
     tank_main: bool,
     graves: grave::Graves,
@@ -1009,6 +1013,7 @@ impl App {
             emote_next: 20.0,
             net: net::Net::default(),
             tank: aquarium::Tank::load(offline),
+            farm: farm::Farm::load(offline),
             tank_main: false,
             graves: grave::Graves::load(),
             music: music::Music::new(),
@@ -1044,6 +1049,7 @@ impl App {
         // Furniture is drawn for a pet about 22 dots tall: sized for the grown-up pet, so a
         // baby is small among full-size things.
         self.props.s = (self.ch.grown_height() / 22.0).round().clamp(1.0, 9.0);
+        self.pet.set_short((self.ch.grown_height() - bh) / self.props.s);
         self.props.cursor_ps = self.win.dpi_scale().round().max(1.0);
         self.prop_views.clear();
         self.last_content = None;
@@ -1864,6 +1870,7 @@ impl App {
         self.cfg.temper = Some(self.pet.brain.temper);
         self.cfg.save();
         self.tank.save();
+        self.farm.save();
         self.graves.save();
     }
 
@@ -1906,7 +1913,8 @@ impl App {
         }
         let own = if self.cfg.no_pet() { 0.5 } else { self.pet.interval() };
         let mut iv = own.min(self.props.interval()).min(self.mis.interval());
-        iv = iv.min(self.tank.interval(win::input_idle_secs())).min(self.graves.interval()).min(self.disco.interval());
+        let idle = win::input_idle_secs();
+        iv = iv.min(self.tank.interval(idle)).min(self.farm.interval(idle)).min(self.graves.interval()).min(self.disco.interval());
         // The second pet runs on the same loop: it must not be held to the main pet's pace.
         if let Some(f) = &self.friend {
             iv = iv.min(f.pet.interval()).min(f.props.interval());
@@ -2650,6 +2658,7 @@ impl App {
                 let alive = self.pet.visible() && !self.cfg.no_pet();
                 self.win.set_visible(!fs && alive);
                 self.tank.set_hidden(fs);
+                self.farm.set_hidden(fs);
                 self.graves.set_hidden(fs);
                 if let Some(f) = &mut self.friend {
                     f.win.set_visible(!fs);
@@ -3216,6 +3225,7 @@ impl App {
             d.win.keep_on_top();
         }
         self.graves.raise();
+        self.farm.raise();
         self.tank.raise();
         for o in self.prop_views.values().filter(|o| o.layer == Layer::Back) {
             o.win.keep_on_top();
@@ -3922,9 +3932,11 @@ impl App {
                 Item::Cmd(cmd::FRIEND_PHOTO_MAN, "Người nam từ ảnh", person(false, true)),
                 Item::Cmd(cmd::FRIEND_PHOTO_WOMAN, "Người nữ từ ảnh", person(true, true)),
             ]);
+            v.push(Item::Sep);
             if !self.cfg.tank_pet {
-                v.extend([Item::Sep, Item::Cmd(aquarium::TOGGLE, "Bể cá", self.tank.on)]);
+                v.push(Item::Cmd(aquarium::TOGGLE, "Bể cá", self.tank.on));
             }
+            v.push(Item::Cmd(farm::TOGGLE, "Chuồng gà vịt", self.farm.on));
             v
         };
         let habits = vec![
@@ -3992,8 +4004,17 @@ impl App {
     }
 
     fn settings_menu(&mut self) {
-        let mut items = if self.cfg.tank_pet { Vec::new() } else { vec![Item::Sub("Chơi qua mạng", self.lan_items()), Item::Sep] };
-        items.extend(self.settings_items());
+        let mut items = if self.cfg.no_pet() { Vec::new() } else { vec![Item::Sub("Chơi qua mạng", self.lan_items()), Item::Sep] };
+        let mut all = self.settings_items();
+        if self.cfg.dead {
+            // Only what still means something while the pet rests in its grave.
+            all.retain(|i| matches!(i, Item::Sep | Item::Cmd(cmd::EXIT, ..) | Item::Sub("Bạn đồng hành" | "Âm thanh" | "Mod" | "Ứng dụng", _)));
+            all.dedup_by(|a, b| matches!((a, b), (Item::Sep, Item::Sep)));
+            if matches!(all.first(), Some(Item::Sep)) {
+                all.remove(0);
+            }
+        }
+        items.extend(all);
         let id = win::popup_menu(self.win.hwnd, &items);
         if (cmd::LAN0..=net::LAN_LAST).contains(&id) {
             self.lan_command(id);
@@ -4011,6 +4032,7 @@ impl App {
                 Item::Info(format!("{} đã mất", self.cfg.name)),
                 Item::Cmd(cmd::GRAVE, "Chăm sóc mộ", false),
                 Item::Cmd(cmd::TANK, "Bể cá", self.tank.on),
+                Item::Cmd(cmd::FARM, "Chuồng gà vịt", self.farm.on),
                 Item::Sub("Cập nhật", self.update_items()),
                 Item::Cmd(cmd::SOUND_TOGGLE, "Bật âm thanh", self.cfg.sound),
                 Item::Cmd(cmd::EXIT, "Thoát", false),
@@ -4021,6 +4043,9 @@ impl App {
         }
         if self.cfg.tank_pet {
             let mut items = vec![Item::Info(format!("{} - bể cá", self.cfg.name)), Item::Cmd(cmd::TANK, "Chăm sóc bể cá", false)];
+            if self.farm.on {
+                items.push(Item::Cmd(cmd::FARM, "Chăm sóc chuồng gà vịt", false));
+            }
             items.extend(self.settings_items());
             let id = win::popup_menu(self.win.hwnd, &items);
             self.setting(id);
@@ -4082,6 +4107,10 @@ impl App {
                 self.save();
             }
             cmd::TANK => self.tank_bubble(aquarium::LEVEL0),
+            cmd::FARM if !self.farm.on => {
+                self.place_command(farm::TOGGLE);
+            }
+            cmd::FARM => self.farm_bubble(farm::LEVEL0),
             cmd::GRAVE => {
                 self.graves.select_ours();
                 self.grave_bubble();

@@ -1,0 +1,1177 @@
+pub mod birds;
+mod panel;
+mod view;
+
+use std::path::PathBuf;
+
+use windows_sys::Win32::Foundation::RECT;
+
+use crate::cells::Cells;
+use crate::music::{Beat, Groove};
+use crate::rng::Rng;
+use crate::sound::Sfx;
+use crate::win::{self, EvKind, PetWindow, WinKind};
+use birds::{Sprite, KINDS};
+pub use panel::{LEVEL0, LEVEL_LAST};
+
+pub const MAX_BIRDS: usize = 12;
+const MAX_EGGS: usize = 10;
+const MAX_POOP: usize = 40;
+const HOUR: f32 = 3600.0;
+/// A fed bird gets completely hungry (100) in six hours.
+const HUNGER_RATE: f32 = 100.0 / (6.0 * HOUR);
+const GROW_TIME: f32 = 4.0 * HOUR;
+/// A fertile egg left in the yard this long hatches; an infertile one goes bad after `ROT_TIME`.
+const HATCH_TIME: f32 = 30.0 * 60.0;
+const ROT_TIME: f32 = 4.0 * HOUR;
+/// Seconds between two droppings of a grown bird.
+const POOP_TIME: f32 = 25.0 * 60.0;
+/// Hunger one grain takes away.
+const GRAIN: f32 = 9.0;
+
+/// Menu command ids.
+pub const TOGGLE: u32 = 1700;
+const FEED: u32 = 1701;
+const EGGS: u32 = 1702;
+const CLEAN: u32 = 1703;
+const BURY: u32 = 1704;
+const SIZE0: u32 = 1705;
+const BUY0: u32 = 1710;
+const SELL0: u32 = 1730;
+pub const FIRST: u32 = TOGGLE;
+pub const LAST: u32 = 1759;
+
+/// Yard sizes in cells.
+const SIZES: [(i32, i32); 3] = [(120, 46), (160, 50), (210, 54)];
+/// Rows of ground the birds walk on, and the dark base under it.
+const GROUND: i32 = 12;
+const BASE: i32 = 2;
+
+const NAMES: [&str; 24] = [
+    "Mơ", "Bông", "Vàng", "Na", "Lúa", "Thóc", "Ngô", "Cốm", "Mít", "Bột", "Kem", "Sữa", "Trứng", "Đậu", "Mè", "Mận", "Ổi", "Táo", "Gừng", "Nghệ", "Tiêu", "Bơ", "Cam", "Lạc",
+];
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Doing {
+    Walk,
+    Peck,
+    Rest,
+    /// Flapping and squawking after a click.
+    Flap,
+    /// Inside the coop for the night.
+    Sleep,
+}
+
+struct Bird {
+    kind: usize,
+    variety: u8,
+    name: String,
+    /// 0 just hatched, 1 grown.
+    growth: f32,
+    hunger: f32,
+    health: f32,
+    dead: bool,
+    /// Feet in the yard (cells), and where it is heading.
+    x: f32,
+    y: f32,
+    goal: (f32, f32),
+    /// Height above the ground while it hops, and its upward speed.
+    z: f32,
+    vz: f32,
+    face: f32,
+    doing: Doing,
+    /// Seconds left of what it is doing.
+    left: f32,
+    phase: f32,
+    lay_t: f32,
+    poop_t: f32,
+    /// Wears sunglasses while the music plays.
+    shades: bool,
+    sprite: Sprite,
+    sprite_key: (bool, bool),
+}
+
+impl Bird {
+    fn new(kind: usize, variety: u8, name: String, growth: f32) -> Bird {
+        Bird {
+            kind,
+            variety,
+            name,
+            growth,
+            hunger: 30.0,
+            health: 100.0,
+            dead: false,
+            x: 40.0,
+            y: 40.0,
+            goal: (40.0, 40.0),
+            z: 0.0,
+            vz: 0.0,
+            face: 1.0,
+            doing: Doing::Rest,
+            left: 1.0,
+            phase: 0.0,
+            lay_t: 0.0,
+            poop_t: 0.0,
+            shades: false,
+            sprite: Sprite::new(&KINDS[kind], variety as usize, growth < 0.5, false),
+            sprite_key: (growth < 0.5, false),
+        }
+    }
+
+    fn info(&self) -> &'static birds::Kind {
+        &KINDS[self.kind]
+    }
+
+    fn grown(&self) -> bool {
+        self.growth >= 1.0
+    }
+
+    /// Redraws its pictures when it grew up or put on sunglasses.
+    fn resprite(&mut self) {
+        let key = (self.growth < 0.5, self.shades && !self.dead);
+        if key != self.sprite_key {
+            self.sprite_key = key;
+            self.sprite = Sprite::new(self.info(), self.variety as usize, key.0, key.1);
+        }
+    }
+
+    fn price(&self) -> u32 {
+        ((self.info().price as f32 * 0.5 * (0.4 + 0.6 * self.growth)) as u32).max(1)
+    }
+
+    fn state(&self) -> String {
+        let who = format!("{}, {}", self.name, self.info().name.to_lowercase());
+        if self.dead {
+            return format!("{who}, đã chết");
+        }
+        let age = if self.growth < 0.5 {
+            "còn bé"
+        } else if !self.grown() {
+            "đang lớn"
+        } else {
+            "trưởng thành"
+        };
+        let mood = if self.health < 60.0 {
+            "đang yếu"
+        } else if self.hunger > 70.0 {
+            "đói"
+        } else {
+            "khỏe"
+        };
+        format!("{who}, {age}, {mood}")
+    }
+}
+
+struct Egg {
+    kind: usize,
+    x: f32,
+    y: f32,
+    age: f32,
+    fertile: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Drag {
+    None,
+    /// Pressed on the yard: offset of the grab point, where the press was, and whether it moved.
+    Yard { off: (i32, i32), from: (f32, f32), moved: bool },
+}
+
+#[derive(PartialEq, Eq, Debug)]
+pub enum Ui {
+    None,
+    /// Open this level of bubbles.
+    Open(u32),
+}
+
+/// The poultry yard: hens, roosters, ducks, geese and quails with a coop and a pond.
+pub struct Farm {
+    pub on: bool,
+    birds: Vec<Bird>,
+    eggs: Vec<Egg>,
+    grain: Vec<(f32, f32)>,
+    poop: Vec<(f32, f32)>,
+    size: usize,
+    pos: Option<(i32, i32)>,
+    shown_at: (i32, i32),
+    cells: Cells,
+    /// Fence, coop, ground and pond, drawn anew only when the size or the light changes.
+    back: Cells,
+    back_key: (i32, bool),
+    win: Option<PetWindow>,
+    drag: Drag,
+    /// Already warned about a dirty yard and hungry birds.
+    warned: (bool, bool),
+    /// Day of the month the rooster last crowed at dawn.
+    crowed: u32,
+    night: bool,
+    ps: i32,
+    k: f32,
+    t: f32,
+    frame_t: f32,
+    hidden: bool,
+    speed: f32,
+    rng: Rng,
+    /// The beat of the music playing, which the birds dance to.
+    pub music: Option<Beat>,
+    /// Beats danced since the music began, plus the part of the current one.
+    dance: Option<f32>,
+    /// News for the user, and sounds to play.
+    pub notes: Vec<String>,
+    pub sounds: Vec<Sfx>,
+    /// Coins from eggs picked up, not yet handed over.
+    pub coins: u32,
+    /// New windows were made: the stacking order has to be renewed.
+    pub restack: bool,
+    /// Something worth saving happened.
+    pub changed: bool,
+}
+
+fn file() -> PathBuf {
+    crate::config::data_dir().join("farm.txt")
+}
+
+fn number(v: &str, default: f32, hi: f32) -> f32 {
+    v.parse::<f32>().ok().filter(|x| x.is_finite()).unwrap_or(default).clamp(0.0, hi)
+}
+
+/// The coop is shut and everyone sleeps from 20:00 to 6:00.
+fn night_hour(h: u32) -> bool {
+    !(6..20).contains(&h)
+}
+
+impl Farm {
+    fn empty() -> Farm {
+        let mut f = Farm {
+            on: false,
+            birds: Vec::new(),
+            eggs: Vec::new(),
+            grain: Vec::new(),
+            poop: Vec::new(),
+            size: 1,
+            pos: None,
+            shown_at: (i32::MIN, 0),
+            cells: Cells::new(1, 1),
+            back: Cells::new(0, 0),
+            back_key: (0, false),
+            win: None,
+            drag: Drag::None,
+            warned: (false, false),
+            crowed: 0,
+            night: false,
+            ps: 3,
+            k: 1.0,
+            t: 0.0,
+            frame_t: 0.0,
+            hidden: false,
+            speed: std::env::var("MPETS_FAST").ok().and_then(|v| v.parse().ok()).unwrap_or(1.0),
+            rng: Rng::new(),
+            music: None,
+            dance: None,
+            notes: Vec::new(),
+            sounds: Vec::new(),
+            coins: 0,
+            restack: false,
+            changed: false,
+        };
+        f.set_size(1);
+        f
+    }
+
+    /// The saved yard, or a new one with a few birds. `offline` is how many seconds the app was closed.
+    pub fn load(offline: f32) -> Farm {
+        match std::fs::read_to_string(file()) {
+            Ok(text) => {
+                let mut f = Farm::parse(&text);
+                if f.on {
+                    f.offline(offline);
+                }
+                f
+            }
+            Err(_) => {
+                let mut f = Farm::empty();
+                for id in ["hen", "hen", "rooster", "duck"] {
+                    f.add_bird(birds::kind_index(id).unwrap_or(0), 1.0);
+                }
+                f
+            }
+        }
+    }
+
+    pub fn save(&self) {
+        if self.on || file().exists() {
+            let _ = std::fs::create_dir_all(crate::config::data_dir());
+            let _ = std::fs::write(file(), self.to_text());
+        }
+    }
+
+    fn to_text(&self) -> String {
+        let spots = |v: &[(f32, f32)]| v.iter().map(|p| format!("{:.0}:{:.0}", p.0, p.1)).collect::<Vec<_>>().join(",");
+        let mut s = format!(
+            "on={}\nsize={}\npos={}\ncrowed={}\npoop={}\n",
+            self.on as u8,
+            self.size,
+            self.pos.map_or(String::new(), |p| format!("{},{}", p.0, p.1)),
+            self.crowed,
+            spots(&self.poop),
+        );
+        for b in &self.birds {
+            s += &format!(
+                "bird={}|{}|{}|{:.3}|{:.1}|{:.1}|{}|{:.0}|{:.0}\n",
+                b.info().id,
+                b.variety,
+                b.name.replace(['|', '\n'], " "),
+                b.growth,
+                b.hunger,
+                b.health,
+                b.dead as u8,
+                b.lay_t,
+                b.poop_t
+            );
+        }
+        for e in &self.eggs {
+            s += &format!("egg={}|{:.0}|{:.0}|{:.0}|{}\n", KINDS[e.kind].id, e.x, e.y, e.age, e.fertile as u8);
+        }
+        s
+    }
+
+    fn parse(text: &str) -> Farm {
+        let mut f = Farm::empty();
+        for line in text.lines() {
+            let Some((k, v)) = line.split_once('=') else { continue };
+            match k {
+                "on" => f.on = v == "1",
+                "size" => f.set_size(v.parse().unwrap_or(1)),
+                "pos" => f.pos = v.split_once(',').and_then(|(x, y)| Some((x.parse().ok()?, y.parse().ok()?))),
+                "crowed" => f.crowed = v.parse().unwrap_or(0),
+                "poop" => {
+                    f.poop = v.split(',').filter_map(|p| p.split_once(':')).filter_map(|(x, y)| Some((x.parse().ok()?, y.parse().ok()?))).take(MAX_POOP).collect();
+                }
+                "bird" if f.birds.len() < MAX_BIRDS => {
+                    let p: Vec<&str> = v.split('|').collect();
+                    let (Some(kind), true) = (birds::kind_index(p[0]), p.len() >= 7) else { continue };
+                    let mut b = Bird::new(kind, p[1].parse().unwrap_or(0), p[2].to_string(), number(p[3], 1.0, 1.0));
+                    b.hunger = number(p[4], 30.0, 100.0);
+                    b.health = number(p[5], 100.0, 100.0);
+                    b.dead = p[6] == "1";
+                    b.lay_t = p.get(7).map_or(0.0, |v| number(v, 0.0, 10.0 * HOUR));
+                    b.poop_t = p.get(8).map_or(0.0, |v| number(v, 0.0, POOP_TIME));
+                    f.birds.push(b);
+                    f.scatter(f.birds.len() - 1);
+                }
+                "egg" if f.eggs.len() < MAX_EGGS => {
+                    let p: Vec<&str> = v.split('|').collect();
+                    let (Some(kind), true) = (birds::kind_index(p[0]), p.len() >= 5) else { continue };
+                    f.eggs.push(Egg { kind, x: number(p[1], 30.0, 999.0), y: number(p[2], 40.0, 999.0), age: number(p[3], 0.0, ROT_TIME), fertile: p[4] == "1" });
+                }
+                _ => {}
+            }
+        }
+        // The saved spots may lie outside a yard made smaller since.
+        let (x0, x1, y0, y1) = f.walk_area();
+        for e in &mut f.eggs {
+            (e.x, e.y) = (e.x.clamp(x0, x1), e.y.clamp(y0, y1));
+        }
+        for p in &mut f.poop {
+            *p = (p.0.clamp(x0, x1), p.1.clamp(y0, y1));
+        }
+        f
+    }
+
+    /// Time the app was closed: birds get hungry and the yard dirty, but nothing dies or hatches.
+    fn offline(&mut self, secs: f32) {
+        let secs = secs.max(0.0);
+        for b in self.birds.iter_mut().filter(|b| !b.dead) {
+            b.hunger = (b.hunger + secs * HUNGER_RATE).min(b.hunger.max(85.0));
+        }
+        let more = (secs / POOP_TIME * self.living().count() as f32 * 0.5) as usize;
+        for _ in 0..more.min(MAX_POOP.saturating_sub(self.poop.len())) {
+            let p = self.random_spot();
+            self.poop.push(p);
+        }
+    }
+
+    fn set_size(&mut self, size: usize) {
+        self.size = size.min(SIZES.len() - 1);
+        let (w, h) = SIZES[self.size];
+        self.cells = Cells::new(w, h);
+        self.grain.clear();
+        self.frame_t = 0.0;
+        let (x0, x1, y0, y1) = self.walk_area();
+        for e in &mut self.eggs {
+            (e.x, e.y) = (e.x.clamp(x0, x1), e.y.clamp(y0, y1));
+        }
+        for p in &mut self.poop {
+            *p = (p.0.clamp(x0, x1), p.1.clamp(y0, y1));
+        }
+        for i in 0..self.birds.len() {
+            self.scatter(i);
+        }
+    }
+
+    /// Row where the ground starts.
+    fn ground_top(&self) -> i32 {
+        self.cells.h - BASE - GROUND
+    }
+
+    /// Where feet may be: left, right, top, bottom.
+    fn walk_area(&self) -> (f32, f32, f32, f32) {
+        let g = self.ground_top() as f32;
+        (6.0, self.cells.w as f32 - 6.0, g + 3.0, (self.cells.h - BASE - 1) as f32)
+    }
+
+    /// Middle and half sizes of the pond.
+    fn pond(&self) -> (f32, f32, f32, f32) {
+        let g = self.ground_top() as f32;
+        (self.cells.w as f32 * 0.78, g + GROUND as f32 / 2.0 + 0.5, self.cells.w as f32 * 0.15, GROUND as f32 / 2.0 - 1.0)
+    }
+
+    fn in_pond(&self, x: f32, y: f32) -> bool {
+        let (cx, cy, rx, ry) = self.pond();
+        ((x - cx) / rx).powi(2) + ((y - cy) / ry).powi(2) < 1.0
+    }
+
+    /// Left edge, right edge and door of the coop.
+    fn coop(&self) -> (i32, i32, f32) {
+        (3, 31, 17.0)
+    }
+
+    fn random_spot(&mut self) -> (f32, f32) {
+        let (x0, x1, y0, y1) = self.walk_area();
+        for _ in 0..12 {
+            let p = (self.rng.range(x0, x1), self.rng.range(y0, y1));
+            if !self.in_pond(p.0, p.1) {
+                return p;
+            }
+        }
+        (x0 + 10.0, y1)
+    }
+
+    fn pond_spot(&mut self) -> (f32, f32) {
+        let (cx, cy, rx, ry) = self.pond();
+        let a = self.rng.range(0.0, std::f32::consts::TAU);
+        let r = self.rng.range(0.0, 0.7);
+        (cx + a.cos() * rx * r, cy + a.sin() * ry * r)
+    }
+
+    /// Puts bird `i` somewhere at random in the yard.
+    fn scatter(&mut self, i: usize) {
+        let p = self.random_spot();
+        let face = self.rng.sign();
+        let b = &mut self.birds[i];
+        (b.x, b.y) = p;
+        b.goal = p;
+        b.face = face;
+        b.doing = Doing::Rest;
+        b.left = 0.5;
+    }
+
+    fn add_bird(&mut self, kind: usize, growth: f32) -> usize {
+        let free: Vec<&str> = NAMES.iter().filter(|n| !self.birds.iter().any(|b| b.name == **n)).copied().collect();
+        let name = if free.is_empty() { format!("Bé {}", self.birds.len() + 1) } else { free[(self.rng.next_u64() % free.len() as u64) as usize].to_string() };
+        let variety = (self.rng.next_u64() % KINDS[kind].varieties() as u64) as u8;
+        self.birds.push(Bird::new(kind, variety, name, growth));
+        let i = self.birds.len() - 1;
+        self.scatter(i);
+        i
+    }
+
+    fn living(&self) -> impl Iterator<Item = &Bird> {
+        self.birds.iter().filter(|b| !b.dead)
+    }
+
+    /// How dirty the yard is, 0..1.
+    fn dirt(&self) -> f32 {
+        (self.poop.len() as f32 / 30.0).min(1.0)
+    }
+
+    /// Whether an egg of `kind` can hatch: a grown male is about.
+    fn fertile(&self, kind: usize) -> bool {
+        let k = &KINDS[kind];
+        match k.male() {
+            Some(m) => self.living().any(|b| b.kind == m && b.grown()),
+            None => self.living().filter(|b| b.kind == kind && b.grown()).count() >= 2,
+        }
+    }
+
+    /// Everything that happens in the yard in `dt` seconds, its window aside.
+    fn sim(&mut self, dt: f32, hour: (u32, u32)) {
+        self.t += dt;
+        let slow = dt * self.speed;
+        let night = night_hour(hour.0);
+        if night != self.night {
+            self.night = night;
+            for b in &mut self.birds {
+                b.left = 0.0;
+            }
+        }
+        // The rooster greets the morning once a day.
+        if hour.0 == 6 && self.crowed != hour.1 && self.living().any(|b| b.info().id == "rooster" && b.grown()) {
+            self.crowed = hour.1;
+            self.sounds.push(Sfx::Crow);
+            self.changed = true;
+        }
+        self.groove();
+        for i in 0..self.birds.len() {
+            self.live(i, slow);
+            self.act(i, dt);
+        }
+        self.hatch(slow);
+        let dirty = self.dirt() > 0.7;
+        if dirty && !self.warned.0 {
+            self.warned.0 = true;
+            self.notes.push("Chuồng gà vịt bẩn lắm rồi, dọn đi kẻo chúng ốm.".into());
+        } else if self.dirt() < 0.4 {
+            self.warned.0 = false;
+        }
+        if !self.warned.1 && self.living().any(|b| b.hunger > 90.0) {
+            self.warned.1 = true;
+            self.notes.push("Gà vịt đói rồi, rải thóc cho chúng ăn đi.".into());
+        } else if !self.living().any(|b| b.hunger > 60.0) {
+            self.warned.1 = false;
+        }
+    }
+
+    /// Follows the music: counts its beats, and hands out sunglasses when a song starts.
+    fn groove(&mut self) {
+        let Some(b) = self.music else {
+            if self.dance.take().is_some() {
+                for b in &mut self.birds {
+                    b.shades = false;
+                }
+            }
+            return;
+        };
+        let d = match self.dance {
+            None => {
+                for bird in &mut self.birds {
+                    bird.shades = !bird.dead && self.rng.chance(0.5);
+                }
+                b.phase
+            }
+            Some(d) => (if b.phase < d.fract() - 0.3 { d.floor() + 1.0 } else { d.floor() }) + b.phase,
+        };
+        self.dance = Some(d);
+    }
+
+    /// How far the dance has come, in beats, while the birds are up to dance.
+    fn dancing(&self) -> Option<f32> {
+        self.dance.filter(|_| !self.night)
+    }
+
+    /// How hard they dance: a slow song only sways them.
+    fn dance_strength(&self) -> f32 {
+        match self.music.map(|b| b.groove) {
+            Some(Groove::Calm) => 0.4,
+            Some(Groove::Sway) => 0.7,
+            _ => 1.0,
+        }
+    }
+
+    /// Hunger, health, growth, laying and droppings.
+    fn live(&mut self, i: usize, dt: f32) {
+        let dirt = self.dirt();
+        let (in_pond, fertile) = {
+            let b = &self.birds[i];
+            (self.in_pond(b.x, b.y), self.fertile(b.kind))
+        };
+        let b = &mut self.birds[i];
+        b.resprite();
+        if b.dead {
+            return;
+        }
+        b.hunger = (b.hunger + dt * HUNGER_RATE).min(100.0);
+        if b.hunger >= 100.0 {
+            b.health -= dt * 100.0 / (5.0 * HOUR);
+        } else if dirt > 0.7 {
+            b.health -= dt * 100.0 / (12.0 * HOUR);
+        } else if b.hunger < 70.0 {
+            b.health = (b.health + dt * 100.0 / (2.0 * HOUR)).min(100.0);
+            b.growth = (b.growth + dt / GROW_TIME).min(1.0);
+        }
+        if b.health <= 0.0 {
+            b.dead = true;
+            let why = if b.hunger >= 100.0 { "bị bỏ đói" } else { "chuồng quá bẩn" };
+            self.notes.push(format!("{} đã chết vì {why}.", b.name));
+            self.changed = true;
+            return;
+        }
+        let k = b.info();
+        if k.lay > 0.0 && b.grown() && b.hunger < 60.0 && b.health > 50.0 && b.doing != Doing::Sleep {
+            b.lay_t += dt;
+            if b.lay_t >= k.lay && !in_pond && self.eggs.len() < MAX_EGGS {
+                b.lay_t = 0.0;
+                self.eggs.push(Egg { kind: b.kind, x: b.x - b.face * 2.0, y: b.y, age: 0.0, fertile });
+                self.sounds.push(k.sound);
+                self.changed = true;
+            }
+        }
+        b.poop_t += dt * if b.grown() { 1.0 } else { 0.5 };
+        if b.poop_t >= POOP_TIME && b.doing != Doing::Sleep {
+            b.poop_t = 0.0;
+            if !in_pond && self.poop.len() < MAX_POOP {
+                self.poop.push((b.x - b.face * 3.0, b.y));
+            }
+        }
+    }
+
+    /// Eggs left lying about hatch when a male is around, or go bad.
+    fn hatch(&mut self, dt: f32) {
+        let mut i = 0;
+        while i < self.eggs.len() {
+            self.eggs[i].age += dt;
+            let e = &self.eggs[i];
+            if e.fertile && e.age >= HATCH_TIME && self.birds.len() < MAX_BIRDS {
+                let (x, y) = (e.x, e.y);
+                let kind = match KINDS[e.kind].male() {
+                    Some(m) if self.rng.chance(0.5) => m,
+                    _ => e.kind,
+                };
+                self.eggs.swap_remove(i);
+                let j = self.add_bird(kind, 0.0);
+                (self.birds[j].x, self.birds[j].y) = (x, y);
+                self.birds[j].goal = (x, y);
+                self.notes.push(format!("Trứng vừa nở ra bé {}, {} con!", self.birds[j].name, KINDS[kind].name.to_lowercase()));
+                self.sounds.push(Sfx::Peep);
+                self.changed = true;
+            } else if !e.fertile && e.age >= ROT_TIME {
+                self.eggs.swap_remove(i);
+                self.changed = true;
+            } else {
+                i += 1;
+            }
+        }
+    }
+
+    /// What bird `i` does next and how it moves: to grain, around the yard, into the pond or the coop.
+    fn act(&mut self, i: usize, dt: f32) {
+        if self.birds[i].dead {
+            return;
+        }
+        let (night, dancing) = (self.night, self.dancing().is_some());
+        let door = self.coop().2;
+        let (x0, x1, y0, y1) = self.walk_area();
+        {
+            let b = &mut self.birds[i];
+            // Hops after a click, and when the beat lifts it.
+            if b.z > 0.0 || b.vz > 0.0 {
+                b.vz -= 60.0 * dt;
+                b.z = (b.z + b.vz * dt).max(0.0);
+                if b.z <= 0.0 {
+                    b.vz = 0.0;
+                }
+            }
+            b.left -= dt;
+        }
+        let b = &self.birds[i];
+        let (bx, by, hungry) = (b.x, b.y, b.hunger > 5.0);
+        if night {
+            let b = &mut self.birds[i];
+            if b.doing == Doing::Sleep {
+                return;
+            }
+            b.goal = (door, y0);
+            b.doing = Doing::Walk;
+            if (b.x - door).abs() < 1.5 && (b.y - y0).abs() < 1.5 {
+                b.doing = Doing::Sleep;
+                b.z = 0.0;
+                return;
+            }
+        } else if self.birds[i].doing == Doing::Sleep {
+            let b = &mut self.birds[i];
+            b.doing = Doing::Walk;
+            (b.x, b.y) = (door, y0);
+            b.goal = (door + 10.0, y0 + 4.0);
+        } else if let Some(g) = self.grain.iter().enumerate().filter(|_| hungry).min_by(|a, b| {
+            let d = |p: &(f32, f32)| (p.0 - bx).powi(2) + (p.1 - by).powi(2);
+            d(a.1).total_cmp(&d(b.1))
+        }) {
+            let (j, (gx, gy)) = (g.0, *g.1);
+            let b = &mut self.birds[i];
+            if b.doing != Doing::Flap {
+                if (gx - b.x).abs() < 2.0 && (gy - b.y).abs() < 1.5 {
+                    if b.doing != Doing::Peck {
+                        b.doing = Doing::Peck;
+                        b.left = 0.5;
+                    } else if b.left <= 0.0 {
+                        self.grain.swap_remove(j);
+                        b.hunger = (b.hunger - GRAIN).max(0.0);
+                        b.left = 0.0;
+                        b.doing = Doing::Rest;
+                    }
+                } else {
+                    b.goal = (gx - b.face.signum() * 0.5, gy);
+                    b.doing = Doing::Walk;
+                }
+            }
+        } else if self.birds[i].left <= 0.0 && !(self.birds[i].doing == Doing::Walk && dist(&self.birds[i]) > 1.0) {
+            let swims = self.birds[i].info().swims;
+            let roll = self.rng.range(0.0, 1.0);
+            let next = if dancing {
+                // Dances where it stands, wandering a step now and then.
+                if roll < 0.15 { Doing::Walk } else { Doing::Rest }
+            } else if roll < 0.4 {
+                Doing::Walk
+            } else if roll < 0.75 {
+                Doing::Peck
+            } else {
+                Doing::Rest
+            };
+            let goal = match next {
+                Doing::Walk if swims && self.rng.chance(0.4) => self.pond_spot(),
+                Doing::Walk if dancing => {
+                    let (dx, dy) = (self.rng.range(-6.0, 6.0), self.rng.range(-2.0, 2.0));
+                    let p = ((bx + dx).clamp(x0, x1), (by + dy).clamp(y0, y1));
+                    if self.in_pond(p.0, p.1) && !swims { (bx, by) } else { p }
+                }
+                Doing::Walk => self.random_spot(),
+                _ => (bx, by),
+            };
+            let left = self.rng.range(1.5, 5.0);
+            let b = &mut self.birds[i];
+            b.doing = next;
+            b.goal = goal;
+            b.left = left;
+        }
+        let swim = self.in_pond(self.birds[i].x, self.birds[i].y);
+        let b = &mut self.birds[i];
+        if b.doing == Doing::Flap && b.left <= 0.0 {
+            b.doing = Doing::Rest;
+            b.left = 1.0;
+        }
+        let moving = matches!(b.doing, Doing::Walk | Doing::Flap);
+        let (dx, dy) = (b.goal.0 - b.x, b.goal.1 - b.y);
+        let d = (dx * dx + dy * dy).sqrt();
+        if moving && d > 0.3 {
+            let mut speed = b.info().speed * if b.grown() { 1.0 } else { 0.7 };
+            if swim {
+                speed *= 0.6;
+            }
+            if b.doing == Doing::Flap {
+                speed *= 1.8;
+            }
+            if dancing && !night {
+                speed *= 0.5;
+            }
+            let step = (speed * dt).min(d);
+            b.x = (b.x + dx / d * step).clamp(x0, x1);
+            b.y = (b.y + dy / d * step * 0.6).clamp(y0, y1);
+            if dx.abs() > 0.4 {
+                b.face = dx.signum();
+            }
+            b.phase = (b.phase + dt * speed * 0.9) % std::f32::consts::TAU;
+        } else if b.doing == Doing::Walk {
+            b.doing = Doing::Rest;
+        }
+        if b.doing == Doing::Peck {
+            b.phase = (b.phase + dt * 5.0) % std::f32::consts::TAU;
+        }
+        // Now and then it makes itself heard.
+        if !night && self.rng.chance(dt / 900.0) {
+            self.sounds.push(if b.grown() { b.info().sound } else { Sfx::Peep });
+        }
+    }
+
+    /// A click on bird `i`: it flaps, hops and squawks.
+    fn startle(&mut self, i: usize) {
+        let away = self.random_spot();
+        let b = &mut self.birds[i];
+        if b.dead || b.doing == Doing::Sleep {
+            return;
+        }
+        b.doing = Doing::Flap;
+        b.left = 0.8;
+        b.vz = 14.0;
+        b.goal = (b.x + (away.0 - b.x).signum() * 10.0, away.1);
+        self.sounds.push(if b.grown() { b.info().sound } else { Sfx::Peep });
+    }
+
+    fn feed(&mut self) {
+        let (x0, x1, y0, y1) = self.walk_area();
+        let mid = self.rng.range(0.25, 0.55) * self.cells.w as f32;
+        for _ in 0..16 {
+            let p = ((mid + self.rng.range(-16.0, 16.0)).clamp(x0, x1), self.rng.range(y0, y1));
+            if !self.in_pond(p.0, p.1) {
+                self.grain.push(p);
+            }
+        }
+        self.grain.truncate(60);
+        self.sounds.push(Sfx::Rustle);
+    }
+
+    /// Picks up every egg, for coins.
+    fn collect_eggs(&mut self) -> u32 {
+        let coins: u32 = self.eggs.iter().map(|e| KINDS[e.kind].egg_price).sum();
+        self.eggs.clear();
+        if coins > 0 {
+            self.sounds.push(Sfx::Coin);
+        }
+        coins
+    }
+
+    fn origin(&self) -> (f32, f32) {
+        self.pos.map_or((0.0, 0.0), |p| (p.0 as f32, p.1 as f32))
+    }
+
+    fn to_cell(&self, c: (f32, f32)) -> (f32, f32) {
+        let o = self.origin();
+        ((c.0 - o.0) / self.ps as f32, (c.1 - o.1) / self.ps as f32)
+    }
+
+    /// `p` moved so that the whole yard lies inside `area`, its base on the bottom at most.
+    fn inside(&self, p: (i32, i32), area: RECT) -> (i32, i32) {
+        let (w, h) = (self.cells.w * self.ps, self.cells.h * self.ps);
+        (p.0.clamp(area.left, (area.right - w).max(area.left)), p.1.clamp(area.top, (area.bottom - h).max(area.top)))
+    }
+
+
+    /// Runs the yard and its window. `area_at` gives the work area around a screen point,
+    /// `away` is how long the user has not touched the computer.
+    pub fn tick(&mut self, dt: f32, area_at: &dyn Fn(f32, f32) -> RECT, away: f32) {
+        if !self.on || self.hidden {
+            return;
+        }
+        if self.win.is_none() {
+            self.k = win::system_scale();
+            self.ps = ((2.5 * self.k).round() as i32).max(2);
+            self.win = Some(PetWindow::create(WinKind::Pet));
+            self.frame_t = 0.0;
+            self.restack = true;
+        }
+        if !matches!(self.drag, Drag::Yard { moved: true, .. }) {
+            let p = self.pos.unwrap_or_else(|| {
+                let a = win::work_area();
+                (a.left, a.bottom)
+            });
+            let (w, h) = (self.cells.w * self.ps, self.cells.h * self.ps);
+            let area = area_at((p.0 + w / 2) as f32, (p.1 + h / 2) as f32);
+            let fit = self.inside(p, area);
+            if fit != self.shown_at {
+                self.shown_at = fit;
+                self.frame_t = 0.0;
+            }
+            self.pos = Some(fit);
+        }
+        let (h, _, day, _, _) = win::local_time();
+        self.sim(dt, (h, day));
+        self.frame_t -= dt;
+        if self.frame_t <= 0.0 {
+            self.frame_t = 1.0 / self.fps(away);
+            self.draw();
+            if let (Some(w), Some(p)) = (&mut self.win, self.pos) {
+                self.cells.paint(w, self.ps);
+                w.present(p.0, p.1);
+            }
+        }
+    }
+
+    fn fps(&self, away: f32) -> f32 {
+        let busy = self.birds.iter().any(|b| !b.dead && (b.doing == Doing::Walk || b.doing == Doing::Flap || b.z > 0.0));
+        if self.dancing().is_some() {
+            15.0
+        } else if self.night || away > 120.0 {
+            4.0
+        } else if busy {
+            12.0
+        } else {
+            6.0
+        }
+    }
+
+    /// Seconds until the yard needs its next `tick`.
+    pub fn interval(&self, away: f32) -> f32 {
+        if !self.on || self.hidden {
+            return f32::MAX;
+        }
+        if matches!(self.drag, Drag::Yard { moved: true, .. }) {
+            return 1.0 / 60.0;
+        }
+        1.0 / self.fps(away)
+    }
+
+    pub fn owns(&self, hwnd: usize) -> bool {
+        self.win.as_ref().is_some_and(|w| w.hwnd as usize == hwnd)
+    }
+
+    /// The bird at cell (`x`, `y`), the front one when several are.
+    fn bird_at(&self, x: f32, y: f32) -> Option<usize> {
+        let mut order: Vec<usize> = (0..self.birds.len()).filter(|&i| self.birds[i].doing != Doing::Sleep).collect();
+        order.sort_by(|&a, &b| self.birds[b].y.total_cmp(&self.birds[a].y));
+        order.into_iter().find(|&i| {
+            let b = &self.birds[i];
+            let s = &b.sprite;
+            (b.x - x).abs() < s.w as f32 / 2.0 && y <= b.y - b.z + 1.0 && y >= b.y - b.z - s.h as f32
+        })
+    }
+
+    fn egg_at(&self, x: f32, y: f32) -> Option<usize> {
+        self.eggs.iter().position(|e| (e.x - x).abs() < 2.5 && (e.y - 1.5 - y).abs() < 2.5)
+    }
+
+    /// A mouse event on the yard's window.
+    pub fn event(&mut self, kind: EvKind, c: (f32, f32)) -> Ui {
+        match kind {
+            EvKind::RUp => {
+                let (x, y) = self.to_cell(c);
+                return Ui::Open(self.bird_at(x, y).map_or(LEVEL0, Farm::bird_level));
+            }
+            EvKind::LDown => {
+                let o = self.pos.unwrap_or((0, 0));
+                self.drag = Drag::Yard { off: (c.0 as i32 - o.0, c.1 as i32 - o.1), from: c, moved: false };
+            }
+            EvKind::Move => {
+                if let Drag::Yard { off, from, moved } = &mut self.drag {
+                    *moved |= (c.0 - from.0).abs() + (c.1 - from.1).abs() > 8.0;
+                    if *moved {
+                        let p = (c.0 as i32 - off.0, c.1 as i32 - off.1);
+                        self.pos = Some(p);
+                        if let Some(w) = &self.win {
+                            w.move_to(p.0, p.1);
+                        }
+                    }
+                }
+            }
+            EvKind::LUp | EvKind::CaptureLost => match std::mem::replace(&mut self.drag, Drag::None) {
+                Drag::Yard { moved: true, .. } => {
+                    self.frame_t = 0.0;
+                    self.changed = true;
+                }
+                Drag::Yard { .. } if kind == EvKind::LUp => {
+                    let (x, y) = self.to_cell(c);
+                    if let Some(i) = self.egg_at(x, y) {
+                        let e = self.eggs.swap_remove(i);
+                        self.coins += KINDS[e.kind].egg_price;
+                        self.sounds.push(Sfx::Coin);
+                        self.changed = true;
+                    } else if let Some(i) = self.bird_at(x, y) {
+                        self.startle(i);
+                    }
+                    self.frame_t = 0.0;
+                }
+                _ => {}
+            },
+            _ => {}
+        }
+        Ui::None
+    }
+
+    /// The yard's place on the screen, which the bubbles lie around.
+    pub fn anchor(&self) -> RECT {
+        let (x, y) = self.pos.unwrap_or_default();
+        // The empty sky above the coop is left out.
+        let top = y + (self.ground_top() - 24).max(0) * self.ps;
+        RECT { left: x, top, right: x + self.cells.w * self.ps, bottom: y + self.cells.h * self.ps }
+    }
+
+    /// Runs menu command `id`, spending from or adding to `coins`.
+    pub fn command(&mut self, id: u32, coins: &mut u32) {
+        self.changed = true;
+        self.frame_t = 0.0;
+        match id {
+            TOGGLE => {
+                self.on = !self.on;
+                if !self.on {
+                    self.close_windows();
+                }
+            }
+            FEED => self.feed(),
+            EGGS => *coins += self.collect_eggs(),
+            CLEAN => {
+                if !self.poop.is_empty() {
+                    self.poop.clear();
+                    self.sounds.push(Sfx::Sweep);
+                }
+            }
+            BURY => self.birds.retain(|b| !b.dead),
+            c if (SIZE0..SIZE0 + SIZES.len() as u32).contains(&c) => {
+                let (w, h) = (self.cells.w, self.cells.h);
+                self.set_size((c - SIZE0) as usize);
+                self.pos = self.pos.map(|p| (p.0 + (w - self.cells.w) * self.ps / 2, p.1 + (h - self.cells.h) * self.ps));
+            }
+            c if (BUY0..BUY0 + KINDS.len() as u32).contains(&c) => {
+                let kind = (c - BUY0) as usize;
+                let price = KINDS[kind].price;
+                if self.birds.len() < MAX_BIRDS && *coins >= price {
+                    *coins -= price;
+                    let i = self.add_bird(kind, 1.0);
+                    self.startle(i);
+                    self.sounds.push(Sfx::Coin);
+                }
+            }
+            c if (SELL0..SELL0 + self.birds.len() as u32).contains(&c) => {
+                let b = self.birds.remove((c - SELL0) as usize);
+                if !b.dead {
+                    *coins += b.price();
+                    self.sounds.push(Sfx::Coin);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn close_windows(&mut self) {
+        self.win = None;
+        self.drag = Drag::None;
+    }
+
+    /// Takes the yard off the screen while a fullscreen app is in front; time stops then.
+    pub fn set_hidden(&mut self, hidden: bool) {
+        self.hidden = hidden;
+        if hidden {
+            self.close_windows();
+        }
+    }
+
+    pub fn raise(&self) {
+        if let Some(w) = &self.win {
+            w.keep_on_top();
+        }
+    }
+
+    pub fn rects(&self) -> Vec<RECT> {
+        self.win.iter().map(|w| w.rect()).collect()
+    }
+}
+
+/// How far a bird still has to go.
+fn dist(b: &Bird) -> f32 {
+    ((b.goal.0 - b.x).powi(2) + (b.goal.1 - b.y).powi(2)).sqrt()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn farm(ids: &[&str]) -> Farm {
+        let mut f = Farm::empty();
+        f.rng = Rng::seeded(5);
+        for id in ids {
+            f.add_bird(birds::kind_index(id).unwrap(), 1.0);
+        }
+        f
+    }
+
+    fn run(f: &mut Farm, secs: f32) {
+        for _ in 0..(secs / 0.5) as usize {
+            f.sim(0.5, (12, 1));
+        }
+    }
+
+    #[test]
+    fn hungry_birds_eat_the_grain() {
+        let mut f = farm(&["hen", "duck"]);
+        for b in &mut f.birds {
+            b.hunger = 80.0;
+        }
+        f.feed();
+        let grain = f.grain.len();
+        run(&mut f, 120.0);
+        assert!(f.grain.len() < grain);
+        assert!(f.birds.iter().all(|b| b.hunger < 80.0));
+    }
+
+    #[test]
+    fn hens_lay_eggs_that_hatch_only_with_a_rooster() {
+        let mut f = farm(&["hen"]);
+        f.speed = 60.0;
+        f.birds[0].lay_t = KINDS[0].lay;
+        run(&mut f, 2.0);
+        assert_eq!(f.eggs.len(), 1);
+        assert!(!f.eggs[0].fertile);
+        let mut g = farm(&["hen", "rooster"]);
+        g.birds[0].lay_t = KINDS[0].lay;
+        run(&mut g, 1.0);
+        assert!(g.eggs.iter().any(|e| e.fertile));
+        g.eggs[0].age = HATCH_TIME;
+        run(&mut g, 1.0);
+        assert_eq!(g.birds.len(), 3);
+        assert!(g.birds[2].growth < 0.1);
+    }
+
+    #[test]
+    fn eggs_sell_and_the_yard_survives_saving() {
+        let mut f = farm(&["duck", "goose", "quail"]);
+        f.on = true;
+        f.eggs.push(Egg { kind: birds::kind_index("goose").unwrap(), x: 30.0, y: 40.0, age: 10.0, fertile: false });
+        f.poop.push((20.0, 40.0));
+        let g = Farm::parse(&f.to_text());
+        assert_eq!(g.birds.len(), 3);
+        assert_eq!(g.eggs.len(), 1);
+        assert_eq!(g.poop.len(), 1);
+        let mut coins = 0;
+        let mut g = g;
+        g.command(EGGS, &mut coins);
+        assert_eq!(coins, 10);
+        g.command(CLEAN, &mut coins);
+        assert!(g.poop.is_empty());
+    }
+
+    #[test]
+    fn starving_birds_die_and_the_night_sends_them_to_the_coop() {
+        let mut f = farm(&["hen", "goose"]);
+        f.birds[0].hunger = 100.0;
+        f.birds[0].health = 0.5;
+        run(&mut f, 200.0);
+        assert!(f.birds[0].dead);
+        for _ in 0..400 {
+            f.sim(0.5, (22, 1));
+        }
+        assert_eq!(f.birds[1].doing, Doing::Sleep);
+        f.sim(0.5, (7, 2));
+        assert_ne!(f.birds[1].doing, Doing::Sleep);
+    }
+
+    #[test]
+    fn music_gets_them_dancing_some_in_sunglasses() {
+        let mut f = farm(&["hen", "hen", "duck", "goose", "quail", "rooster"]);
+        f.music = Some(Beat { groove: Groove::Dance, period: 0.5, phase: 0.1, energy: 0.8 });
+        run(&mut f, 1.0);
+        assert!(f.dancing().is_some());
+        assert!(f.birds.iter().any(|b| b.shades));
+        f.music = None;
+        run(&mut f, 1.0);
+        assert!(f.birds.iter().all(|b| !b.shades));
+    }
+
+    /// Exports the yard by day, at a dance and at night: `MPETS_PREVIEW=dir cargo test farm_preview -- --ignored`
+    #[test]
+    #[ignore]
+    fn farm_preview() {
+        let dir = std::env::var("MPETS_PREVIEW").unwrap_or_else(|_| ".".into());
+        let mut f = farm(&["hen", "hen", "rooster", "duck", "duck", "goose", "quail"]);
+        f.add_bird(0, 0.2);
+        f.add_bird(2, 0.2);
+        f.eggs.push(Egg { kind: 0, x: 40.0, y: 42.0, age: 0.0, fertile: true });
+        f.eggs.push(Egg { kind: 3, x: 70.0, y: 44.0, age: 0.0, fertile: true });
+        f.poop.extend([(50.0, 45.0), (90.0, 41.0)]);
+        f.feed();
+        run(&mut f, 20.0);
+        let mut shots = Vec::new();
+        f.draw();
+        shots.push(f.cells.px.clone());
+        f.music = Some(Beat { groove: Groove::House, period: 0.5, phase: 0.0, energy: 0.8 });
+        run(&mut f, 1.2);
+        f.draw();
+        shots.push(f.cells.px.clone());
+        f.music = None;
+        for _ in 0..600 {
+            f.sim(0.5, (22, 1));
+        }
+        f.draw();
+        shots.push(f.cells.px.clone());
+        let (w, h, s) = (f.cells.w as u32, f.cells.h as u32, 4u32);
+        let mut img = image::RgbaImage::new(w * s, h * s * 3);
+        for (k, px) in shots.iter().enumerate() {
+            for y in 0..h * s {
+                for x in 0..w * s {
+                    let c = px[((y / s) * w + x / s) as usize];
+                    let a = c >> 24;
+                    let bg = [0xE8u32, 0xEC, 0xF0];
+                    let ch = |sh: u32, i: usize| (((c >> sh) & 0xFF) + bg[i] * (255 - a) / 255).min(255) as u8;
+                    img.put_pixel(x, y + k as u32 * h * s, image::Rgba([ch(16, 0), ch(8, 1), ch(0, 2), 255]));
+                }
+            }
+        }
+        img.save(format!("{dir}/farm.png")).unwrap();
+    }
+}

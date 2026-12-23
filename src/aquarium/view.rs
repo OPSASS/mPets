@@ -199,7 +199,8 @@ impl Tank {
         }
         // Dirt hangs between the viewer and the fish.
         let veil = (dim(0x6E7434, lit), grime * 0.45 + (1.0 - lit) * 0.35);
-        for f in self.fish.iter().filter(|f| f.out.is_none()) {
+        let dance = self.dancing().map(|d| (d, self.dance_strength()));
+        for (i, f) in self.fish.iter().enumerate().filter(|(_, f)| f.out.is_none()) {
             let faint = if f.dead {
                 (0x8A8F98, 0.55)
             } else if f.old() && veil.1 < 0.3 {
@@ -207,7 +208,15 @@ impl Tank {
             } else {
                 veil
             };
-            f.sprite.draw(&mut c, f.x, f.y, f.turn, f.phase, f.info().wag * (0.5 + f.vx.abs() * 0.08).min(1.3), f.dead, faint);
+            let mut wag = f.info().wag * (0.5 + f.vx.abs() * 0.08).min(1.3);
+            let (mut phase, mut y) = (f.phase, f.y);
+            if let Some((d, k)) = dance.filter(|_| !f.dead) {
+                // Wriggles from head to tail once every two beats and bobs up on each beat.
+                phase = d * std::f32::consts::PI + i as f32 * 0.4;
+                wag = f.info().wag * (1.0 + 1.4 * k) + 0.6 * k;
+                y -= (d.fract() * std::f32::consts::PI).sin() * 2.0 * k;
+            }
+            f.sprite.draw(&mut c, f.x, y, f.turn, phase, wag, f.dead, faint);
         }
         for &(x, y, wob) in &self.bubbles {
             let x = (x + (y * 0.4 + wob).sin() * 1.2) as i32;

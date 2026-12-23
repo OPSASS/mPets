@@ -669,6 +669,8 @@ pub struct Pet {
     /// Dots drawn below the feet (sitting in furniture); animated toward `sink_to`.
     sink: f32,
     sink_to: f32,
+    /// Furniture dots the pet is shorter than its grown-up self, so it sits raised at a table.
+    short: f32,
     phase: u8,
     phase_t: f32,
     /// Activity-specific sub-action.
@@ -880,6 +882,7 @@ impl Pet {
             after_act: AfterAct::Idle,
             sink: 0.0,
             sink_to: 0.0,
+            short: 0.0,
             phase: PH_GO,
             phase_t: 0.0,
             sub: 0,
@@ -952,6 +955,10 @@ impl Pet {
     pub fn set_body(&mut self, w: f32, h: f32) {
         self.half_w = w / 2.0;
         self.body_h = h;
+    }
+
+    pub fn set_short(&mut self, dots: f32) {
+        self.short = dots.max(0.0);
     }
 
     /// Particle units (screen px per glyph dot), the same rule the character uses.

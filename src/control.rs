@@ -39,6 +39,7 @@ impl App {
             avoid.push(f.win.rect());
         }
         avoid.extend(self.tank.rects());
+        avoid.extend(self.farm.rects());
         avoid.extend(self.graves.rects());
         avoid
     }

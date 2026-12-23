@@ -17,12 +17,15 @@ pub const ICON_NOTE: &[&str] = &[
 impl App {
     /// Listens for music, hands its beat to the pets and brings the disco ball down for a party.
     pub(crate) fn party_tick(&mut self, dt: f32) {
-        let on = self.cfg.dance && !self.cfg.no_pet();
+        // The fish dance too, so the tank listens even without a pet on the desktop.
+        let on = self.cfg.dance && (!self.cfg.no_pet() || self.tank.on || self.farm.on);
         self.music.set_on(on);
         // A long sound of the app's own must not pass for a song starting.
         self.music.hush(self.cfg.sound && (self.calm.is_some() || self.pet.loop_sfx().is_some()));
         let beat = if on { self.music.beat() } else { None };
-        self.pet.music = beat;
+        self.pet.music = beat.filter(|_| !self.cfg.no_pet());
+        self.tank.music = beat;
+        self.farm.music = beat;
         if let Some(f) = &mut self.friend {
             f.pet.music = beat;
         }

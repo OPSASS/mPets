@@ -1018,6 +1018,17 @@ impl Scene {
         }
     }
 
+    /// Dots a pet `short` dots shorter than a grown-up sits raised at a table (a taller chair),
+    /// so its head shows over the top as a grown-up's does. Its feet stay behind the table.
+    pub fn lift(&self, short: f32) -> f32 {
+        let top = match self.kind {
+            SceneKind::Desk | SceneKind::Vanity => 7.0,
+            SceneKind::Dining => 8.0,
+            _ => return 0.0,
+        };
+        short.clamp(0.0, top - 1.0 + self.sink())
+    }
+
     /// Follows the window the scene stands on. Returns false when that window is gone.
     pub fn update(&mut self, dt: f32) -> bool {
         self.clock += dt;
@@ -1276,6 +1287,16 @@ mod preview {
         }
         let (x, y) = ((v.x - w as f32 / 2.0).round() as i32, (v.y - h as f32).round() as i32);
         blend(dst, dw, dh, &buf, w, h, x, y, h);
+    }
+
+    #[test]
+    fn little_pets_sit_raised_at_tables_only() {
+        let desk = Scene::new(SceneKind::Desk, 0.0, 0.0, 0);
+        assert_eq!(desk.lift(0.0), 0.0);
+        assert_eq!(desk.lift(4.0), 4.0);
+        assert_eq!(desk.lift(20.0), 8.0);
+        assert!(Scene::new(SceneKind::Dining, 0.0, 0.0, 0).lift(4.0) > 0.0);
+        assert_eq!(Scene::new(SceneKind::Bed, 0.0, 0.0, 0).lift(4.0), 0.0);
     }
 
     /// Exports every scene with the pet in place: `MPETS_PREVIEW=dir cargo test scene_preview -- --ignored`

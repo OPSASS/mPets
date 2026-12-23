@@ -99,9 +99,15 @@ pub enum Sfx {
     Sea,
     Birds,
     Bells,
+    /// Poultry in the yard: a hen, a duck, a rooster, a chick, a goose.
+    Cluck,
+    Quack,
+    Crow,
+    Peep,
+    Honk,
 }
 
-const COUNT: usize = Sfx::Bells as usize + 1;
+const COUNT: usize = Sfx::Honk as usize + 1;
 
 impl Sfx {
     pub fn from_u8(v: u8) -> Option<Sfx> {
@@ -205,6 +211,11 @@ fn clips(s: Sfx, female: bool) -> &'static [Clip] {
         Sfx::Sea => &[c!("sea_loop")],
         Sfx::Birds => &[c!("birds_loop")],
         Sfx::Bells => &[c!("jingle_loop")],
+        Sfx::Cluck => &[c!("cluck"), c!("cluck", 1.08)],
+        Sfx::Quack => &[c!("quack"), c!("quack", 0.94)],
+        Sfx::Crow => &[c!("crow")],
+        Sfx::Peep => &[c!("peep"), c!("peep", 1.1)],
+        Sfx::Honk => &[c!("quack", 1.3)],
         Sfx::MeowSad => &[c!("cat_meow_1", 0.92), c!("cat_meow_2", 0.92), c!("cat_meow_3", 0.92), c!("cat_meow_4", 0.92), c!("cat_meow_5", 0.92), c!("cat_meow_6", 0.92)],
     }
 }
@@ -264,7 +275,7 @@ fn loop_clip(s: Sfx, who: Who) -> Option<&'static [u8]> {
 fn voice(who: Who, s: Sfx) -> Option<Sfx> {
     use Sfx::*;
     // Things heard around the pet, the same whoever it is.
-    if matches!(s, Knock | Bowl | Jingle | Sea | Birds | Bells) {
+    if matches!(s, Knock | Bowl | Jingle | Sea | Birds | Bells | Cluck | Quack | Crow | Peep | Honk) {
         return Some(s);
     }
     let sp = match who {

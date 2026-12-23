@@ -42,6 +42,7 @@ const CLEAN: u32 = 1504;
 const NEW_PET: u32 = 1505;
 const REVIVE: u32 = 1506;
 const REMOVE: u32 = 1507;
+const SETTINGS: u32 = 1508;
 pub const LAST: u32 = 1519;
 
 /// Size of the gravestone picture in cells, and the row of the ground in it.
@@ -109,6 +110,8 @@ pub enum Act {
     None,
     NewPet,
     Revive,
+    /// Open the app's settings, as the living pet's gear bubble does.
+    Settings,
 }
 
 /// Every grave on the desktop.
@@ -120,6 +123,8 @@ pub struct Graves {
     tool_idle: f32,
     /// Grave whose menu was opened last.
     menu_of: usize,
+    /// Where the left button went down on a grave: a release close by is a click.
+    press: Option<(f32, f32)>,
     hidden: bool,
     t: f32,
     ps: i32,
@@ -420,6 +425,7 @@ impl Graves {
             tool_win: None,
             tool_idle: 0.0,
             menu_of: 0,
+            press: None,
             hidden: false,
             t: 0.0,
             ps: 3,
@@ -674,6 +680,7 @@ impl Graves {
     pub fn event(&mut self, hwnd: usize, kind: EvKind, c: (f32, f32)) -> bool {
         let Some(i) = self.grave_of(hwnd) else { return false };
         let sickle = self.sickle;
+        let near = (8.0 * self.k).max(4.0);
         let g = &mut self.list[i];
         match kind {
             EvKind::RUp => {
@@ -681,11 +688,20 @@ impl Graves {
                 return true;
             }
             EvKind::LDown if sickle => g.cut = Some(c),
-            EvKind::LDown => g.grab = Some(g.pos.map_or(0, |p| p.0) - c.0 as i32),
+            EvKind::LDown => {
+                g.grab = Some(g.pos.map_or(0, |p| p.0) - c.0 as i32);
+                self.press = Some(c);
+            }
             EvKind::LUp | EvKind::CaptureLost => {
                 self.changed |= g.grab.is_some() || g.cut.is_some();
                 g.grab = None;
                 g.cut = None;
+                // A plain click opens the grave's bubbles too.
+                let click = self.press.take().is_some_and(|p| (p.0 - c.0).abs() + (p.1 - c.1).abs() < near);
+                if kind == EvKind::LUp && click {
+                    self.menu_of = i;
+                    return true;
+                }
             }
             _ => {}
         }
@@ -734,6 +750,7 @@ impl Graves {
         if g.ours {
             items.push(priced(item(REVIVE, bubble::ICON_CARE, false, 0xFFFF_4D6D, "Hồi sinh"), REVIVE_PRICE));
             items.push(item(NEW_PET, ICON_EGG, false, 0xFF8E_6BD9, "Nuôi pet mới, mộ vẫn ở lại"));
+            items.push(item(SETTINGS, bubble::ICON_GEAR, false, 0xFF9A_A0A6, "Cài đặt"));
         } else {
             items.push(item(REMOVE, bubble::ICON_LEAVE, false, 0xFF9A_A0A6, "Dời mộ đi"));
         }
@@ -793,6 +810,10 @@ impl Graves {
             }
             REMOVE if !g.ours => {
                 self.list.remove(self.menu_of);
+            }
+            SETTINGS => {
+                self.changed = false;
+                return Act::Settings;
             }
             _ => {}
         }

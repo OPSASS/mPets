@@ -75,3 +75,9 @@ birds_loop.wav           #1906 Birds waking #4
 Made for MPets by synthesis (no recordings used; same license as MPets itself):
 man_/woman_talk_*, sing_*, giggle_*, sob_*, rant_*, woman_hum_*, woman_sigh_*,
 woman_yawn_*, woman_ouch_1, man_startle_1, dizzy_*, man_/woman_retch_*, hack_*
+
+Made for MPets by synthesis (no recording, public domain):
+cluck.wav                a hen clucking
+quack.wav                a duck quacking (also a goose honk, played faster)
+crow.wav                 a rooster crowing
+peep.wav                 a chick peeping

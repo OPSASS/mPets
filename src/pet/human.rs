@@ -109,7 +109,7 @@ impl Pet {
         }
         if self.reach_scene(dt, world, props, rng) {
             self.facing = 1.0;
-            self.sink_to = props.scene.as_ref().map(|s| s.sink()).unwrap_or(0.0);
+            self.sink_to = props.scene.as_ref().map(|s| s.sink() - s.lift(self.short)).unwrap_or(0.0);
             self.play(enter, false, 0.0);
             self.phase = PH_ENTER;
             match kind {

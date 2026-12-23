@@ -92,16 +92,17 @@ impl App {
         let world = &self.world;
         let area_at = |x: f32, y: f32| world.monitor_at(x as i32, y as i32).map_or_else(win::work_area, |m| m.work);
         self.tank.tick(dt, cursor, &area_at, idle);
+        self.farm.tick(dt, &area_at, idle);
         self.graves.tick(dt, cursor, &area_at);
-        let coins = std::mem::take(&mut self.tank.pearls);
+        let coins = std::mem::take(&mut self.tank.pearls) + std::mem::take(&mut self.farm.coins);
         if coins > 0 {
             self.pet.needs.coins += coins;
             self.sound.play(Sfx::Coin);
         }
-        for s in self.tank.sounds.drain(..).chain(self.graves.sounds.drain(..)) {
+        for s in self.tank.sounds.drain(..).chain(self.farm.sounds.drain(..)).chain(self.graves.sounds.drain(..)) {
             self.sound.play_other(sound::Who::Animal(Species::Cat), s, None);
         }
-        for n in self.tank.notes.drain(..).chain(self.graves.notes.drain(..)) {
+        for n in self.tank.notes.drain(..).chain(self.farm.notes.drain(..)).chain(self.graves.notes.drain(..)) {
             self.tray.notify("MPets", &n);
         }
         if let Some(at) = self.graves.risen.take() {
@@ -109,7 +110,7 @@ impl App {
                 self.rise(at);
             }
         }
-        if std::mem::take(&mut self.tank.restack) | std::mem::take(&mut self.graves.restack) {
+        if std::mem::take(&mut self.tank.restack) | std::mem::take(&mut self.farm.restack) | std::mem::take(&mut self.graves.restack) {
             self.restack();
         }
         if std::mem::take(&mut self.tank.changed) {
@@ -118,6 +119,9 @@ impl App {
         if std::mem::take(&mut self.graves.changed) {
             self.graves.save();
         }
+        if std::mem::take(&mut self.farm.changed) {
+            self.farm.save();
+        }
     }
 
     /// Mouse events on the tank, its fish or a grave; true when `ev` was one.
@@ -125,6 +129,12 @@ impl App {
         if self.tank.owns(ev.hwnd) {
             if let aquarium::Ui::Open(level) = self.tank.event(ev.hwnd, ev.kind, c) {
                 self.tank_bubble(level);
+            }
+            return true;
+        }
+        if self.farm.owns(ev.hwnd) {
+            if let farm::Ui::Open(level) = self.farm.event(ev.kind, c) {
+                self.farm_bubble(level);
             }
             return true;
         }
@@ -151,6 +161,14 @@ impl App {
         self.bubble = Some(BubbleMenu::open_dock(self.tank.panel(level, self.pet.needs.coins), thing, area, self.win.dpi_scale()));
     }
 
+    /// Opens one level of the poultry yard's buttons, along its edges.
+    pub(crate) fn farm_bubble(&mut self, level: u32) {
+        self.bubble = None;
+        let thing = self.farm.anchor();
+        let area = self.world.monitor_at((thing.left + thing.right) / 2, (thing.top + thing.bottom) / 2).map_or_else(win::work_area, |m| m.work);
+        self.bubble = Some(BubbleMenu::open_dock(self.farm.panel(level, self.pet.needs.coins), thing, area, self.win.dpi_scale()));
+    }
+
     /// Opens the bubbles of the grave chosen last.
     pub(crate) fn grave_bubble(&mut self) {
         if !self.graves.list.is_empty() {
@@ -166,6 +184,16 @@ impl App {
                 return true;
             }
             aquarium::TOGGLE if self.cfg.tank_pet => return true,
+            farm::LEVEL0..=farm::LEVEL_LAST => {
+                self.farm_bubble(id);
+                return true;
+            }
+            farm::FIRST..=farm::LAST => {
+                self.farm.command(id, &mut self.pet.needs.coins);
+                if let Some(level) = farm::Farm::level_after(id) {
+                    self.farm_bubble(level);
+                }
+            }
             aquarium::FIRST..=aquarium::LAST => {
                 self.tank.command(id, &mut self.pet.needs.coins);
                 if let Some(level) = aquarium::Tank::level_after(id) {
@@ -178,6 +206,10 @@ impl App {
                 grave::Act::Revive => {
                     self.live_again(None);
                     self.tray.notify("MPets", &format!("{} đã sống lại!", self.pet_name()));
+                }
+                grave::Act::Settings => {
+                    self.settings_menu();
+                    return true;
                 }
             },
             _ => return false,
@@ -264,7 +296,7 @@ impl App {
         let area = self.world.monitor_at(self.pet.x as i32, self.pet.y as i32 - 1).map_or_else(win::work_area, |m| m.work);
         let mut x = self.pet.x as i32;
         let room = (80.0 * self.win.dpi_scale()) as i32;
-        for r in self.tank.rects() {
+        for r in self.tank.rects().into_iter().chain(self.farm.rects()) {
             // Not in front of the fish tank.
             if x > r.left - room && x < r.right + room {
                 x = if (r.left + r.right) / 2 > (area.left + area.right) / 2 { r.left - room } else { r.right + room };

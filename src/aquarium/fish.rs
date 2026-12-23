@@ -336,6 +336,28 @@ pub const KINDS: &[Kind] = &[
         colors: &[[0x7A6A34, 0x4A3E1C, 0x8F7E44], [0xE8B83D, 0x5C4A1E, 0xF0CE70], [0x4A5068, 0x7CD8FF, 0x666E8C]],
     },
     Kind {
+        id: "perch",
+        name: "Cá rô đồng",
+        price: 9,
+        speed: 8.0,
+        zone: 0.6,
+        school: false,
+        wag: 0.8,
+        art: &["...FFFFF...", "..AAAAAAAF.", "FFAcAcAAAEA", "FFAAAAAAAAA", "..aaaaaaaa.", "...f..f...."],
+        colors: &[[0x6E7A4A, 0x4A5432, 0xA89A5A], [0x8A7A4E, 0x5A4E30, 0xC0A060]],
+    },
+    Kind {
+        id: "mudskipper",
+        name: "Cá thòi lòi",
+        price: 15,
+        speed: 6.0,
+        zone: 0.92,
+        school: false,
+        wag: 0.7,
+        art: &["........E.E..", ".FF....AAAAA.", "FFAAcAAAcAAAA", ".FAAAAAAAAAAA", "..aaaaaaaaaa.", "....f..f....."],
+        colors: &[[0x8C8A6A, 0x3E5A8A, 0x6AA0E0], [0x7A6E5A, 0x4E4232, 0xD08A4A]],
+    },
+    Kind {
         id: "turtle",
         name: "Rùa",
         price: 38,
@@ -490,7 +512,7 @@ impl Kind {
 
     /// Fine out of the water too.
     pub fn amphibious(&self) -> bool {
-        matches!(self.id, "turtle" | "crab" | "crocodile")
+        matches!(self.id, "turtle" | "crab" | "crocodile" | "mudskipper" | "perch")
     }
 
     /// Eats small neighbours when starving.
@@ -573,6 +595,28 @@ impl Sprite {
             }
         }
         Sprite { w, h, px, snaky: kind.id == "eel" }
+    }
+
+    /// The same picture with sunglasses over the eyes.
+    pub fn shaded(mut self) -> Sprite {
+        const EYE: u32 = 0xFF1A_1A26;
+        let eyes: Vec<(i32, i32)> = (0..self.w * self.h).filter(|&i| self.px[i as usize] == EYE).map(|i| (i % self.w, i / self.w)).collect();
+        let Some(&(fx, _)) = eyes.iter().max_by_key(|e| e.0) else { return self };
+        for &(x, y) in &eyes {
+            for (dx, c) in [(-3, 0xFF3A_3A48), (-2, 0xFF3A_3A48), (-1, 0xFF10_1018), (0, 0xFF10_1018), (1, 0xFF10_1018)] {
+                let (px, py) = (x + dx, y);
+                if px >= 0 && px < self.w && self.px[(py * self.w + px) as usize] != 0 {
+                    self.px[(py * self.w + px) as usize] = c;
+                }
+            }
+            if x == fx && y > 0 && self.px[((y - 1) * self.w + x) as usize] != 0 {
+                self.px[((y - 1) * self.w + x) as usize] = 0xFF10_1018;
+            }
+        }
+        // A glint on the lens.
+        let (x, y) = eyes[0];
+        self.px[(y * self.w + x) as usize] = 0xFF9A_B4D8;
+        self
     }
 
     /// Draws the fish centered at (`cx`, `cy`). `turn` goes from -1 (facing left) to 1 (right) and
