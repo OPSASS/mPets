@@ -1,0 +1,30 @@
+name: macOS check
+
+on:
+  push:
+    branches: ["refactor/platform-layer"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Test
+        run: |
+          rustup toolchain install stable --profile minimal
+          # AppKit windows may only be made on the main thread, where one test thread runs.
+          cargo test --release -- --test-threads=1
+
+      - name: Build MPets.app
+        run: macos/build-app.sh
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MPets-macos
+          path: dist/MPets-v*-macos.zip
+          retention-days: 7
