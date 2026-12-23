@@ -93,6 +93,18 @@ pub const kCFStringEncodingUTF8: u32 = 0x0800_0100;
 pub const kCFNumberSInt64Type: CFIndex = 4;
 pub const kCFNumberFloat64Type: CFIndex = 6;
 
+// The Objective-C classes used through objc2 (NSApplication, NSWindow, NSString...) are only
+// found at run time when these frameworks are loaded.
+#[link(name = "AppKit", kind = "framework")]
+unsafe extern "C" {
+    pub static NSApp: *mut c_void;
+}
+
+#[link(name = "Foundation", kind = "framework")]
+unsafe extern "C" {
+    pub static NSFoundationVersionNumber: f64;
+}
+
 #[link(name = "CoreFoundation", kind = "framework")]
 unsafe extern "C" {
     pub static kCFTypeDictionaryKeyCallBacks: CFDictionaryKeyCallBacks;
