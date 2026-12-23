@@ -174,9 +174,13 @@
     intel: { name: "Mac chip Intel", needs: "macOS 11 trở lên, máy chip Intel.", save: "MPets-macos-x64.zip", file: "latest-macos-x64.json" },
   };
   const keys = Object.keys(systems);
+  // Until the Mac apps are published here, a test build shared on Google Drive.
+  const driveMac = { url: "https://drive.google.com/file/d/1WCvAC2cXvi8OSTNEWceSEoSYF2reWjkO/view?usp=sharing", version: "0.5.3" };
+  systems.drive = { name: "Mac (bản thử)", needs: "macOS 11 trở lên, chip Apple hoặc Intel. Bản thử nghiệm, tải từ Google Drive." };
   Promise.all(keys.map((k) => get(systems[k].file))).then((found) => {
     const builds = Object.fromEntries(keys.map((k, i) => [k, found[i]]));
-    const order = onMac ? ["arm", "intel", "win"] : ["win", "arm", "intel"];
+    if (!builds.arm && !builds.intel) builds.drive = driveMac;
+    const order = onMac ? ["arm", "intel", "drive", "win"] : ["win", "arm", "intel", "drive"];
     const main = order.find((k) => builds[k]);
     if (!main) {
       document.getElementById("label").textContent = "Chưa có bản để tải";
@@ -186,21 +190,24 @@
     const sys = systems[main];
     const mac = main !== "win";
     const a = document.getElementById("download");
-    a.href = "/update/" + encodeURIComponent(m.file);
-    a.setAttribute("download", sys.save);
+    a.href = m.url || "/update/" + encodeURIComponent(m.file);
+    if (m.url) a.target = "_blank";
+    else a.setAttribute("download", sys.save);
     a.removeAttribute("aria-disabled");
     if (mac) a.querySelector("svg").style.display = "none";
     document.getElementById("label").textContent = "Tải cho " + sys.name + " v" + m.version;
-    document.getElementById("meta").innerHTML =
-      sys.needs + " <b>" + fmtSize(+m.size) + "</b>" + (m.date ? ", " + fmtDate(m.date) : "") + ".";
+    document.getElementById("meta").innerHTML = m.size
+      ? sys.needs + " <b>" + fmtSize(+m.size) + "</b>" + (m.date ? ", " + fmtDate(m.date) : "") + "."
+      : sys.needs;
     const others = order.filter((k) => k !== main && builds[k]);
     if (others.length) {
       const o = document.getElementById("other");
       o.append("Máy khác: ");
       others.forEach((k, i) => {
         const link = document.createElement("a");
-        link.href = "/update/" + encodeURIComponent(builds[k].file);
-        link.setAttribute("download", systems[k].save);
+        link.href = builds[k].url || "/update/" + encodeURIComponent(builds[k].file);
+        if (builds[k].url) link.target = "_blank";
+        else link.setAttribute("download", systems[k].save);
         link.textContent = systems[k].name;
         o.append(i ? ", " : "", link);
       });
@@ -217,6 +224,7 @@
       n.style.display = "block";
     }
     const sha = document.getElementById("sha");
+    if (!m.sha256) return;
     sha.append("SHA-256: ");
     const c = document.createElement("code");
     c.textContent = m.sha256;
