@@ -10,7 +10,7 @@ Tải `mpets.exe` mới nhất ở [trang tải MPets](https://mpets.pages.dev/)
 
 Bản macOS đang thử nghiệm, chạy trên macOS 11 trở lên, cả máy chip Apple lẫn chip Intel.
 
-1. Tải `MPets-vX.Y.Z-macos.zip` ở [trang phát hành](https://github.com/OPSASS/mPets/releases), giải nén rồi kéo **MPets** vào thư mục **Ứng dụng** (Applications).
+1. Mở [trang tải MPets](https://mpets.pages.dev/) trên máy Mac và tải file zip (hoặc tải `MPets-vX.Y.Z-macos.zip` ở [trang phát hành](https://github.com/OPSASS/mPets/releases)), giải nén rồi kéo **MPets** vào thư mục **Ứng dụng** (Applications).
 2. Lần đầu mở, nếu macOS báo không mở được vì không xác minh được nhà phát triển: bấm chuột phải vào MPets, chọn **Mở** rồi chọn **Mở** lần nữa. Nếu vẫn bị chặn, vào **Cài đặt hệ thống > Quyền riêng tư & Bảo mật** và bấm **Vẫn mở**.
 3. MPets không có biểu tượng ở Dock. Biểu tượng của app nằm trên thanh menu ở góc trên bên phải màn hình.
 

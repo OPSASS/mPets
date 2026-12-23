@@ -25,8 +25,22 @@ done
 rm "$iconset/base.png"
 iconutil -c icns "$iconset" -o "$app/Contents/Resources/MPets.icns"
 
-# Apple Silicon only runs signed code: without a Developer ID the app gets an ad-hoc signature.
-codesign --force --deep --sign "${MPETS_SIGN_ID:--}" "$app"
+zip="MPets-v$version-macos.zip"
+pack() { (cd dist && rm -f "$zip" && ditto -c -k --keepParent MPets.app "$zip"); }
 
-(cd dist && rm -f "MPets-v$version-macos.zip" && ditto -c -k --keepParent MPets.app "MPets-v$version-macos.zip")
-echo "Built dist/MPets-v$version-macos.zip"
+# Apple Silicon only runs signed code: without a Developer ID the app gets an ad-hoc signature.
+if [ -n "${MPETS_SIGN_ID:-}" ]; then
+    codesign --force --timestamp --options runtime --entitlements macos/entitlements.plist --sign "$MPETS_SIGN_ID" "$app"
+else
+    codesign --force --sign - --entitlements macos/entitlements.plist "$app"
+fi
+pack
+
+# With an Apple ID app password, Apple checks the signed app and the ticket is stapled to it,
+# so it opens with a double click.
+if [ -n "${MPETS_SIGN_ID:-}" ] && [ -n "${APPLE_ID:-}" ] && [ -n "${APPLE_TEAM_ID:-}" ] && [ -n "${APPLE_APP_PASSWORD:-}" ]; then
+    xcrun notarytool submit "dist/$zip" --apple-id "$APPLE_ID" --team-id "$APPLE_TEAM_ID" --password "$APPLE_APP_PASSWORD" --wait
+    xcrun stapler staple "$app"
+    pack
+fi
+echo "Built dist/$zip"
