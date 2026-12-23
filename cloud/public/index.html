@@ -140,7 +140,7 @@
       </ol>
       <div class="tip" id="tip-win">Windows cảnh báo? Bấm <b>More info</b> rồi <b>Run anyway</b>.</div>
       <ol class="steps" id="steps-mac" hidden>
-        <li>Tải file zip, giải nén rồi kéo <b>MPets</b> vào thư mục <b>Ứng dụng</b>.</li>
+        <li>Tải file zip đúng loại chip, giải nén rồi kéo <b>MPets</b> vào thư mục <b>Ứng dụng</b>.</li>
         <li>Mở lên, biểu tượng MPets nằm trên thanh menu.</li>
         <li><b>Chuột phải vào pet</b> để mở menu.</li>
       </ol>
@@ -169,37 +169,45 @@
   const get = (f) => fetch("/update/" + f, { cache: "no-store" }).then((r) => (r.ok ? r.json() : null)).catch(() => null);
   const onMac = /Mac/.test(navigator.platform || navigator.userAgent);
   const systems = {
-    win: { name: "Windows", needs: "Windows 10, 11.", save: "mpets.exe" },
-    mac: { name: "macOS", needs: "macOS 11 trở lên, chip Apple hoặc Intel.", save: "MPets-macos.zip" },
+    win: { name: "Windows", needs: "Windows 10, 11.", save: "mpets.exe", file: "latest.json" },
+    arm: { name: "Mac chip Apple", needs: "macOS 11 trở lên, máy chip Apple (M1 trở lên).", save: "MPets-macos-arm64.zip", file: "latest-macos-arm64.json" },
+    intel: { name: "Mac chip Intel", needs: "macOS 11 trở lên, máy chip Intel.", save: "MPets-macos-x64.zip", file: "latest-macos-x64.json" },
   };
-  Promise.all([get("latest.json"), get("latest-macos.json")]).then(([win, mac]) => {
-    const builds = { win, mac };
-    const main = onMac && mac ? "mac" : win ? "win" : mac ? "mac" : null;
+  const keys = Object.keys(systems);
+  Promise.all(keys.map((k) => get(systems[k].file))).then((found) => {
+    const builds = Object.fromEntries(keys.map((k, i) => [k, found[i]]));
+    const order = onMac ? ["arm", "intel", "win"] : ["win", "arm", "intel"];
+    const main = order.find((k) => builds[k]);
     if (!main) {
       document.getElementById("label").textContent = "Chưa có bản để tải";
       return;
     }
     const m = builds[main];
     const sys = systems[main];
+    const mac = main !== "win";
     const a = document.getElementById("download");
     a.href = "/update/" + encodeURIComponent(m.file);
     a.setAttribute("download", sys.save);
     a.removeAttribute("aria-disabled");
-    if (main === "mac") a.querySelector("svg").style.display = "none";
+    if (mac) a.querySelector("svg").style.display = "none";
     document.getElementById("label").textContent = "Tải cho " + sys.name + " v" + m.version;
     document.getElementById("meta").innerHTML =
       sys.needs + " <b>" + fmtSize(+m.size) + "</b>" + (m.date ? ", " + fmtDate(m.date) : "") + ".";
-    const alt = main === "mac" ? "win" : "mac";
-    if (builds[alt]) {
+    const others = order.filter((k) => k !== main && builds[k]);
+    if (others.length) {
       const o = document.getElementById("other");
-      const link = document.createElement("a");
-      link.href = "/update/" + encodeURIComponent(builds[alt].file);
-      link.setAttribute("download", systems[alt].save);
-      link.textContent = "Tải cho " + systems[alt].name;
-      o.append("Dùng máy khác? ", link);
+      o.append("Máy khác: ");
+      others.forEach((k, i) => {
+        const link = document.createElement("a");
+        link.href = "/update/" + encodeURIComponent(builds[k].file);
+        link.setAttribute("download", systems[k].save);
+        link.textContent = systems[k].name;
+        o.append(i ? ", " : "", link);
+      });
+      o.append(".");
       o.hidden = false;
     }
-    if (main === "mac") {
+    if (mac) {
       for (const id of ["steps-win", "tip-win"]) document.getElementById(id).hidden = true;
       for (const id of ["steps-mac", "tip-mac"]) document.getElementById(id).hidden = false;
     }

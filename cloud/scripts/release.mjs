@@ -66,27 +66,34 @@ function signed(path, file) {
 const file = `mpets-${version}.exe`;
 const manifest = signed(exe, file);
 
-// The macOS app is built on a Mac or by the release workflow: put its zip in dist/ to ship it too.
-const macZip = process.env.MPETS_MAC_ZIP ?? join(root, "dist", `MPets-v${version}-macos.zip`);
-if (!existsSync(macZip) && !process.env.MPETS_MAC_ZIP) {
-  // The release workflow attaches it to the GitHub release of the same tag.
+// The macOS apps, one per chip, are built on a Mac or by the release workflow: put their zips in
+// dist/ to ship them too.
+const dist = join(root, "dist");
+const macArchs = ["arm64", "x64"];
+const macZip = (arch) => join(dist, `MPets-v${version}-macos-${arch}.zip`);
+if (macArchs.some((a) => !existsSync(macZip(a)))) {
+  // The release workflow attaches them to the GitHub release of the same tag.
   try {
-    execSync(`gh release download v${version} --pattern "*-macos.zip" --dir "${dirname(macZip)}" --clobber`, { cwd: root, stdio: "ignore" });
+    execSync(`gh release download v${version} --pattern "*-macos-*.zip" --dir "${dist}" --clobber`, { cwd: root, stdio: "ignore" });
   } catch {}
 }
-const hasMac = existsSync(macZip);
-if (hasMac && statSync(macZip).size > MAX_ASSET) throw new Error(`${macZip} is over the ${MAX_ASSET} byte asset limit`);
+const macs = macArchs.filter((a) => existsSync(macZip(a)));
+for (const a of macs) {
+  if (statSync(macZip(a)).size > MAX_ASSET) throw new Error(`${macZip(a)} is over the ${MAX_ASSET} byte asset limit`);
+}
 
 mkdirSync(OUT, { recursive: true });
 for (const f of readdirSync(OUT)) rmSync(join(OUT, f));
 copyFileSync(exe, join(OUT, file));
 writeFileSync(join(OUT, "latest.json"), JSON.stringify(manifest, null, 2));
-if (hasMac) {
-  const macFile = `mpets-${version}-macos.zip`;
-  copyFileSync(macZip, join(OUT, macFile));
-  writeFileSync(join(OUT, "latest-macos.json"), JSON.stringify(signed(macZip, macFile), null, 2));
-} else {
-  console.log(`No ${macZip}: macOS users keep their version until it is shipped.`);
+for (const a of macArchs) {
+  if (!macs.includes(a)) {
+    console.log(`No ${macZip(a)}: Macs with this chip keep their version until it is shipped.`);
+    continue;
+  }
+  const macFile = `mpets-${version}-macos-${a}.zip`;
+  copyFileSync(macZip(a), join(OUT, macFile));
+  writeFileSync(join(OUT, `latest-macos-${a}.json`), JSON.stringify(signed(macZip(a), macFile), null, 2));
 }
-console.log(`Signed v${version} (${manifest.sha256.slice(0, 12)}...)${hasMac ? " with the macOS app" : ""}, deploying.`);
+console.log(`Signed v${version} (${manifest.sha256.slice(0, 12)}...)${macs.length ? ` with the macOS apps for ${macs.join(", ")}` : ""}, deploying.`);
 execSync("npm run deploy", { cwd: cloud, stdio: "inherit" });

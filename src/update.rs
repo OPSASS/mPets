@@ -11,7 +11,13 @@ const PUBLIC_KEY: &str = "81df8f3d035cd0eb4f327cca6e66fa2e3b4d3421065180203f7a45
 /// Command-line flag given to the new process after an update.
 pub const UPDATED_FLAG: &str = "--updated";
 /// The signed description of the newest release for this platform.
-const MANIFEST: &str = if cfg!(windows) { "latest.json" } else { "latest-macos.json" };
+const MANIFEST: &str = if cfg!(windows) {
+    "latest.json"
+} else if cfg!(target_arch = "aarch64") {
+    "latest-macos-arm64.json"
+} else {
+    "latest-macos-x64.json"
+};
 /// Downloads larger than this are refused.
 const MAX_BYTES: usize = 64 << 20;
 
