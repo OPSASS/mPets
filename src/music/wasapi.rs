@@ -1,4 +1,3 @@
-use std::collections::VecDeque;
 use std::ffi::c_void;
 use std::mem::transmute;
 use std::ptr::{null, null_mut};
@@ -17,7 +16,7 @@ use windows_sys::Win32::System::Threading::{
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{EnumWindows, GetWindowTextW, GetWindowThreadProcessId, IsWindowVisible};
 
-use super::{blend, title_hint, Analyzer, Groove, Reading, FPS, PLAYERS};
+use super::{title_hint, Analyzer, Groove, Reading, Votes, FPS, PLAYERS};
 use crate::talk::fold;
 
 /// The listening thread: captures the speakers' mix, keeps judging it until told to stop.
@@ -31,15 +30,12 @@ pub(super) fn listen(stop: &AtomicBool, hush: &AtomicBool, out: &Mutex<Reading>)
     // Takes the stream while the meter is followed instead, only to hear when it has sound.
     let mut probe = Analyzer::new(48_000);
     let mut source = Source::Quiet;
-    let mut judge_t = Instant::now();
-    let mut title_t = Instant::now() - Duration::from_secs(10);
     let mut device_t = Instant::now();
     let long_ago = Instant::now() - Duration::from_secs(60);
     let (mut heard, mut metered) = (long_ago, long_ago);
     let mut fed = Instant::now();
     let mut last = Instant::now();
-    let mut votes: VecDeque<Option<Groove>> = VecDeque::new();
-    let mut hint: Option<Groove> = None;
+    let mut votes = Votes::new();
     // The meter is read every 10 ms; plain sleeps are too coarse for that (15.6 ms steps).
     // SAFETY: a plain timer object, closed when the thread ends.
     let timer = unsafe { CreateWaitableTimerExW(null(), null(), 0x2, 0x1F_0003) };
@@ -132,44 +128,7 @@ pub(super) fn listen(stop: &AtomicBool, hush: &AtomicBool, out: &Mutex<Reading>)
             ana.silence(((now - last).as_secs_f32() * FPS) as usize);
         }
         last = now;
-        if now - judge_t >= Duration::from_millis(500) {
-            judge_t = now;
-            let j = ana.judge();
-            let quiet = j.is_none();
-            if !quiet && title_t.elapsed() > Duration::from_secs(4) {
-                title_t = Instant::now();
-                hint = player_title();
-            }
-            let mut r = out.lock().map(|r| r.clone()).unwrap_or_default();
-            match j {
-                None => {
-                    votes.clear();
-                    r.groove = None;
-                }
-                Some(j) => {
-                    let g = j.groove.map(|g| blend(g, hint, j.bpm));
-                    votes.push_back(g);
-                    if votes.len() > 6 {
-                        votes.pop_front();
-                    }
-                    let count = |g: Option<Groove>| votes.iter().filter(|v| **v == g).count();
-                    let best = votes.iter().copied().max_by_key(|g| count(*g)).flatten();
-                    let need = if r.groove.is_some() { 4 } else { 3 };
-                    if count(best) >= need && !(r.groove.is_none() && hush.load(Ordering::Relaxed)) {
-                        r.groove = best;
-                    }
-                    if votes.len() >= 4 && votes.iter().rev().take(4).all(|v| v.is_none()) {
-                        r.groove = None;
-                    }
-                    r.period = j.period / FPS;
-                    r.beat_at = Some(now - Duration::from_secs_f32(j.ago / FPS));
-                    r.energy = j.energy;
-                }
-            }
-            if let Ok(mut o) = out.lock() {
-                *o = r;
-            }
-        }
+        votes.tick(&ana, now, out, hush, player_title);
         // A stream of the apps keeps only a few milliseconds: while it has sound the thread
         // wakes for every packet, the meter is read 50 times a second, and in silence the
         // thread only looks in now and then.

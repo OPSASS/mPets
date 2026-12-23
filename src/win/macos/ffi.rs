@@ -120,6 +120,9 @@ unsafe extern "C" {
     pub fn CFDataCreate(alloc: CFTypeRef, bytes: *const u8, len: CFIndex) -> CFDataRef;
     pub fn CFRunLoopGetMain() -> *mut c_void;
     pub fn CFRunLoopWakeUp(rl: *mut c_void);
+    pub static kCFTypeArrayCallBacks: c_void;
+    pub fn CFArrayCreate(alloc: CFTypeRef, values: *const CFTypeRef, n: CFIndex, cb: *const c_void) -> CFArrayRef;
+    pub fn CFNumberCreate(alloc: CFTypeRef, kind: CFIndex, value: *const c_void) -> CFNumberRef;
 }
 
 pub const kCGImageAlphaPremultipliedFirst: u32 = 2;
@@ -304,6 +307,70 @@ unsafe extern "C" {
     pub fn AudioQueueDispose(q: AudioQueueRef, immediate: u8) -> OSStatus;
 }
 
+pub type AudioObjectID = u32;
+
+#[repr(C)]
+pub struct AudioObjectPropertyAddress {
+    pub mSelector: u32,
+    pub mScope: u32,
+    pub mElement: u32,
+}
+
+#[repr(C)]
+pub struct AudioBuffer {
+    pub mNumberChannels: u32,
+    pub mDataByteSize: u32,
+    pub mData: *mut c_void,
+}
+
+/// `mBuffers` really holds `mNumberBuffers` entries.
+#[repr(C)]
+pub struct AudioBufferList {
+    pub mNumberBuffers: u32,
+    pub mBuffers: [AudioBuffer; 1],
+}
+
+pub type AudioDeviceIOProc = unsafe extern "C" fn(
+    dev: AudioObjectID,
+    now: *const c_void,
+    input: *const AudioBufferList,
+    input_time: *const c_void,
+    output: *mut AudioBufferList,
+    output_time: *const c_void,
+    user: *mut c_void,
+) -> OSStatus;
+pub type AudioDeviceIOProcID = *mut c_void;
+
+pub const kAudioObjectSystemObject: AudioObjectID = 1;
+pub const kAudioObjectPropertyScopeGlobal: u32 = 0x676C_6F62;
+pub const kAudioObjectPropertyElementMain: u32 = 0;
+pub const kAudioHardwarePropertyDefaultOutputDevice: u32 = 0x644F_7574;
+pub const kAudioHardwarePropertyTranslatePIDToProcessObject: u32 = 0x6964_3270;
+pub const kAudioDevicePropertyDeviceUID: u32 = 0x7569_6420;
+pub const kAudioTapPropertyFormat: u32 = 0x7466_6D74;
+pub const kAudioFormatFlagIsFloat: u32 = 1 << 0;
+pub const kAudioFormatFlagIsNonInterleaved: u32 = 1 << 5;
+
+#[link(name = "CoreAudio", kind = "framework")]
+unsafe extern "C" {
+    pub fn AudioObjectGetPropertyData(
+        obj: AudioObjectID,
+        addr: *const AudioObjectPropertyAddress,
+        qual_size: u32,
+        qual: *const c_void,
+        size: *mut u32,
+        out: *mut c_void,
+    ) -> OSStatus;
+    pub fn AudioHardwareCreateAggregateDevice(desc: CFDictionaryRef, out: *mut AudioObjectID) -> OSStatus;
+    pub fn AudioHardwareDestroyAggregateDevice(dev: AudioObjectID) -> OSStatus;
+    pub fn AudioDeviceCreateIOProcID(dev: AudioObjectID, proc_: AudioDeviceIOProc, user: *mut c_void, out: *mut AudioDeviceIOProcID) -> OSStatus;
+    pub fn AudioDeviceDestroyIOProcID(dev: AudioObjectID, id: AudioDeviceIOProcID) -> OSStatus;
+    pub fn AudioDeviceStart(dev: AudioObjectID, id: AudioDeviceIOProcID) -> OSStatus;
+    pub fn AudioDeviceStop(dev: AudioObjectID, id: AudioDeviceIOProcID) -> OSStatus;
+}
+
+pub const RTLD_DEFAULT: *mut c_void = -2isize as *mut c_void;
+
 #[link(name = "Security", kind = "framework")]
 unsafe extern "C" {
     pub static kSecAttrKeyType: CFStringRef;
@@ -375,6 +442,7 @@ unsafe extern "C" {
     pub fn close(fd: c_int) -> c_int;
     pub fn flock(fd: c_int, op: c_int) -> c_int;
     pub fn getpid() -> c_int;
+    pub fn dlsym(handle: *mut c_void, name: *const c_char) -> *mut c_void;
     pub fn CC_SHA256(data: *const c_void, len: u32, out: *mut u8) -> *mut u8;
 }
 

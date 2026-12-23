@@ -26,5 +26,9 @@
   <true/>
   <key>NSMicrophoneUsageDescription</key>
   <string>Vẹt nghe bạn nói qua micro rồi nhại lại. Tiếng thu được chỉ nằm trong bộ nhớ khi app đang chạy, không lưu ra file và không gửi đi đâu.</string>
+  <key>NSAudioCaptureUsageDescription</key>
+  <string>Thú cưng nghe nhạc đang phát trên máy để nhảy theo nhịp. Âm thanh chỉ được phân tích trong bộ nhớ, không lưu và không gửi đi đâu.</string>
+  <key>NSAppleEventsUsageDescription</key>
+  <string>Thú cưng xem tên bài đang phát trong Spotify hoặc Nhạc để đoán điệu nhảy hợp với bài.</string>
 </dict>
 </plist>

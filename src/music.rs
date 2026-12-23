@@ -1,25 +1,19 @@
-#![cfg_attr(not(windows), allow(dead_code))]
-
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use crate::talk::fold;
 
+#[cfg(target_os = "macos")]
+mod coreaudio;
 #[cfg(windows)]
 mod wasapi;
+#[cfg(target_os = "macos")]
+use coreaudio::listen;
 #[cfg(windows)]
 use wasapi::listen;
-
-/// Without a way to hear the speakers yet, the pet only dances when told to.
-#[cfg(not(windows))]
-fn listen(stop: &AtomicBool, _hush: &AtomicBool, _out: &Mutex<Reading>) {
-    while !stop.load(Ordering::Relaxed) {
-        std::thread::sleep(std::time::Duration::from_millis(250));
-    }
-}
 
 /// What the music playing on the computer makes the pet do.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -136,6 +130,65 @@ impl Music {
     }
 }
 
+/// Turns the analyzer's judgements, twice a second, into what the pet shows: a style has to win
+/// most of the last few votes before the pet changes what it does.
+struct Votes {
+    votes: VecDeque<Option<Groove>>,
+    hint: Option<Groove>,
+    judge_t: Instant,
+    title_t: Instant,
+}
+
+impl Votes {
+    fn new() -> Votes {
+        Votes { votes: VecDeque::new(), hint: None, judge_t: Instant::now(), title_t: Instant::now() - Duration::from_secs(10) }
+    }
+
+    /// Judges `ana` when it is time and publishes the result in `out`. `title` names the style
+    /// the playing song's title hints at; it is asked only now and then, while music plays.
+    fn tick(&mut self, ana: &Analyzer, now: Instant, out: &Mutex<Reading>, hush: &AtomicBool, title: impl FnOnce() -> Option<Groove>) {
+        if now - self.judge_t < Duration::from_millis(500) {
+            return;
+        }
+        self.judge_t = now;
+        let j = ana.judge();
+        if j.is_some() && self.title_t.elapsed() > Duration::from_secs(4) {
+            self.title_t = Instant::now();
+            self.hint = title();
+        }
+        let votes = &mut self.votes;
+        let mut r = out.lock().map(|r| r.clone()).unwrap_or_default();
+        match j {
+            None => {
+                votes.clear();
+                r.groove = None;
+            }
+            Some(j) => {
+                let g = j.groove.map(|g| blend(g, self.hint, j.bpm));
+                votes.push_back(g);
+                if votes.len() > 6 {
+                    votes.pop_front();
+                }
+                let count = |g: Option<Groove>| votes.iter().filter(|v| **v == g).count();
+                let best = votes.iter().copied().max_by_key(|g| count(*g)).flatten();
+                let need = if r.groove.is_some() { 4 } else { 3 };
+                if count(best) >= need && !(r.groove.is_none() && hush.load(Ordering::Relaxed)) {
+                    r.groove = best;
+                }
+                if votes.len() >= 4 && votes.iter().rev().take(4).all(|v| v.is_none()) {
+                    r.groove = None;
+                }
+                r.period = j.period / FPS;
+                r.beat_at = Some(now - Duration::from_secs_f32(j.ago / FPS));
+                r.energy = j.energy;
+            }
+        }
+        if let Ok(mut o) = out.lock() {
+            *o = r;
+        }
+    }
+}
+
 /// The style the sound suggests, nudged by what the song's title says.
 fn blend(audio: Groove, hint: Option<Groove>, bpm: f32) -> Groove {
     match (audio, hint) {
@@ -233,6 +286,7 @@ impl Analyzer {
     }
 
     /// `frames` frames at meter level `level`.
+    #[cfg_attr(not(windows), allow(dead_code))]
     fn silence_or(&mut self, level: f32, frames: usize) {
         for _ in 0..frames.min(KEEP) {
             self.frame(level, level, 0.0);
@@ -347,6 +401,7 @@ fn judge(full: &[f32], low: &[f32], high: &[f32], metered: bool) -> Option<Judge
     Some(Judged { groove: Some(groove), bpm, period, ago: ago + 1.0, energy, strength, punch })
 }
 
+#[cfg_attr(not(windows), allow(dead_code))]
 const PLAYERS: &[&str] = &[
     " youtube ", " spotify ", " soundcloud ", " zing mp3 ", " zingmp3 ", " nhaccuatui ", " apple music ", " deezer ", " tidal ",
     " tiktok ", " mp3 ", " vlc media player ", " aimp ", " foobar2000 ", " winamp ", " musicbee ", " media player ",
