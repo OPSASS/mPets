@@ -223,7 +223,7 @@ pub fn run(server: Option<String>) -> Option<Choice> {
     let mut ui = Ui { win: window, dib: Dib::new(W, H), p, font: win::pixel_font(10, false), bold: win::pixel_font(11, true), big: win::pixel_font(15, true) };
     let finder = Finder::start();
     let lobby = server.as_deref().map(Lobby::start);
-    let base_note = if finder.listening { "Windows hỏi quyền mạng thì chọn Cho phép." } else { "Không dò được phòng, hãy nhập IP." };
+    let base_note = if finder.listening { if cfg!(windows) { "Windows hỏi quyền mạng thì chọn Cho phép." } else { "macOS hỏi quyền mạng thì chọn Cho phép." } } else { "Không dò được phòng, hãy nhập IP." };
     let mut note = base_note.to_string();
     let (mut ip, mut pin) = (String::new(), String::new());
     let mut focus = Some(Focus::Pin);

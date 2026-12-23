@@ -191,6 +191,9 @@ fn parse_manifest(json: &str, key_hex: &str) -> Option<Release> {
 
 /// The newest release if it is newer than this build.
 fn fetch_latest() -> Result<Option<Release>, String> {
+    if !cfg!(windows) {
+        return Err("Bản macOS chưa tự cập nhật được. Hãy tải bản mới ở trang tải MPets.".into());
+    }
     let body = http_get(&format!("{UPDATE_URL}latest.json"))?;
     let json = String::from_utf8_lossy(&body);
     let rel = parse_manifest(&json, PUBLIC_KEY).ok_or("Thông tin bản mới không hợp lệ hoặc sai chữ ký, đã bỏ qua.")?;

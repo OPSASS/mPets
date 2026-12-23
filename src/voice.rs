@@ -566,7 +566,7 @@ pub fn run(ch: &Character, sound: &mut Sound, on: &mut bool, volume: &mut u32, a
                                     rec = Some((i, r));
                                     note = format!("Đang ghi \"{}\": nói vào micro, bấm Dừng khi xong.", ACTIONS[i].2);
                                 }
-                                None => note = "Không mở được micro. Kiểm tra micro và quyền Micro trong Cài đặt Windows.".into(),
+                                None => note = format!("Không mở được micro. Kiểm tra micro và quyền Micro trong Cài đặt {}.", if cfg!(windows) { "Windows" } else { "hệ thống" }),
                             }
                         }
                     }

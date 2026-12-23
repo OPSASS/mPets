@@ -3,6 +3,7 @@ name: Release
 # Pushing a tag like v0.2.0 builds MPets and publishes a GitHub Release with:
 #   mpets.exe + mpets.exe.sha256   (used by the in-app updater)
 #   MPets-v0.2.0-win-x64.zip       (exe + LICENSE + THIRD-PARTY-NOTICES + README, for people)
+#   MPets-v0.2.0-macos.zip         (MPets.app for Apple Silicon and Intel Macs)
 on:
   push:
     tags: ["v*.*.*"]
@@ -55,5 +56,28 @@ jobs:
 
           Download \`MPets-${GITHUB_REF_NAME}-win-x64.zip\`. Existing installs can update from
           Settings > Cập nhật inside the app.
+
+          On a Mac, download \`MPets-${GITHUB_REF_NAME}-macos.zip\` (added a few minutes later), unzip it,
+          move MPets to Applications and open it with right click > Open the first time.
           EOF
           gh release create "$GITHUB_REF_NAME" dist/* LICENSE --title "MPets $GITHUB_REF_NAME" --notes-file notes.md
+
+  macos:
+    needs: release
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Test
+        run: |
+          rustup toolchain install stable --profile minimal
+          # AppKit windows may only be made on the main thread, where one test thread runs.
+          cargo test --release -- --test-threads=1
+
+      - name: Build MPets.app
+        run: macos/build-app.sh
+
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "$GITHUB_REF_NAME" "dist/MPets-${GITHUB_REF_NAME}-macos.zip"

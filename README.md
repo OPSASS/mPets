@@ -6,6 +6,16 @@ Thú cưng nhỏ sống ngay trên màn hình Windows của bạn. Pet đi lại
 
 Tải `mpets.exe` mới nhất ở [trang tải MPets](https://mpets.pages.dev/) rồi mở lên là dùng, không cần cài đặt. Nên đặt file trong thư mục của bạn (ví dụ Tài liệu) để app tự cập nhật được.
 
+### macOS
+
+Bản macOS đang thử nghiệm, chạy trên macOS 11 trở lên, cả máy chip Apple lẫn chip Intel.
+
+1. Tải `MPets-vX.Y.Z-macos.zip` ở [trang phát hành](https://github.com/OPSASS/mPets/releases), giải nén rồi kéo **MPets** vào thư mục **Ứng dụng** (Applications).
+2. Lần đầu mở: bấm chuột phải vào MPets, chọn **Mở** rồi chọn **Mở** lần nữa. App chưa được Apple chứng nhận nên mở bằng cách bấm đúp sẽ bị chặn. Nếu vẫn bị chặn, vào **Cài đặt hệ thống > Quyền riêng tư & Bảo mật** và bấm **Vẫn mở**.
+3. MPets không có biểu tượng ở Dock. Biểu tượng của app nằm trên thanh menu ở góc trên bên phải màn hình.
+
+Trên macOS chưa có: tự cập nhật (tải bản mới ở trang phát hành), nhảy theo nhạc đang phát, rạp phim, và trò lấy nút trên cửa sổ khác. Pet chỉ nhận ra cửa sổ của app khác để đứng lên, còn nhặt chữ và hình trên màn hình chỉ chạy khi bạn cho MPets quyền **Ghi màn hình**. Lần đầu chọn vẹt, macOS hỏi quyền dùng micro.
+
 Lần đầu mở, bạn tạo pet của mình: đặt tên, chọn loại, ngoại hình và cách pet xưng hô với bạn. Pet mới nhận nuôi là một em bé. Đổi lại bất cứ lúc nào ở **Cài đặt → Hồ sơ pet**.
 
 Mọi thứ đều nằm trong menu: **chuột phải vào pet**.

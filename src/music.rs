@@ -1,3 +1,5 @@
+#![cfg_attr(not(windows), allow(dead_code))]
+
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -10,6 +12,14 @@ use crate::talk::fold;
 mod wasapi;
 #[cfg(windows)]
 use wasapi::listen;
+
+/// Without a way to hear the speakers yet, the pet only dances when told to.
+#[cfg(not(windows))]
+fn listen(stop: &AtomicBool, _hush: &AtomicBool, _out: &Mutex<Reading>) {
+    while !stop.load(Ordering::Relaxed) {
+        std::thread::sleep(std::time::Duration::from_millis(250));
+    }
+}
 
 /// What the music playing on the computer makes the pet do.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -370,7 +380,6 @@ fn title_hint(title: &str) -> Option<Groove> {
 mod tests {
     use super::*;
     use crate::rng::Rng;
-    use std::time::Duration;
 
     /// Runs `secs` of a synthetic track through the analyzer.
     fn hear(secs: f32, sample: impl Fn(f32, &mut Rng) -> f32) -> Option<Judged> {
@@ -484,6 +493,7 @@ mod tests {
     #[ignore]
     #[cfg(windows)]
     fn listen_live() {
+        use std::time::Duration;
         let mut m = Music::new();
         m.set_on(true);
         std::thread::sleep(Duration::from_millis(500));
