@@ -94,6 +94,12 @@ impl App {
         self.tank.tick(dt, cursor, &area_at, idle);
         self.farm.tick(dt, &area_at, idle);
         self.graves.tick(dt, cursor, &area_at);
+        // Droppings of the birds outside join the pets' on the screen, a few at most.
+        for (x, y) in self.farm.screen_poop.drain(..) {
+            if self.props.poops.len() < 12 {
+                self.props.poops.push(crate::props::Poop::new(x, y));
+            }
+        }
         let coins = std::mem::take(&mut self.tank.pearls) + std::mem::take(&mut self.farm.coins);
         if coins > 0 {
             self.pet.needs.coins += coins;
@@ -133,7 +139,7 @@ impl App {
             return true;
         }
         if self.farm.owns(ev.hwnd) {
-            if let farm::Ui::Open(level) = self.farm.event(ev.kind, c) {
+            if let farm::Ui::Open(level) = self.farm.event(ev.hwnd, ev.kind, c) {
                 self.farm_bubble(level);
             }
             return true;
@@ -190,6 +196,9 @@ impl App {
             }
             farm::FIRST..=farm::LAST => {
                 self.farm.command(id, &mut self.pet.needs.coins);
+                if id == farm::CLEAN {
+                    self.props.poops.clear();
+                }
                 if let Some(level) = farm::Farm::level_after(id) {
                     self.farm_bubble(level);
                 }

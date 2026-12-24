@@ -47,6 +47,31 @@ impl Farm {
                 c.set(x, g - 2, 0x6A_B44E);
             }
         }
+        // The gate at the right end of the fence: shut with two rails and a cross brace, or
+        // swung open, leaving a gap.
+        let (gl, gr) = (w - 13, w - 2);
+        for y in g - 11..g - 2 {
+            for x in gl + 2..gr {
+                c.px[(y * w + x) as usize] = 0;
+            }
+        }
+        for x in [gl, gr - 1] {
+            c.fill(x, g - 12, 2, 14, WOOD_DARK, 1.0);
+            c.set(x, g - 13, WOOD_DARK);
+        }
+        if self.door_open {
+            c.fill(gl + 2, g - 10, 3, 11, WOOD, 1.0);
+            c.fill(gl + 2, g - 10, 1, 11, WOOD_DARK, 1.0);
+            c.fill(gl + 2, g - 10, 3, 1, WOOD_DARK, 1.0);
+        } else {
+            for y in [g - 9, g - 3] {
+                c.fill(gl + 2, y, gr - gl - 3, 2, WOOD, 1.0);
+                c.fill(gl + 2, y + 1, gr - gl - 3, 1, WOOD_DARK, 1.0);
+            }
+            for i in 0..gr - gl - 3 {
+                c.set(gl + 2 + i, g - 2 - i * 6 / (gr - gl - 3), WOOD_DARK);
+            }
+        }
         c.fill(0, h - BASE, w, BASE, 0x4A_3424, 1.0);
         c.fill(0, h - BASE, w, 1, 0x6E_4E30, 1.0);
         // The pond, with a rim of stones.
@@ -112,7 +137,7 @@ impl Farm {
 
     pub(super) fn draw(&mut self) {
         let (w, h) = (self.cells.w, self.cells.h);
-        let key = (w, self.night);
+        let key = (w, self.night, self.door_open);
         if key != self.back_key {
             self.back_key = key;
             self.back = self.backdrop(w, h, self.night);

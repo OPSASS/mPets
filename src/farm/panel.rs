@@ -16,6 +16,8 @@ const ICON_EGGS: &[&str] = &["..KK.KK..", ".KWWKWWK.", ".KWHKWHK.", "KKWWKWWKK",
 const ICON_COIN: &[&str] = &["..KKKKK..", ".KYYYYYK.", "KYYnnnYYK", "KYYnYYYYK", "KYYnYYYYK", "KYYnnnYYK", ".KYYYYYK.", "..KKKKK.."];
 const ICON_SKULL: &[&str] = &["..KKKKK..", ".KHHHHHK.", "KHHHHHHHK", "KHKKHKKHK", "KHKKHKKHK", "KHHHKHHHK", ".KHHHHHK.", "..KHKHK..", "..KKKKK.."];
 const ICON_YARD: &[&str] = &["..RRR....", ".RRRRR...", "RRRRRRR..", ".KbbbK.b.", ".KbKbK.bb", "LLLLLLLLL", "LLLLLuuLL", "LLLLuuuuL"];
+const ICON_GATE_SHUT: &[&str] = &["Kb.....bK", "Kb.....bK", "KbwwwwwbK", "KbKKKKKbK", "Kb.....bK", "KbwwwwwbK", "KbKKKKKbK", "Kb.....bK", "LLLLLLLLL"];
+const ICON_GATE_OPEN: &[&str] = &["Kbw....bK", "Kbw....bK", "KbwK...bK", "KbwK...bK", "KbwK...bK", "KbwK...bK", "KbwK...bK", "Kb.K...bK", "LLLLLLLLL"];
 const ICON_BOX: &[&str] = &["KKKKKKKKKK", "KwwwyywwwK", "KKKKKKKKKK", ".KwwyywwK.", ".KwwyywwK.", ".KwwwwwwK.", ".KwwwwwwK.", ".KKKKKKKK."];
 const SIZE_ART: [&[&str]; 3] = [
     &["..........", "...RRR....", "..KbbbK...", "LLLLLLLL..", "LLLLLLLL.."],
@@ -104,7 +106,12 @@ impl Farm {
         let mut items = vec![
             item(FEED, rows(ICON_GRAIN), ORANGE, "Rải thóc"),
             PanelItem { label: if self.eggs.is_empty() { String::new() } else { format!("+{egg_coins} xu") }, enabled: !self.eggs.is_empty(), ..item(EGGS, rows(ICON_EGGS), GOLD, "Nhặt hết trứng để bán") },
-            item(CLEAN, rows(crate::props::BROOM), BLUE, "Dọn chuồng"),
+            item(CLEAN, rows(crate::props::BROOM), BLUE, "Dọn chuồng và phân trên màn hình"),
+            if self.door_open {
+                item(DOOR, rows(ICON_GATE_OPEN), GOLD, "Đóng cửa, gọi cả đàn về chuồng")
+            } else {
+                item(DOOR, rows(ICON_GATE_SHUT), GREEN, "Mở cửa cho cả đàn ra chơi trên màn hình")
+            },
         ];
         if self.birds.iter().any(|b| b.dead) {
             items.push(item(BURY, rows(ICON_SKULL), GRAY, "Dọn con đã chết"));
@@ -128,6 +135,12 @@ impl Farm {
         }
         if !self.eggs.is_empty() {
             card.push(format!("Có {} quả trứng, bấm vào trứng để nhặt. Trứng để lâu có trống thì nở.", self.eggs.len()));
+        }
+        let out = self.birds.iter().filter(|b| b.out.is_some()).count();
+        if out > 0 {
+            card.push(format!("{out} con đang chơi ngoài màn hình. Kéo một con thả vào chuồng để đưa nó về."));
+        } else {
+            card.push("Giữ chuột kéo một con ra khỏi chuồng để nó đi dạo trên màn hình.".into());
         }
         if self.night {
             card.push("Trời tối rồi, cả đàn đã vào chuồng ngủ.".into());

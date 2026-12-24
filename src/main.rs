@@ -284,6 +284,7 @@ mod cmd {
     pub const VOICE: u32 = 128;
     pub const LASER: u32 = 129;
     pub const BROOM: u32 = 140;
+    pub const SWEEP_POOP: u32 = 187;
     pub const COVER: u32 = 146;
     pub const FLOWERS: u32 = 147;
     pub const THROW_POOP: u32 = 148;
@@ -3387,6 +3388,7 @@ impl App {
         let back = || item(cmd::BACK, Icon::Rows(bubble::ICON_BACK), true, 0xFF9A_A0A6);
         match group {
             None => vec![
+                item(cmd::SWEEP_POOP, Icon::Rows(props::BROOM), true, 0xFFC8_9A5E),
                 item(cmd::GROUP_CARE, Icon::Rows(bubble::ICON_CARE), true, 0xFFFF_4D6D),
                 if self.game.is_some() {
                     // A running minigame is stopped from the same bubble.
@@ -3404,6 +3406,7 @@ impl App {
                 item(cmd::SETTINGS, Icon::Rows(bubble::ICON_GEAR), true, 0xFF9A_A0A6),
             ]
             .into_iter()
+            .filter(|i| i.id != cmd::SWEEP_POOP || !self.props.poops.is_empty())
             .filter(|i| i.id != cmd::TALK || p.human || self.net.lan.is_some())
             .filter(|i| i.id != cmd::GROUP_FRIEND || self.net.lan.as_ref().is_some_and(|l| l.me != 0 && l.members.len() > 1))
             .collect(),
@@ -3619,6 +3622,7 @@ impl App {
             cmd::FEED => "Cho ăn",
             cmd::BATH => "Tắm rửa",
             cmd::BROOM => "Quét dọn",
+            cmd::SWEEP_POOP => return format!("Dọn {} bãi phân trên màn hình", self.props.poops.len()),
             cmd::SLEEP => "Đi ngủ",
             cmd::PRAISE => "Khen pet",
             cmd::WORK => "Làm việc kiếm xu, bấm lần nữa để nghỉ",
@@ -3774,6 +3778,13 @@ impl App {
                 self.pet.noticed();
                 props.ball = None;
                 self.pet.start_ball(props::BallKind::Mouse, props, mis);
+            }
+            cmd::SWEEP_POOP => {
+                if !props.poops.is_empty() {
+                    props.poops.clear();
+                    self.sound.play(Sfx::Sweep);
+                    self.pet.poop_binned(&mut self.rng);
+                }
             }
             cmd::BROOM => {
                 // The broom comes out next to the cursor: pick it up and sweep.
