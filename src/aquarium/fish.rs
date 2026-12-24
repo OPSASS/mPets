@@ -553,6 +553,10 @@ pub struct Sprite {
     px: Vec<u32>,
     /// The whole body winds, not only the tail.
     snaky: bool,
+    /// First row of the legs or belly fins at the bottom, if it has any.
+    leg_top: i32,
+    /// Leg cells, each in one of two sets that step in turn.
+    legs: Vec<(i32, i32, bool)>,
 }
 
 impl Sprite {
@@ -594,7 +598,8 @@ impl Sprite {
                 }
             }
         }
-        Sprite { w, h, px, snaky: kind.id == "eel" }
+        let (leg_top, legs) = find_legs(&px, w, h);
+        Sprite { w, h, px, snaky: kind.id == "eel", leg_top, legs }
     }
 
     /// The same picture with sunglasses over the eyes.
@@ -617,6 +622,36 @@ impl Sprite {
         let (x, y) = eyes[0];
         self.px[(y * self.w + x) as usize] = 0xFF9A_B4D8;
         self
+    }
+
+    /// Draws a fish walking on its legs, centered at (`cx`, `cy`) and facing right when `face` > 0:
+    /// the body holds still but for a light sway of the tail, and the two sets of legs take
+    /// turns to swing forward, each lifted as it passes under the body.
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_walking(&self, out: &mut Cells, cx: f32, cy: f32, face: f32, phase: f32, wag: f32, tint: (u32, f32)) {
+        let (x0, y0) = ((cx - self.w as f32 / 2.0).round() as i32, (cy - self.h as f32 / 2.0).round() as i32);
+        let flip = |sx: i32| if face < 0.0 { self.w - 1 - sx } else { sx };
+        for sx in 0..self.w {
+            let back = 1.0 - sx as f32 / self.w as f32;
+            let sway = ((phase * 0.5 - back * 2.5).sin() * back * back * wag).round() as i32;
+            for sy in 0..self.leg_top {
+                let c = self.px[(sy * self.w + sx) as usize];
+                if c != 0 {
+                    out.set(x0 + flip(sx), y0 + sy + sway, mix(c, tint.0, tint.1));
+                }
+            }
+        }
+        // Stride, swing, stride the other way, swing back.
+        let beat = ((phase.rem_euclid(std::f32::consts::TAU) / std::f32::consts::TAU * 4.0) as i32).min(3);
+        for &(sx, sy, odd) in &self.legs {
+            let lead = if odd { beat == 2 } else { beat == 0 };
+            let trail = if odd { beat == 0 } else { beat == 2 };
+            let swing = if odd { beat == 3 } else { beat == 1 };
+            let dx = if lead { 1 } else if trail { -1 } else { 0 };
+            let dy = if swing { -1 } else { 0 };
+            let (x, y) = (flip((sx + dx).clamp(0, self.w - 1)), sy + dy);
+            out.set(x0 + x, y0 + y, mix(self.px[(sy * self.w + sx) as usize], tint.0, tint.1));
+        }
     }
 
     /// Draws the fish centered at (`cx`, `cy`). `turn` goes from -1 (facing left) to 1 (right) and
@@ -646,4 +681,42 @@ impl Sprite {
             }
         }
     }
+}
+
+/// The legs of a picture: its sparse bottom rows (under half as full as the fullest row),
+/// split into separate legs that alternate between two sets from front to back.
+fn find_legs(px: &[u32], w: i32, h: i32) -> (i32, Vec<(i32, i32, bool)>) {
+    let count = |y: i32| (0..w).filter(|&x| px[(y * w + x) as usize] != 0).count() as i32;
+    let full = (0..h).map(count).max().unwrap_or(0);
+    let mut top = h;
+    while top > 1 && count(top - 1) * 2 <= full && count(top - 1) > 0 {
+        top -= 1;
+    }
+    if top >= h - 1 {
+        return (h, Vec::new());
+    }
+    // Columns with something in the leg rows, grouped into runs: one run per leg.
+    let used: Vec<bool> = (0..w).map(|x| (top..h).any(|y| px[(y * w + x) as usize] != 0)).collect();
+    let mut legs = Vec::new();
+    let mut run = 0;
+    let mut x = 0;
+    while x < w {
+        if !used[x as usize] {
+            x += 1;
+            continue;
+        }
+        let start = x;
+        while x < w && used[x as usize] {
+            x += 1;
+        }
+        for lx in start..x {
+            for y in top..h {
+                if px[(y * w + lx) as usize] != 0 {
+                    legs.push((lx, y, run % 2 == 1));
+                }
+            }
+        }
+        run += 1;
+    }
+    (top, legs)
 }

@@ -349,6 +349,7 @@ mod cmd {
     pub const GRAVE: u32 = 185;
     /// Makes the fish tank the pet.
     pub const TANK_PET: u32 = 186;
+    pub const FOLLOW: u32 = 197;
     pub const SKELETON: u32 = 179;
     pub const SUMMON: u32 = 20;
     pub const CHASE: u32 = 21;
@@ -415,6 +416,10 @@ struct App {
     bubble: Option<BubbleMenu>,
     /// Giant hand or bouquet held out over the screen, and a poop thrown at it.
     giant: Option<giant::Giant>,
+    /// Cat cursor: the paw reaching from the cat in its corner to the mouse pointer, and
+    /// whether it is still catching up with it.
+    reach: Option<giant::Reach>,
+    reach_moving: bool,
     /// A mod gesture asked for (index into `mods::current().gestures`) and when.
     mod_gesture: Option<(usize, f64)>,
     /// Mod furniture standing on the desktop.
@@ -739,6 +744,26 @@ fn fur_color(ch: &Character) -> u32 {
     count.into_iter().max_by_key(|(_, n)| *n).map_or(0xFFF4_A259, |(c, _)| c)
 }
 
+/// The two main fur colors of a pet: the most common bright one, and a clearly different
+/// second one for the patches on its arm in cat cursor mode, if it has one.
+fn fur_colors(ch: &Character) -> (u32, Option<u32>) {
+    let f = ch.frame(Key::Stand);
+    let mut count: HashMap<u32, usize> = HashMap::new();
+    for &c in f.px.iter().filter(|&&c| c >> 24 == 0xFF) {
+        *count.entry(c & 0xFF_FFFF).or_default() += 1;
+    }
+    let main = fur_color(ch) & 0xFF_FFFF;
+    let rgb = |c: u32| [(c >> 16) & 255, (c >> 8) & 255, c & 255].map(|v| v as i32);
+    let far = |a: u32, b: u32| rgb(a).iter().zip(rgb(b)).map(|(x, y)| (x - y).abs()).sum::<i32>() > 120;
+    let total = count.values().sum::<usize>().max(1);
+    let patch = count
+        .into_iter()
+        .filter(|&(c, n)| n * 12 > total && far(c, main) && rgb(c).iter().sum::<i32>() > 90 && far(c, 0xF6_F2EA))
+        .max_by_key(|&(_, n)| n)
+        .map(|(c, _)| c);
+    (main, patch)
+}
+
 /// The friend as a person: from its photo, else a built-in figure dressed unlike the pet.
 fn friend_character(cfg: &Config, female: bool, photo: Option<&PathBuf>, three_d: bool) -> Character {
     if let Some(p) = photo {
@@ -886,6 +911,7 @@ impl App {
 
         let mut pet = Pet::new(cx, 0.0);
         pet.chase_enabled = cfg.chase;
+        pet.follow_cursor = cfg.follow;
         pet.steal_enabled = cfg.steal;
         pet.mischief_enabled = cfg.mischief;
         pet.human = cfg.human;
@@ -951,6 +977,8 @@ impl App {
             grab_views: HashMap::new(),
             bubble: None,
             giant: None,
+            reach: None,
+            reach_moving: false,
             mod_gesture: None,
             decor: Vec::new(),
             furniture: Vec::new(),
@@ -1958,6 +1986,10 @@ impl App {
         if !self.cracks.is_empty() {
             iv = iv.min(0.25);
         }
+        if self.reach.is_some() {
+            // Smooth while the paw catches up, then just often enough to notice the pointer move.
+            iv = iv.min(if self.reach_moving { 1.0 / 60.0 } else { 1.0 / 30.0 });
+        }
         iv
     }
 
@@ -2663,6 +2695,7 @@ impl App {
         self.sync_tick(dt);
         self.steer_tick(dt);
         self.stunt_tick(dt);
+        self.reach_tick(dt);
         self.hit_tick(dt);
         // A fullscreen app (game, video) is in front: hide everything and idle.
         self.fs_t -= dt;
@@ -3986,6 +4019,7 @@ impl App {
         let roam = vec![
             Item::Cmd(cmd::ROAM, "Đi khắp màn hình", self.cfg.roam),
             Item::Cmd(cmd::CHASE, "Đuổi theo chuột", self.cfg.chase),
+            Item::Cmd(cmd::FOLLOW, "Mèo theo chuột", self.cfg.follow),
             Item::Cmd(cmd::STEAL, "Nghịch con trỏ chuột", self.cfg.steal),
             Item::Cmd(cmd::MISCHIEF_TOGGLE, "Nghịch cửa sổ app", self.cfg.mischief),
             Item::Cmd(cmd::NIGHT_TOGGLE, "Làm tối màn hình khi ngủ", self.cfg.night),
@@ -4183,6 +4217,11 @@ impl App {
             cmd::CHASE => {
                 self.cfg.chase = !self.cfg.chase;
                 self.pet.chase_enabled = self.cfg.chase;
+                self.save();
+            }
+            cmd::FOLLOW => {
+                self.cfg.follow = !self.cfg.follow;
+                self.pet.follow_cursor = self.cfg.follow;
                 self.save();
             }
             cmd::STEAL => {
@@ -4431,6 +4470,26 @@ impl App {
         v.push(Item::Cmd(cmd::UPDATE_CHECK, if checking { "Đang kiểm tra" } else { "Kiểm tra cập nhật" }, false));
         v.push(Item::Cmd(cmd::UPDATE_AUTO, "Tự động cập nhật", self.cfg.update_check));
         v
+    }
+
+    /// Cat cursor: keeps the paw of a cat's arm, reaching up from the bottom of the screen, on
+    /// the mouse pointer.
+    fn reach_tick(&mut self, dt: f32) {
+        let on = self.pet.reaching() && !self.hidden && !self.cfg.no_pet() && self.pet.visible() && self.giant.is_none();
+        if !on {
+            self.reach = None;
+            self.reach_moving = false;
+            return;
+        }
+        let cursor = win::cursor();
+        let work = self.world.monitor_at(cursor.0 as i32, cursor.1 as i32).map_or_else(win::work_area, |m| m.work);
+        if self.reach.is_none() {
+            let (fur, patch) = fur_colors(&self.ch);
+            self.reach = Some(giant::Reach::new(fur, patch, win::system_scale()));
+        }
+        if let Some(r) = &mut self.reach {
+            self.reach_moving = r.tick(dt, cursor, work.bottom as f32, work.left as f32, work.right as f32);
+        }
     }
 
     /// Starts the big trick the pet asked for, and moves the ones on screen along. Asking for

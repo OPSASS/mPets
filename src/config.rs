@@ -45,6 +45,8 @@ pub struct Config {
     pub size: usize,
     pub style: Style,
     pub chase: bool,
+    /// A cat pet keeps to the mouse pointer and naps beside it.
+    pub follow: bool,
     /// Angry pet may grab the cursor and drag it away.
     pub steal: bool,
     /// Pet may play with text/icons of the app behind it (overlays only).
@@ -180,6 +182,7 @@ impl Default for Config {
             size: 1,
             style: Style::Pixel,
             chase: true,
+            follow: false,
             steal: true,
             mischief: true,
             character: None,
@@ -286,6 +289,7 @@ impl Config {
                 "size" => cfg.size = v.parse::<usize>().unwrap_or(1).min(2),
                 "style" => cfg.style = if v == "detail" { Style::Detail } else { Style::Pixel },
                 "chase" => cfg.chase = v != "0",
+                "follow" => cfg.follow = v != "0",
                 "steal" => cfg.steal = v != "0",
                 "mischief" => cfg.mischief = v != "0",
                 "character" if !v.is_empty() => cfg.character = Some(PathBuf::from(v)),
@@ -378,6 +382,7 @@ impl Config {
             format!("size={}", self.size),
             format!("style={}", if self.style == Style::Detail { "detail" } else { "pixel" }),
             format!("chase={}", self.chase as u8),
+            format!("follow={}", self.follow as u8),
             format!("steal={}", self.steal as u8),
             format!("mischief={}", self.mischief as u8),
             format!("character={}", self.character.as_ref().map(|p| p.display().to_string()).unwrap_or_default()),

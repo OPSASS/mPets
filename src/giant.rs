@@ -1,3 +1,4 @@
+use crate::cells::dim;
 use crate::character::{Character, Key};
 use crate::rng::Rng;
 use crate::win::{EvKind, PetWindow, WinKind};
@@ -472,6 +473,142 @@ impl Giant {
             self.leave();
         }
     }
+}
+
+/// A cat's arm reaching up from the bottom of the screen, its white paw touching the mouse
+/// pointer: thick and even, fur colored with patches of a second color. Its base slides along
+/// after the pointer more slowly than the paw, so the arm leans as the pointer moves and stands
+/// up again when it rests. It lies over everything, lets clicks through, and is drawn again only
+/// when it moves.
+pub struct Reach {
+    win: PetWindow,
+    fur: u32,
+    patch: Option<u32>,
+    /// Arm width in screen px, and screen px per drawn pixel.
+    wide: f32,
+    k: usize,
+    tip: Option<P>,
+    base: Option<f32>,
+    drawn: Option<[i32; 3]>,
+}
+
+const SOCK: u32 = 0xFFF6_F2EA;
+const BEAN_LINE: u32 = 0xFFB8_A8A0;
+
+impl Reach {
+    /// An arm of fur color `fur` with patches of `patch`, sized for a screen scaled `scale`.
+    pub fn new(fur: u32, patch: Option<u32>, scale: f32) -> Reach {
+        Reach {
+            win: PetWindow::create(WinKind::Overlay),
+            fur: 0xFF00_0000 | fur,
+            patch: patch.map(|c| 0xFF00_0000 | c),
+            wide: (64.0 * scale).round(),
+            k: ((2.0 * scale).round() as usize).max(2),
+            tip: None,
+            base: None,
+            drawn: None,
+        }
+    }
+
+    /// Follows the pointer at `cursor`, the arm rising from the line `floor` (the top of the
+    /// taskbar) between `left` and `right`. True while it is still catching up.
+    pub fn tick(&mut self, dt: f32, cursor: P, floor: f32, left: f32, right: f32) -> bool {
+        let w = self.wide;
+        let goal = (cursor.0 + w * 0.12, cursor.1.min(floor - w * 0.8));
+        let tip = self.tip.map_or(goal, |t| {
+            let a = 1.0 - (-dt * 18.0).exp();
+            (t.0 + (goal.0 - t.0) * a, t.1 + (goal.1 - t.1) * a)
+        });
+        let base = self.base.map_or(goal.0, |b| b + (tip.0 - b) * (1.0 - (-dt * 3.0).exp())).clamp(left + w, right - w);
+        self.tip = Some(tip);
+        self.base = Some(base);
+        let moving = (tip.0 - goal.0).abs() + (tip.1 - goal.1).abs() + (base - tip.0.clamp(left + w, right - w)).abs() > 1.5;
+        let key = [tip.0 as i32, tip.1 as i32, base as i32];
+        if self.drawn == Some(key) {
+            return moving;
+        }
+        self.drawn = Some(key);
+        self.draw(tip, (base, floor + w * 0.6), floor);
+        moving
+    }
+
+    /// Draws the arm from `from` (below the floor line, hidden) up to the paw's tip at `tip`,
+    /// cut off at `floor`.
+    fn draw(&mut self, tip: P, from: P, floor: f32) {
+        let (w, k) = (self.wide, self.k as f32);
+        let r = w / 2.0;
+        let (dx, dy) = (tip.0 - from.0, tip.1 - from.1);
+        let len = dx.hypot(dy).max(1.0);
+        let u = (dx / len, dy / len);
+        // Center of the rounded paw end, and the arm's length up to it.
+        let cap = (tip.0 - u.0 * r, tip.1 - u.1 * r);
+        let reach = len - r;
+        let (l, t) = (from.0.min(tip.0) - w, tip.1.min(from.1) - w);
+        let (rr, b) = (from.0.max(tip.0) + w, floor);
+        let (gw, gh) = ((((rr - l) / k).ceil() as usize).max(1), (((b - t) / k).ceil() as usize).max(1));
+        let (ww, wh) = ((gw * self.k) as i32, (gh * self.k) as i32);
+        if (self.win.w, self.win.h) != (ww, wh) {
+            self.win.resize(ww, wh);
+        }
+        let line = k * 2.2;
+        let mut px = vec![0u32; gw * gh];
+        for gy in 0..gh {
+            for gx in 0..gw {
+                let p = (l + (gx as f32 + 0.5) * k, t + (gy as f32 + 0.5) * k);
+                if p.1 > floor {
+                    continue;
+                }
+                let (qx, qy) = (p.0 - from.0, p.1 - from.1);
+                // Along the arm from its base, and across it (+ to the arm's right).
+                let along = qx * u.0 + qy * u.1;
+                let across = qx * -u.1 + qy * u.0;
+                let edge = if along <= reach { r - across.abs() } else { r - (p.0 - cap.0).hypot(p.1 - cap.1) };
+                if edge < 0.0 {
+                    continue;
+                }
+                let c = if edge < line {
+                    INK
+                } else {
+                    let back = reach - along;
+                    let mut c = if back < w * 1.1 {
+                        // The sock, two toe grooves on its rounded end.
+                        let groove = back < w * 0.15 && back > -r * 0.7 && ((across.abs() - w * 0.16).abs() < k * 0.7);
+                        if groove { BEAN_LINE } else { SOCK }
+                    } else {
+                        self.patch.filter(|_| patched(back, across, w)).unwrap_or(self.fur)
+                    };
+                    if across > r * 0.45 {
+                        c = 0xFF00_0000 | dim(c & 0xFF_FFFF, 0.88);
+                    }
+                    c
+                };
+                px[gy * gw + gx] = c;
+            }
+        }
+        let ku = self.k;
+        let buf = self.win.buffer();
+        for y in 0..gh * ku {
+            let src = &px[(y / ku) * gw..];
+            for (x, o) in buf[y * gw * ku..(y + 1) * gw * ku].iter_mut().enumerate() {
+                *o = src[x / ku];
+            }
+        }
+        self.win.present(l as i32, t as i32);
+    }
+}
+
+/// Whether a point `back` px down the arm from the sock and `across` px from its middle lies in
+/// one of the fur patches, which repeat every few widths.
+fn patched(back: f32, across: f32, w: f32) -> bool {
+    // Big uneven blotches that wrap round the sides, as on a calico.
+    const BLOBS: [(f32, f32, f32); 3] = [(1.0, -0.55, 0.62), (2.6, 0.6, 0.75), (4.3, -0.35, 0.55)];
+    let at = (back / w - 0.6).rem_euclid(5.2);
+    let x = across / w;
+    BLOBS.iter().any(|&(a, bx, r)| {
+        let (dy, dx) = (at - a, x - bx);
+        let wobble = 1.0 + 0.18 * (dy.atan2(dx) * 3.0 + a * 5.0).sin();
+        (dy * 0.8).hypot(dx) < r * wobble
+    })
 }
 
 /// How each gesture moves while held out (waving, pumping, jabbing, stomping): turn, offset and

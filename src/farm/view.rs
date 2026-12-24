@@ -207,7 +207,8 @@ impl Farm {
             let s = &b.sprite;
             let swim = self.in_pond(b.x, b.y) && !b.dead;
             let mut pose = match b.doing {
-                Doing::Walk | Doing::Flap if b.phase.sin() > 0.0 => Pose::Step,
+                Doing::Flap => Pose::flap(self.t * 16.0 + i as f32),
+                Doing::Walk => Pose::walk(b.phase),
                 Doing::Peck if b.phase.sin() > 0.3 => Pose::Peck,
                 _ => Pose::Stand,
             };
@@ -223,22 +224,14 @@ impl Farm {
             if swim {
                 let wl = s.waterline();
                 let feet = b.y - 1.0 - wl as f32 + (s.h - 1) as f32 - lift.min(1.0);
-                s.draw(&mut c, b.x, feet, b.face, Pose::Stand, wl + 1, false, tint);
+                let pose = if b.doing == Doing::Flap { pose } else { Pose::Stand };
+                s.draw(&mut c, b.x, feet, b.face, pose, wl + 1, false, tint);
                 let half = (s.w as f32 * 0.35) as i32;
                 for dx in -half..=half {
                     c.blend(b.x as i32 + dx, b.y as i32, 0xD8_F2FF, 0.8);
                 }
             } else {
                 s.draw(&mut c, b.x, b.y - lift, b.face, pose, s.h, b.dead, tint);
-            }
-            if b.doing == Doing::Flap {
-                // Wings beating over its back.
-                let up = if (self.t * 18.0).sin() > 0.0 { 2.0 } else { 0.0 };
-                let wing = KINDS[b.kind].wing(b.variety as usize, b.growth < 0.5);
-                let (x, y) = (b.x - b.face * 1.0, b.y - lift - s.h as f32 * 0.55 - up);
-                for (dx, dy) in [(0, 0), (-1, 0), (1, 0), (-1, -1), (-2, -1), (0, -1), (-2, -2), (-3, -2)] {
-                    c.set((x + dx as f32 * b.face) as i32, (y + dy as f32) as i32, wing);
-                }
             }
         }
         if self.night && self.birds.iter().any(|b| b.doing == Doing::Sleep) {
