@@ -38,6 +38,9 @@ impl App {
         let show = on && (party || (beat.is_none() && self.disco.active() && self.pet.activity == Activity::Dance));
         let (px, py) = (self.pet.x as i32, self.pet.y as i32 - 1);
         let area = self.world.monitor_at(px, py).map_or_else(win::work_area, |m| m.work);
+        if !on {
+            self.disco.let_go();
+        }
         self.disco.tick(dt, show, self.cfg.beams, beat, area);
         if std::mem::take(&mut self.disco.restack) {
             self.restack();

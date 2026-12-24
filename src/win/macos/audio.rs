@@ -80,6 +80,11 @@ impl AudioOut {
 
     /// Hands each free buffer to `fill` and queues it, until `fill` returns false.
     pub fn fill(&mut self, mut fill: impl FnMut(&mut [i16]) -> bool) {
+        // A queue that failed to start (the device was busy) keeps its buffers forever: try again,
+        // or nothing would ever be heard.
+        if !self.started && self.playing() {
+            self.started = unsafe { AudioQueueStart(self.q, std::ptr::null()) } == 0;
+        }
         for i in 0..Self::BUFS {
             if self.state.busy.lock().map(|b| b[i]).unwrap_or(true) {
                 continue;

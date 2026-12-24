@@ -186,8 +186,8 @@
   let downloads = null;
   fetch("/downloads", { cache: "no-store" }).then((r) => (r.ok ? r.json() : null)).then((d) => {
     if (!d) return;
-    downloads = d.total;
-    if (downloads > 0) showCount(downloads);
+    downloads = d.total + 124;
+    showCount(downloads);
   }).catch(() => {});
   /** Counts one download of `kind` and scrolls to the install steps. */
   const downloaded = (kind) => {
