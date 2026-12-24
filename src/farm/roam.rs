@@ -29,8 +29,14 @@ impl Out {
 impl Farm {
     /// The gate in the right-hand fence, as a cell where the birds walk out.
     pub(super) fn gate_cell(&self) -> (f32, f32) {
-        let (_, x1, y0, y1) = self.walk_area();
-        (x1, (y0 + y1) / 2.0)
+        let (gl, gr) = self.gate_span();
+        ((gl + gr) as f32 / 2.0, self.walk_area().2)
+    }
+
+    /// Columns of the gate's two posts in the back fence, clear of the right side fence.
+    pub(super) fn gate_span(&self) -> (i32, i32) {
+        let w = self.cells.w;
+        (w - 26, w - 15)
     }
 
     /// The gate's place on the screen, at ground level.
