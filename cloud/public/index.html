@@ -20,7 +20,7 @@
     --px: 4px;
   }
   * { box-sizing: border-box; }
-  html { background: var(--cream); }
+  html { background: var(--cream); scroll-behavior: smooth; }
   body {
     margin: 0;
     color: var(--ink);
@@ -115,6 +115,7 @@
           </a>
         </div>
         <div class="meta" id="meta">Windows 10, 11.</div>
+        <div class="meta" id="count" hidden></div>
         <div class="notes" id="notes"></div>
       </div>
     </div>
@@ -134,7 +135,7 @@
     </div>
   </section>
 
-  <section class="win">
+  <section class="win" id="guide">
     <div class="bar">Cài đặt</div>
     <div class="body">
       <ol class="steps" id="steps-win">
@@ -175,6 +176,24 @@
   const ICONS = {
     win: '<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M0 2.2 6.5 1.3v6.2H0zm7.3-1L16 0v7.5H7.3zM0 8.3h6.5v6.3L0 13.7zm7.3 0H16V16l-8.7-1.2z"/></svg>',
     mac: '<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M2 1h12a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1H9.5l.5 2h2v1H4v-1h2l.5-2H2a1 1 0 0 1-1-1V2a1 1 0 0 1 1-1zm0 1.5V10h12V2.5z"/></svg>',
+  };
+  /** Shows the download count, once it is known. */
+  const showCount = (n) => {
+    const el = document.getElementById("count");
+    el.innerHTML = "Đã có <b>" + n.toLocaleString("vi-VN") + "</b> lượt tải.";
+    el.hidden = false;
+  };
+  let downloads = null;
+  fetch("/downloads", { cache: "no-store" }).then((r) => (r.ok ? r.json() : null)).then((d) => {
+    if (!d) return;
+    downloads = d.total;
+    if (downloads > 0) showCount(downloads);
+  }).catch(() => {});
+  /** Counts one download of `kind` and scrolls to the install steps. */
+  const downloaded = (kind) => {
+    navigator.sendBeacon?.("/downloads", kind);
+    if (downloads !== null) showCount(++downloads);
+    setTimeout(() => document.getElementById("guide").scrollIntoView({ behavior: "smooth", block: "start" }), 300);
   };
   /** Shows the install steps for Windows or for a Mac. */
   const showGuide = (mac) => {
@@ -223,11 +242,17 @@
       else link.setAttribute("download", systems[k].save);
       link.innerHTML = (k === "win" ? ICONS.win : ICONS.mac) + "<span></span>";
       link.querySelector("span").textContent = "Tải cho " + systems[k].name;
-      link.addEventListener("click", () => showGuide(k !== "win"));
+      link.addEventListener("click", () => {
+        showGuide(k !== "win");
+        downloaded(k);
+      });
       document.getElementById("btns").append(link);
     }
     showGuide(mac);
-    a.addEventListener("click", () => showGuide(mac));
+    a.addEventListener("click", () => {
+      showGuide(mac);
+      downloaded(main);
+    });
     if (m.notes) {
       const n = document.getElementById("notes");
       n.textContent = "Mới: " + m.notes;
