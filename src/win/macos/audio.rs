@@ -379,14 +379,12 @@ impl SystemTap {
                 ("taps", cf_array(&[cf_dict(&[("uid", cfstr(&uuid)), ("drift", cf_int(1))])])),
             ];
             if !out_uid.is_null() {
+                // The copied UID is handed to two dictionaries, each taking one reference.
                 CFRetain(out_uid);
                 pairs.push(("master", out_uid));
                 pairs.push(("subdevices", cf_array(&[cf_dict(&[("uid", out_uid)])])));
             }
             let dict = cf_dict(&pairs);
-            if !out_uid.is_null() {
-                CFRelease(out_uid);
-            }
             let mut agg: AudioObjectID = 0;
             let st = AudioHardwareCreateAggregateDevice(dict, &mut agg);
             CFRelease(dict);
