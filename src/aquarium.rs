@@ -264,6 +264,8 @@ pub enum Ui {
 /// The fish tank.
 pub struct Tank {
     pub on: bool,
+    /// Name given to the animal just bought, until the user keeps it or picks another.
+    pub bought: Option<String>,
     fish: Vec<Fish>,
     /// Water dirt 0..100.
     dirt: f32,
@@ -382,6 +384,7 @@ impl Tank {
             hidden: false,
             speed: std::env::var("MPETS_FAST").ok().and_then(|v| v.parse().ok()).unwrap_or(1.0),
             rng: Rng::new(),
+            bought: None,
             notes: Vec::new(),
             sounds: Vec::new(),
             pearls: 0,
@@ -544,9 +547,22 @@ impl Tank {
         f.goal_t = 0.0;
     }
 
+    /// A name from the list that no fish has, other than `not`.
+    pub fn suggest_name(&mut self, not: &str) -> String {
+        let free: Vec<&str> = NAMES.iter().filter(|n| **n != not && !self.fish.iter().any(|f| f.name == **n)).copied().collect();
+        if free.is_empty() { format!("Bé {}", self.fish.len() + 1) } else { free[(self.rng.next_u64() % free.len() as u64) as usize].to_string() }
+    }
+
+    /// Renames the fish called `old`; false when none is.
+    pub fn rename(&mut self, old: &str, new: &str) -> bool {
+        let Some(f) = self.fish.iter_mut().find(|f| f.name == old) else { return false };
+        f.name = new.to_string();
+        self.changed = true;
+        true
+    }
+
     fn add_fish(&mut self, kind: usize, growth: f32) -> usize {
-        let free: Vec<&str> = NAMES.iter().filter(|n| !self.fish.iter().any(|f| f.name == **n)).copied().collect();
-        let name = free[(self.rng.next_u64() % free.len() as u64) as usize].to_string();
+        let name = self.suggest_name("");
         let variety = (self.rng.next_u64() % KINDS[kind].varieties() as u64) as u8;
         self.fish.push(Fish::new(kind, variety, name, growth));
         let i = self.fish.len() - 1;
@@ -1446,6 +1462,7 @@ impl Tank {
                     *coins -= price;
                     let growth = self.rng.range(0.3, 0.8);
                     let i = self.add_fish(kind, growth);
+                    self.bought = Some(self.fish[i].name.clone());
                     self.fish[i].y = self.bounds(i).2;
                     let x = self.fish[i].x;
                     self.splash(x, 8);
@@ -1642,6 +1659,20 @@ mod tests {
         assert!(t.fish[1].dead && !t.fish[0].dead);
         t.command(BURY, &mut 0);
         assert_eq!(t.fish.len(), 1);
+    }
+
+    #[test]
+    fn a_bought_fish_keeps_its_suggested_name_or_takes_a_new_one() {
+        let mut t = tank(&[]);
+        let mut coins = 100;
+        t.command(BUY0 + fish::kind_index("guppy").unwrap() as u32, &mut coins);
+        let first = t.bought.clone().unwrap();
+        assert_eq!(t.fish[0].name, first);
+        let other = t.suggest_name(&first);
+        assert_ne!(other, first);
+        assert!(t.rename(&first, "Bông Xù"));
+        assert_eq!(t.fish[0].name, "Bông Xù");
+        assert!(t.to_text().contains("|Bông Xù|"));
     }
 
     #[test]

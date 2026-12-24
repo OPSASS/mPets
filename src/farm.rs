@@ -1,5 +1,6 @@
 pub mod birds;
 mod panel;
+mod roam;
 mod view;
 
 use std::path::PathBuf;
@@ -33,8 +34,9 @@ const GRAIN: f32 = 9.0;
 pub const TOGGLE: u32 = 1700;
 const FEED: u32 = 1701;
 const EGGS: u32 = 1702;
-const CLEAN: u32 = 1703;
+pub const CLEAN: u32 = 1703;
 const BURY: u32 = 1704;
+const DOOR: u32 = 1708;
 const SIZE0: u32 = 1705;
 const BUY0: u32 = 1710;
 const SELL0: u32 = 1730;
@@ -89,6 +91,10 @@ struct Bird {
     shades: bool,
     sprite: Sprite,
     sprite_key: (bool, bool),
+    /// Out of the yard, on the screen.
+    out: Option<roam::Out>,
+    /// Walking to the open gate to go out.
+    leaving: bool,
 }
 
 impl Bird {
@@ -115,6 +121,8 @@ impl Bird {
             shades: false,
             sprite: Sprite::new(&KINDS[kind], variety as usize, growth < 0.5, false),
             sprite_key: (growth < 0.5, false),
+            out: None,
+            leaving: false,
         }
     }
 
@@ -175,6 +183,8 @@ enum Drag {
     None,
     /// Pressed on the yard: offset of the grab point, where the press was, and whether it moved.
     Yard { off: (i32, i32), from: (f32, f32), moved: bool },
+    /// Pressed on bird `i`, in the yard or outside: where the press was, and whether it moved.
+    Bird { i: usize, from: (f32, f32), moved: bool },
 }
 
 #[derive(PartialEq, Eq, Debug)]
@@ -187,6 +197,8 @@ pub enum Ui {
 /// The poultry yard: hens, roosters, ducks, geese and quails with a coop and a pond.
 pub struct Farm {
     pub on: bool,
+    /// Name given to the animal just bought, until the user keeps it or picks another.
+    pub bought: Option<String>,
     birds: Vec<Bird>,
     eggs: Vec<Egg>,
     grain: Vec<(f32, f32)>,
@@ -197,7 +209,11 @@ pub struct Farm {
     cells: Cells,
     /// Fence, coop, ground and pond, drawn anew only when the size or the light changes.
     back: Cells,
-    back_key: (i32, bool),
+    back_key: (i32, bool, bool),
+    /// The gate in the fence is open: the birds go out on the screen as they like.
+    door_open: bool,
+    /// Droppings the birds outside left on the screen, for the app to show.
+    pub screen_poop: Vec<(f32, f32)>,
     win: Option<PetWindow>,
     drag: Drag,
     /// Already warned about a dirty yard and hungry birds.
@@ -253,7 +269,9 @@ impl Farm {
             shown_at: (i32::MIN, 0),
             cells: Cells::new(1, 1),
             back: Cells::new(0, 0),
-            back_key: (0, false),
+            back_key: (0, false, false),
+            door_open: false,
+            screen_poop: Vec::new(),
             win: None,
             drag: Drag::None,
             warned: (false, false),
@@ -266,6 +284,7 @@ impl Farm {
             hidden: false,
             speed: std::env::var("MPETS_FAST").ok().and_then(|v| v.parse().ok()).unwrap_or(1.0),
             rng: Rng::new(),
+            bought: None,
             music: None,
             dance: None,
             notes: Vec::new(),
@@ -308,8 +327,9 @@ impl Farm {
     fn to_text(&self) -> String {
         let spots = |v: &[(f32, f32)]| v.iter().map(|p| format!("{:.0}:{:.0}", p.0, p.1)).collect::<Vec<_>>().join(",");
         let mut s = format!(
-            "on={}\nsize={}\npos={}\ncrowed={}\npoop={}\n",
+            "on={}\ndoor={}\nsize={}\npos={}\ncrowed={}\npoop={}\n",
             self.on as u8,
+            self.door_open as u8,
             self.size,
             self.pos.map_or(String::new(), |p| format!("{},{}", p.0, p.1)),
             self.crowed,
@@ -341,6 +361,7 @@ impl Farm {
             let Some((k, v)) = line.split_once('=') else { continue };
             match k {
                 "on" => f.on = v == "1",
+                "door" => f.door_open = v == "1",
                 "size" => f.set_size(v.parse().unwrap_or(1)),
                 "pos" => f.pos = v.split_once(',').and_then(|(x, y)| Some((x.parse().ok()?, y.parse().ok()?))),
                 "crowed" => f.crowed = v.parse().unwrap_or(0),
@@ -405,7 +426,9 @@ impl Farm {
             *p = (p.0.clamp(x0, x1), p.1.clamp(y0, y1));
         }
         for i in 0..self.birds.len() {
-            self.scatter(i);
+            if self.birds[i].out.is_none() {
+                self.scatter(i);
+            }
         }
     }
 
@@ -466,9 +489,22 @@ impl Farm {
         b.left = 0.5;
     }
 
+    /// A name from the list that no bird has, other than `not`.
+    pub fn suggest_name(&mut self, not: &str) -> String {
+        let free: Vec<&str> = NAMES.iter().filter(|n| **n != not && !self.birds.iter().any(|b| b.name == **n)).copied().collect();
+        if free.is_empty() { format!("Bé {}", self.birds.len() + 1) } else { free[(self.rng.next_u64() % free.len() as u64) as usize].to_string() }
+    }
+
+    /// Renames the bird called `old`; false when none is.
+    pub fn rename(&mut self, old: &str, new: &str) -> bool {
+        let Some(b) = self.birds.iter_mut().find(|b| b.name == old) else { return false };
+        b.name = new.to_string();
+        self.changed = true;
+        true
+    }
+
     fn add_bird(&mut self, kind: usize, growth: f32) -> usize {
-        let free: Vec<&str> = NAMES.iter().filter(|n| !self.birds.iter().any(|b| b.name == **n)).copied().collect();
-        let name = if free.is_empty() { format!("Bé {}", self.birds.len() + 1) } else { free[(self.rng.next_u64() % free.len() as u64) as usize].to_string() };
+        let name = self.suggest_name("");
         let variety = (self.rng.next_u64() % KINDS[kind].varieties() as u64) as u8;
         self.birds.push(Bird::new(kind, variety, name, growth));
         let i = self.birds.len() - 1;
@@ -514,7 +550,9 @@ impl Farm {
         self.groove();
         for i in 0..self.birds.len() {
             self.live(i, slow);
-            self.act(i, dt);
+            if self.birds[i].out.is_none() {
+                self.act(i, dt);
+            }
         }
         self.hatch(slow);
         let dirty = self.dirt() > 0.7;
@@ -597,7 +635,8 @@ impl Farm {
             return;
         }
         let k = b.info();
-        if k.lay > 0.0 && b.grown() && b.hunger < 60.0 && b.health > 50.0 && b.doing != Doing::Sleep {
+        let outside = b.out.is_some();
+        if k.lay > 0.0 && b.grown() && b.hunger < 60.0 && b.health > 50.0 && b.doing != Doing::Sleep && !outside {
             b.lay_t += dt;
             if b.lay_t >= k.lay && !in_pond && self.eggs.len() < MAX_EGGS {
                 b.lay_t = 0.0;
@@ -609,7 +648,9 @@ impl Farm {
         b.poop_t += dt * if b.grown() { 1.0 } else { 0.5 };
         if b.poop_t >= POOP_TIME && b.doing != Doing::Sleep {
             b.poop_t = 0.0;
-            if !in_pond && self.poop.len() < MAX_POOP {
+            if outside {
+                self.drop_outside(i);
+            } else if !in_pond && self.poop.len() < MAX_POOP {
                 self.poop.push((b.x - b.face * 3.0, b.y));
             }
         }
@@ -667,6 +708,7 @@ impl Farm {
         let (bx, by, hungry) = (b.x, b.y, b.hunger > 5.0);
         if night {
             let b = &mut self.birds[i];
+            b.leaving = false;
             if b.doing == Doing::Sleep {
                 return;
             }
@@ -707,7 +749,10 @@ impl Farm {
         } else if self.birds[i].left <= 0.0 && !(self.birds[i].doing == Doing::Walk && dist(&self.birds[i]) > 1.0) {
             let swims = self.birds[i].info().swims;
             let roll = self.rng.range(0.0, 1.0);
-            let next = if dancing {
+            let go_out = self.door_open && !dancing && self.birds[i].hunger < 60.0 && self.rng.chance(0.25);
+            let next = if go_out {
+                Doing::Walk
+            } else if dancing {
                 // Dances where it stands, wandering a step now and then.
                 if roll < 0.15 { Doing::Walk } else { Doing::Rest }
             } else if roll < 0.4 {
@@ -718,6 +763,7 @@ impl Farm {
                 Doing::Rest
             };
             let goal = match next {
+                Doing::Walk if go_out => self.gate_cell(),
                 Doing::Walk if swims && self.rng.chance(0.4) => self.pond_spot(),
                 Doing::Walk if dancing => {
                     let (dx, dy) = (self.rng.range(-6.0, 6.0), self.rng.range(-2.0, 2.0));
@@ -729,6 +775,7 @@ impl Farm {
             };
             let left = self.rng.range(1.5, 5.0);
             let b = &mut self.birds[i];
+            b.leaving = go_out;
             b.doing = next;
             b.goal = goal;
             b.left = left;
@@ -762,6 +809,13 @@ impl Farm {
             b.phase = (b.phase + dt * speed * 0.9) % std::f32::consts::TAU;
         } else if b.doing == Doing::Walk {
             b.doing = Doing::Rest;
+            if b.leaving {
+                if self.door_open && !night {
+                    self.leave(i);
+                    return;
+                }
+                b.leaving = false;
+            }
         }
         if b.doing == Doing::Peck {
             b.phase = (b.phase + dt * 5.0) % std::f32::consts::TAU;
@@ -838,7 +892,7 @@ impl Farm {
             self.frame_t = 0.0;
             self.restack = true;
         }
-        if !matches!(self.drag, Drag::Yard { moved: true, .. }) {
+        if !matches!(self.drag, Drag::Yard { moved: true, .. } | Drag::Bird { moved: true, .. }) {
             let p = self.pos.unwrap_or_else(|| {
                 let a = win::work_area();
                 (a.left, a.bottom)
@@ -854,6 +908,11 @@ impl Farm {
         }
         let (h, _, day, _, _) = win::local_time();
         self.sim(dt, (h, day));
+        for i in 0..self.birds.len() {
+            if self.birds[i].out.is_some() {
+                self.roam(i, dt, area_at);
+            }
+        }
         self.frame_t -= dt;
         if self.frame_t <= 0.0 {
             self.frame_t = 1.0 / self.fps(away);
@@ -862,11 +921,16 @@ impl Farm {
                 self.cells.paint(w, self.ps);
                 w.present(p.0, p.1);
             }
+            self.show_out();
         }
     }
 
     fn fps(&self, away: f32) -> f32 {
         let busy = self.birds.iter().any(|b| !b.dead && (b.doing == Doing::Walk || b.doing == Doing::Flap || b.z > 0.0));
+        if self.birds.iter().any(|b| b.out.is_some()) {
+            // Birds outside walk across the screen, where a slow picture shows.
+            return if busy { 20.0 } else { 8.0 };
+        }
         if self.dancing().is_some() {
             15.0
         } else if self.night || away > 120.0 {
@@ -883,19 +947,19 @@ impl Farm {
         if !self.on || self.hidden {
             return f32::MAX;
         }
-        if matches!(self.drag, Drag::Yard { moved: true, .. }) {
+        if matches!(self.drag, Drag::Yard { moved: true, .. } | Drag::Bird { moved: true, .. }) {
             return 1.0 / 60.0;
         }
         1.0 / self.fps(away)
     }
 
     pub fn owns(&self, hwnd: usize) -> bool {
-        self.win.as_ref().is_some_and(|w| w.hwnd as usize == hwnd)
+        self.win.as_ref().is_some_and(|w| w.hwnd as usize == hwnd) || self.out_bird(hwnd).is_some()
     }
 
     /// The bird at cell (`x`, `y`), the front one when several are.
     fn bird_at(&self, x: f32, y: f32) -> Option<usize> {
-        let mut order: Vec<usize> = (0..self.birds.len()).filter(|&i| self.birds[i].doing != Doing::Sleep).collect();
+        let mut order: Vec<usize> = (0..self.birds.len()).filter(|&i| self.birds[i].doing != Doing::Sleep && self.birds[i].out.is_none()).collect();
         order.sort_by(|&a, &b| self.birds[b].y.total_cmp(&self.birds[a].y));
         order.into_iter().find(|&i| {
             let b = &self.birds[i];
@@ -908,19 +972,28 @@ impl Farm {
         self.eggs.iter().position(|e| (e.x - x).abs() < 2.5 && (e.y - 1.5 - y).abs() < 2.5)
     }
 
-    /// A mouse event on the yard's window.
-    pub fn event(&mut self, kind: EvKind, c: (f32, f32)) -> Ui {
+    /// A mouse event on the yard's window or on a bird outside.
+    pub fn event(&mut self, hwnd: usize, kind: EvKind, c: (f32, f32)) -> Ui {
+        let outside = self.out_bird(hwnd);
         match kind {
             EvKind::RUp => {
                 let (x, y) = self.to_cell(c);
-                return Ui::Open(self.bird_at(x, y).map_or(LEVEL0, Farm::bird_level));
+                let bird = outside.or_else(|| self.bird_at(x, y));
+                return Ui::Open(bird.map_or(LEVEL0, Farm::bird_level));
             }
             EvKind::LDown => {
-                let o = self.pos.unwrap_or((0, 0));
-                self.drag = Drag::Yard { off: (c.0 as i32 - o.0, c.1 as i32 - o.1), from: c, moved: false };
+                let (x, y) = self.to_cell(c);
+                let bird = outside.or_else(|| self.bird_at(x, y).filter(|&i| !self.birds[i].dead));
+                self.drag = match bird {
+                    Some(i) => Drag::Bird { i, from: c, moved: false },
+                    None => {
+                        let o = self.pos.unwrap_or((0, 0));
+                        Drag::Yard { off: (c.0 as i32 - o.0, c.1 as i32 - o.1), from: c, moved: false }
+                    }
+                };
             }
-            EvKind::Move => {
-                if let Drag::Yard { off, from, moved } = &mut self.drag {
+            EvKind::Move => match &mut self.drag {
+                Drag::Yard { off, from, moved } => {
                     *moved |= (c.0 - from.0).abs() + (c.1 - from.1).abs() > 8.0;
                     if *moved {
                         let p = (c.0 as i32 - off.0, c.1 as i32 - off.1);
@@ -930,13 +1003,32 @@ impl Farm {
                         }
                     }
                 }
-            }
+                Drag::Bird { i, from, moved } => {
+                    let i = *i;
+                    if !*moved && (c.0 - from.0).abs() + (c.1 - from.1).abs() > 8.0 {
+                        *moved = true;
+                        self.lift(i, c);
+                    } else if *moved {
+                        self.hold_at(i, c);
+                    }
+                    self.frame_t = 0.0;
+                }
+                Drag::None => {}
+            },
             EvKind::LUp | EvKind::CaptureLost => match std::mem::replace(&mut self.drag, Drag::None) {
                 Drag::Yard { moved: true, .. } => {
                     self.frame_t = 0.0;
                     self.changed = true;
                 }
-                Drag::Yard { .. } if kind == EvKind::LUp => {
+                Drag::Bird { i, moved: true, .. } if i < self.birds.len() => {
+                    self.let_go(i, c);
+                    self.frame_t = 0.0;
+                }
+                Drag::Bird { i, .. } if kind == EvKind::LUp && outside.is_some() => {
+                    self.hop(i);
+                    self.frame_t = 0.0;
+                }
+                Drag::Yard { .. } | Drag::Bird { .. } if kind == EvKind::LUp => {
                     let (x, y) = self.to_cell(c);
                     if let Some(i) = self.egg_at(x, y) {
                         let e = self.eggs.swap_remove(i);
@@ -971,8 +1063,13 @@ impl Farm {
             TOGGLE => {
                 self.on = !self.on;
                 if !self.on {
+                    self.all_in();
                     self.close_windows();
                 }
+            }
+            DOOR => {
+                self.door_open = !self.door_open;
+                self.sounds.push(Sfx::Rustle);
             }
             FEED => self.feed(),
             EGGS => *coins += self.collect_eggs(),
@@ -994,6 +1091,7 @@ impl Farm {
                 if self.birds.len() < MAX_BIRDS && *coins >= price {
                     *coins -= price;
                     let i = self.add_bird(kind, 1.0);
+                    self.bought = Some(self.birds[i].name.clone());
                     self.startle(i);
                     self.sounds.push(Sfx::Coin);
                 }
@@ -1012,6 +1110,12 @@ impl Farm {
     fn close_windows(&mut self) {
         self.win = None;
         self.drag = Drag::None;
+        for b in &mut self.birds {
+            if let Some(o) = &mut b.out {
+                o.win = None;
+                o.held = false;
+            }
+        }
     }
 
     /// Takes the yard off the screen while a fullscreen app is in front; time stops then.
@@ -1022,14 +1126,18 @@ impl Farm {
         }
     }
 
+    fn windows(&self) -> impl Iterator<Item = &PetWindow> {
+        self.win.iter().chain(self.birds.iter().filter_map(|b| b.out.as_ref().and_then(|o| o.win.as_ref())))
+    }
+
     pub fn raise(&self) {
-        if let Some(w) = &self.win {
+        for w in self.windows() {
             w.keep_on_top();
         }
     }
 
     pub fn rects(&self) -> Vec<RECT> {
-        self.win.iter().map(|w| w.rect()).collect()
+        self.windows().map(|w| w.rect()).collect()
     }
 }
 
@@ -1133,12 +1241,82 @@ mod tests {
         assert!(f.birds.iter().all(|b| !b.shades));
     }
 
+    const SCREEN: RECT = RECT { left: 0, top: 0, right: 1920, bottom: 1040 };
+
+    /// Runs the yard and the birds outside on a 1920 x 1040 work area, the yard on its floor.
+    fn run_out(f: &mut Farm, secs: f32, hour: u32) {
+        f.pos = Some((200, SCREEN.bottom - f.cells.h * f.ps));
+        for _ in 0..(secs / 0.25) as usize {
+            f.sim(0.25, (hour, 1));
+            for i in 0..f.birds.len() {
+                if f.birds[i].out.is_some() {
+                    f.roam(i, 0.25, &|_, _| SCREEN);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn an_open_gate_lets_the_birds_out_and_shutting_it_calls_them_home() {
+        let mut f = farm(&["hen", "duck", "goose"]);
+        f.command(DOOR, &mut 0);
+        run_out(&mut f, 300.0, 12);
+        assert!(f.birds.iter().any(|b| b.out.is_some()), "someone went out");
+        for b in f.birds.iter().filter_map(|b| b.out.as_ref()) {
+            assert_eq!(b.y, SCREEN.bottom as f32, "walks on the floor");
+        }
+        f.command(DOOR, &mut 0);
+        run_out(&mut f, 400.0, 12);
+        assert!(f.birds.iter().all(|b| b.out.is_none()), "all back home");
+    }
+
+    #[test]
+    fn a_bird_dragged_out_walks_the_screen_and_dropped_on_the_yard_goes_back_in() {
+        let mut f = farm(&["hen"]);
+        f.pos = Some((200, SCREEN.bottom - f.cells.h * f.ps));
+        f.lift(0, (1200.0, 300.0));
+        f.let_go(0, (1200.0, 300.0));
+        run_out(&mut f, 5.0, 12);
+        let o = f.birds[0].out.as_ref().expect("stays out");
+        assert_eq!(o.y, SCREEN.bottom as f32, "fell to the floor");
+        run_out(&mut f, 60.0, 12);
+        assert!(f.birds[0].out.is_some(), "a dragged bird stays out with the gate shut");
+        let yard = f.anchor();
+        let mid = ((yard.left + yard.right) as f32 / 2.0, (yard.bottom - 10) as f32);
+        f.lift(0, (1200.0, 900.0));
+        f.let_go(0, mid);
+        assert!(f.birds[0].out.is_none());
+    }
+
+    #[test]
+    fn birds_outside_leave_droppings_on_the_screen_and_come_home_at_night() {
+        let mut f = farm(&["hen"]);
+        f.pos = Some((200, SCREEN.bottom - f.cells.h * f.ps));
+        f.lift(0, (1500.0, 900.0));
+        f.let_go(0, (1500.0, 900.0));
+        f.birds[0].poop_t = POOP_TIME;
+        run_out(&mut f, 2.0, 12);
+        assert_eq!(f.screen_poop.len(), 1);
+        assert!(f.poop.is_empty(), "nothing in the yard");
+        run_out(&mut f, 600.0, 22);
+        assert!(f.birds[0].out.is_none(), "home for the night");
+    }
+
+    #[test]
+    fn the_gate_stays_open_after_saving() {
+        let mut f = farm(&["hen"]);
+        f.on = true;
+        f.command(DOOR, &mut 0);
+        assert!(Farm::parse(&f.to_text()).door_open);
+    }
+
     /// Exports the yard by day, at a dance and at night: `MPETS_PREVIEW=dir cargo test farm_preview -- --ignored`
     #[test]
     #[ignore]
     fn farm_preview() {
         let dir = std::env::var("MPETS_PREVIEW").unwrap_or_else(|_| ".".into());
         let mut f = farm(&["hen", "hen", "rooster", "duck", "duck", "goose", "quail"]);
+        f.door_open = std::env::var("MPETS_GATE").is_ok();
         f.add_bird(0, 0.2);
         f.add_bird(2, 0.2);
         f.eggs.push(Egg { kind: 0, x: 40.0, y: 42.0, age: 0.0, fertile: true });

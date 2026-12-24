@@ -295,6 +295,13 @@ pub(crate) fn triangle(buf: &mut [u32], w: usize, h: usize, t: [(f32, f32); 3], 
     }
 }
 
+/// Longest name the bar takes, in characters.
+pub const NAME_LEN: usize = 16;
+
+/// Name bar icons: accept, roll another suggestion.
+pub const ICON_CHECK: &[&str] = &["........KK", ".......KHK", "......KHK.", "KK...KHK..", "KHK.KHK...", ".KHKHK....", "..KHK.....", "...K......"];
+pub const ICON_DICE: &[&str] = &["KKKKKKKKK", "KHHHHHHHK", "KHKHHHKHK", "KHHHHHHHK", "KHHHKHHHK", "KHHHHHHHK", "KHKHHHKHK", "KHHHHHHHK", "KKKKKKKKK"];
+
 /// A strip under the bubbles: an optional text field (or a line of info) and icon buttons.
 pub struct Bar {
     /// Typing field with this hint, or None for a read-only info line.
@@ -304,6 +311,8 @@ pub struct Bar {
     pub tap: Option<u32>,
     /// (id, icon, color)
     pub buttons: Vec<(u32, &'static [&'static str], u32)>,
+    /// The field takes a name: any letters, capitals and accents kept.
+    pub name: bool,
 }
 
 pub struct BubbleItem {
@@ -1086,6 +1095,7 @@ impl BubbleMenu {
             return None;
         }
         self.dirty = true;
+        let name = self.bar.as_ref().is_some_and(|b| b.name);
         match kind {
             EvKind::Char(0x0D) => return self.bar.as_ref().and_then(|b| b.buttons.first()).map(|b| b.0),
             EvKind::Char(0x08) => {
@@ -1093,20 +1103,26 @@ impl BubbleMenu {
             }
             EvKind::Char(0x16) => {
                 if let Some(t) = win::clipboard_text() {
-                    let t = t.trim().to_ascii_lowercase();
-                    self.text.extend(t.chars().filter(|c| bar_char(*c)).take(40usize.saturating_sub(self.text.len())));
+                    for ch in t.trim().chars() {
+                        self.type_char(name, ch);
+                    }
                 }
             }
             EvKind::Char(c) => {
-                if let Some(ch) = char::from_u32(c as u32).map(|ch| ch.to_ascii_lowercase()).filter(|ch| bar_char(*ch)) {
-                    if self.text.len() < 40 {
-                        self.text.push(ch);
-                    }
+                if let Some(ch) = char::from_u32(c as u32) {
+                    self.type_char(name, ch);
                 }
             }
             _ => {}
         }
         None
+    }
+
+    fn type_char(&mut self, name: bool, ch: char) {
+        let (ch, ok, most) = if name { (ch, ch.is_alphanumeric() || " -'.".contains(ch), NAME_LEN) } else { (ch.to_ascii_lowercase(), bar_char(ch.to_ascii_lowercase()), 40) };
+        if ok && self.text.chars().count() < most && !(ch == ' ' && (self.text.is_empty() || self.text.ends_with(' '))) {
+            self.text.push(ch);
+        }
     }
 
     /// Click inside the menu: returns the chosen item id, or None (closes on empty area).
@@ -1478,7 +1494,7 @@ mod preview {
                 Stat { value: 0.3, color: 0xFFFF_7EB6, icon: STAT_MOOD },
                 Stat { value: 0.7, color: 0xFFFF_4D6D, icon: STAT_LOVE },
             ];
-            let bar = Bar { hint: Some("Nhập mã PIN"), info: String::new(), tap: None, buttons: vec![(1, ICON_JOIN, 0xFF5A_A9E6), (2, ICON_CREATE, 0xFF3F_9E52)] };
+            let bar = Bar { hint: Some("Nhập mã PIN"), info: String::new(), tap: None, name: false, buttons: vec![(1, ICON_JOIN, 0xFF5A_A9E6), (2, ICON_CREATE, 0xFF3F_9E52)] };
             let mut m = BubbleMenu::open(its, stats, Some(bar), center, (96.0, 68.0), area, 1.25);
             m.t = 5.0;
             m.items[1].hover = 1.0;
@@ -1494,5 +1510,31 @@ mod preview {
             }
             img.save(format!("{dir}/{name}.png")).unwrap();
         }
+    }
+
+    /// Draws the naming bubble: `MPETS_PREVIEW=dir cargo test name_bubble -- --ignored`
+    #[test]
+    #[ignore]
+    fn name_bubble() {
+        let Ok(dir) = std::env::var("MPETS_PREVIEW") else { return };
+        let area = RECT { left: 0, top: 0, right: 1920, bottom: 1040 };
+        let bar = Bar { hint: Some("Đặt tên"), info: String::new(), tap: None, name: true, buttons: vec![(1, ICON_CHECK, 0xFF3F_9E52)] };
+        let dice = BubbleItem { id: 2, icon: Icon::Rows(ICON_DICE), enabled: true, color: 0xFFFF_B703 };
+        let mut m = BubbleMenu::open(vec![dice], Vec::new(), Some(bar), (900.0, 700.0), (0.0, 0.0), area, 1.25);
+        m.t = 5.0;
+        for c in "Bông Xù".encode_utf16() {
+            m.key(EvKind::Char(c));
+        }
+        assert_eq!(m.text, "Bông Xù");
+        m.render();
+        let (w, h) = (m.win.w as u32, m.win.h as u32);
+        let buf = m.win.buffer().to_vec();
+        let img = image::RgbaImage::from_fn(w, h, |x, y| {
+            let c = buf[(y * w + x) as usize];
+            let a = (c >> 24) as f32 / 255.0;
+            let mix = |s: u32, b: f32| (((c >> s) & 0xFF) as f32 + b * (1.0 - a)) as u8;
+            image::Rgba([mix(16, 60.0), mix(8, 70.0), mix(0, 90.0), 255])
+        });
+        img.save(format!("{dir}/name_bubble.png")).unwrap();
     }
 }

@@ -9,6 +9,29 @@ const NIGHT: u32 = 0x1A_2448;
 
 const ZZZ: &[&str] = &["KKKKKK", "KHHHHK", "KKKHKK", ".KHKK.", "KHKKKK", "KHHHHK", "KKKKKK"];
 
+/// A fence seen from its end: posts from `back` to `front` (their feet) joined by two rails.
+fn side_fence(c: &mut Cells, back: (i32, i32), front: (i32, i32)) {
+    const POSTS: i32 = 3;
+    let at = |i: i32| (back.0 + (front.0 - back.0) * i / (POSTS - 1), back.1 + (front.1 - back.1) * i / (POSTS - 1));
+    let height = |i: i32| 9 + 3 * i / (POSTS - 1);
+    for rail in [0.35f32, 0.75] {
+        let (y0, y1) = (back.1 - (height(0) as f32 * rail) as i32, front.1 - (height(POSTS - 1) as f32 * rail) as i32);
+        for y in y0..=y1 {
+            let x = back.0 + 1 + (front.0 - back.0) * (y - y0) / (y1 - y0).max(1);
+            c.fill(x, y, 2, 1, WOOD, 1.0);
+            c.set(x - 1, y, WOOD_DARK);
+            c.set(x + 2, y, WOOD_DARK);
+        }
+    }
+    for i in 0..POSTS {
+        let (x, foot) = at(i);
+        let top = foot - height(i);
+        c.fill(x, top, 3, foot - top, WOOD_DARK, 1.0);
+        c.fill(x + 1, top + 1, 1, foot - top - 2, WOOD, 1.0);
+        c.set(x + 1, top - 1, WOOD_DARK);
+    }
+}
+
 impl Farm {
     /// Fence, coop, ground and pond.
     fn backdrop(&self, w: i32, h: i32, night: bool) -> Cells {
@@ -45,6 +68,31 @@ impl Farm {
             }
             if noise(x, 4) > 0.8 {
                 c.set(x, g - 2, 0x6A_B44E);
+            }
+        }
+        // The gate near the right end of the fence: shut with two rails and a cross brace, or
+        // swung open, leaving a gap.
+        let (gl, gr) = self.gate_span();
+        for y in g - 11..g - 2 {
+            for x in gl + 2..gr {
+                c.px[(y * w + x) as usize] = 0;
+            }
+        }
+        for x in [gl, gr - 1] {
+            c.fill(x, g - 12, 2, 14, WOOD_DARK, 1.0);
+            c.set(x, g - 13, WOOD_DARK);
+        }
+        if self.door_open {
+            c.fill(gl + 2, g - 10, 3, 11, WOOD, 1.0);
+            c.fill(gl + 2, g - 10, 1, 11, WOOD_DARK, 1.0);
+            c.fill(gl + 2, g - 10, 3, 1, WOOD_DARK, 1.0);
+        } else {
+            for y in [g - 9, g - 3] {
+                c.fill(gl + 2, y, gr - gl - 3, 2, WOOD, 1.0);
+                c.fill(gl + 2, y + 1, gr - gl - 3, 1, WOOD_DARK, 1.0);
+            }
+            for i in 0..gr - gl - 3 {
+                c.set(gl + 2 + i, g - 2 - i * 6 / (gr - gl - 3), WOOD_DARK);
             }
         }
         c.fill(0, h - BASE, w, BASE, 0x4A_3424, 1.0);
@@ -107,12 +155,17 @@ impl Farm {
         let win = (cl + 4, top + 4);
         c.fill(win.0, win.1, 5, 5, LINE, 1.0);
         c.fill(win.0 + 1, win.1 + 1, 3, 3, if night { 0xFF_E08A } else { 0x9A_D8FF }, 1.0);
+        // Side fences closing the yard at both ends, running from the back to the front.
+        let front = h - BASE;
+        for (back_x, front_x) in [(10, 1), (w - 12, w - 4)] {
+            side_fence(&mut c, (back_x, g + 2), (front_x, front));
+        }
         c
     }
 
     pub(super) fn draw(&mut self) {
         let (w, h) = (self.cells.w, self.cells.h);
-        let key = (w, self.night);
+        let key = (w, self.night, self.door_open);
         if key != self.back_key {
             self.back_key = key;
             self.back = self.backdrop(w, h, self.night);
