@@ -285,11 +285,20 @@ pub fn set_autostart(on: bool) {
         return;
     }
     let Ok(exe) = std::env::current_exe() else { return };
+    // Run from a quarantined download, macOS moves the app to a random read-only path each launch:
+    // a sign-in item there would not start and macOS would announce a new one every time.
+    if exe.to_string_lossy().contains("/AppTranslocation/") {
+        return;
+    }
     let esc = |s: &str| s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
     let plist = format!(
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\">\n<dict>\n  <key>Label</key><string>vn.mpets.app</string>\n  <key>ProgramArguments</key><array><string>{}</string></array>\n  <key>RunAtLoad</key><true/>\n</dict>\n</plist>\n",
         esc(&exe.to_string_lossy())
     );
+    // macOS announces every changed sign-in item, so an unchanged one is left alone.
+    if std::fs::read_to_string(&path).is_ok_and(|old| old == plist) {
+        return;
+    }
     if let Some(dir) = path.parent() {
         let _ = std::fs::create_dir_all(dir);
     }
