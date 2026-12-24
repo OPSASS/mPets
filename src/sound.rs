@@ -204,11 +204,11 @@ fn clips(s: Sfx, female: bool) -> &'static [Clip] {
         Sfx::Sea => &[c!("sea_loop")],
         Sfx::Birds => &[c!("birds_loop")],
         Sfx::Bells => &[c!("jingle_loop")],
-        Sfx::Cluck => &[c!("cluck"), c!("cluck", 1.08)],
-        Sfx::Quack => &[c!("quack"), c!("quack", 0.94)],
-        Sfx::Crow => &[c!("crow")],
-        Sfx::Peep => &[c!("peep"), c!("peep", 1.1)],
-        Sfx::Honk => &[c!("quack", 1.3)],
+        Sfx::Cluck => &[c!("hen_cluck_1"), c!("hen_cluck_2"), c!("hen_cluck_3")],
+        Sfx::Quack => &[c!("duck_quack_1"), c!("duck_quack_2"), c!("duck_quack_3")],
+        Sfx::Crow => &[c!("rooster_crow")],
+        Sfx::Peep => &[c!("chirp_1", 1.08), c!("chirp_2", 1.08)],
+        Sfx::Honk => &[c!("goose_honk")],
         Sfx::MeowSad => &[c!("cat_meow_1", 0.92), c!("cat_meow_2", 0.92), c!("cat_meow_3", 0.92), c!("cat_meow_4", 0.92), c!("cat_meow_5", 0.92), c!("cat_meow_6", 0.92)],
     }
 }

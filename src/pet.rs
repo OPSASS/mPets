@@ -580,6 +580,8 @@ pub struct Pet {
     pending_poop: bool,
     user_idle: f32,
     pub chase_enabled: bool,
+    /// A cat keeps to the mouse pointer: runs after it and naps beside it when it rests.
+    pub follow_cursor: bool,
     pub steal_enabled: bool,
     /// Asks the app to rescan windows now (e.g. its ground just vanished).
     pub want_refresh: bool,
@@ -824,6 +826,7 @@ impl Pet {
             pending_poop: false,
             user_idle: 0.0,
             chase_enabled: true,
+            follow_cursor: false,
             steal_enabled: true,
             want_refresh: false,
             half_w: 30.0,
@@ -3108,7 +3111,8 @@ impl Pet {
         }
         // Cursor games last at most CURSOR_PLAY seconds, then the pet calms down for a while.
         // Running after a ball or toy is not a cursor game; carrying the pointer off has its own limit.
-        let after_cursor = matches!(self.mode, Mode::Chase | Mode::Hunt | Mode::Grab) && self.activity == Activity::None;
+        // Keeping to the pointer in cat cursor mode is no game and never wears off.
+        let after_cursor = matches!(self.mode, Mode::Chase | Mode::Hunt | Mode::Grab) && self.activity == Activity::None && !self.keeps_to_cursor();
         if after_cursor {
             self.cursor_play += dt;
             if self.cursor_play > CURSOR_PLAY {
@@ -3247,8 +3251,11 @@ impl Pet {
 
         let calm = !self.ordered && matches!(self.mode, Mode::Idle | Mode::Walk | Mode::Loaf | Mode::Sit | Mode::Lie | Mode::Groom);
         let near = (cx - self.x).abs() < 280.0 && (cy - (self.y - self.body_h / 2.0)).abs() < 220.0;
+        if self.keeps_to_cursor() && (calm || matches!(self.mode, Mode::Sleep | Mode::Happy | Mode::Chase)) {
+            self.keep_to_cursor(cx, cy);
+        }
         // Angry: hunt the cursor to snatch (a copy of) it
-        if self.steal_enabled
+        else if self.steal_enabled
             && !self.manual
             && self.needs.angry()
             && self.steal_cd <= 0.0
@@ -5130,6 +5137,44 @@ impl Pet {
         self.y = ty;
         self.roam_ground();
         self.roam_yaw = None;
+    }
+
+    /// Whether the cat cursor mode is on and the pet is a cat free to follow the pointer.
+    fn keeps_to_cursor(&self) -> bool {
+        self.follow_cursor && !self.human && self.species == Species::Cat && !self.manual && !self.ordered && self.activity == Activity::None
+    }
+
+    /// Cat cursor: runs after the mouse pointer once it moves away, and beside a still one
+    /// sits, then lies down, then falls asleep.
+    fn keep_to_cursor(&mut self, cx: f32, cy: f32) {
+        let side = if cx >= self.x { 1.0 } else { -1.0 };
+        let (tx, ty) = (cx - side * self.half_w * 0.9, cy + self.body_h * 0.4);
+        let gap = if self.roam { (tx - self.x).hypot(ty - self.y) } else { (tx - self.x).abs() };
+        if gap > 60.0 + self.half_w {
+            if self.mode == Mode::Sleep {
+                self.wake_up();
+            }
+            if self.mode != Mode::Chase {
+                self.path = None;
+                self.set_mode(Mode::Chase, 8.0);
+            }
+            return;
+        }
+        if matches!(self.mode, Mode::Chase | Mode::Happy) {
+            return;
+        }
+        self.facing = side;
+        let (m, t) = if self.still_t > 25.0 {
+            (Mode::Sleep, 120.0)
+        } else if self.still_t > 10.0 {
+            (Mode::Lie, 60.0)
+        } else {
+            (Mode::Sit, 60.0)
+        };
+        if self.mode != m {
+            self.path = None;
+            self.set_mode(m, t);
+        }
     }
 
     fn follow_path(&mut self, dt: f32) {

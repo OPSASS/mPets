@@ -1602,3 +1602,19 @@ fn an_ordered_dance_without_music_ends_by_itself() {
     assert!(s.states.contains(&State::Dancing));
     s.finished();
 }
+
+#[test]
+fn a_cat_in_cursor_mode_runs_to_the_pointer_and_naps_beside_it() {
+    let mut sim = Sim::new(false);
+    sim.pet.species = Species::Cat;
+    sim.pet.follow_cursor = true;
+    let (x0, y) = (sim.pet.x, sim.pet.y);
+    sim.inp.cursor = (x0 + 500.0, y - 20.0);
+    sim.run(8.0, |_, _, _, _| {});
+    assert!((sim.pet.x - (x0 + 500.0)).abs() < 150.0, "ran over to the pointer: {} vs {}", sim.pet.x, x0 + 500.0);
+    sim.run(40.0, |_, _, _, _| {});
+    assert_eq!(sim.pet.mode, Mode::Sleep, "asleep beside a pointer that stays still");
+    sim.inp.cursor = (x0 - 300.0, y - 20.0);
+    sim.run(10.0, |_, _, _, _| {});
+    assert!((sim.pet.x - (x0 - 300.0)).abs() < 150.0, "woke and followed the pointer: {}", sim.pet.x);
+}

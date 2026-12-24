@@ -879,9 +879,9 @@ impl Farm {
     }
 
 
-    /// Runs the yard and its window. `area_at` gives the work area around a screen point,
-    /// `away` is how long the user has not touched the computer.
-    pub fn tick(&mut self, dt: f32, area_at: &dyn Fn(f32, f32) -> RECT, away: f32) {
+    /// Runs the yard and its window. `cursor` is the mouse pointer, `area_at` gives the work
+    /// area around a screen point, `away` is how long the user has not touched the computer.
+    pub fn tick(&mut self, dt: f32, cursor: (f32, f32), area_at: &dyn Fn(f32, f32) -> RECT, away: f32) {
         if !self.on || self.hidden {
             return;
         }
@@ -910,7 +910,7 @@ impl Farm {
         self.sim(dt, (h, day));
         for i in 0..self.birds.len() {
             if self.birds[i].out.is_some() {
-                self.roam(i, dt, area_at);
+                self.roam(i, dt, cursor, area_at);
             }
         }
         self.frame_t -= dt;
@@ -1250,7 +1250,7 @@ mod tests {
             f.sim(0.25, (hour, 1));
             for i in 0..f.birds.len() {
                 if f.birds[i].out.is_some() {
-                    f.roam(i, 0.25, &|_, _| SCREEN);
+                    f.roam(i, 0.25, (1800.0, 100.0), &|_, _| SCREEN);
                 }
             }
         }
@@ -1262,8 +1262,8 @@ mod tests {
         f.command(DOOR, &mut 0);
         run_out(&mut f, 300.0, 12);
         assert!(f.birds.iter().any(|b| b.out.is_some()), "someone went out");
-        for b in f.birds.iter().filter_map(|b| b.out.as_ref()) {
-            assert_eq!(b.y, SCREEN.bottom as f32, "walks on the floor");
+        for o in f.birds.iter().filter_map(|b| b.out.as_ref()) {
+            assert!(o.x >= 0.0 && o.x <= SCREEN.right as f32 && o.y > 0.0 && o.y <= SCREEN.bottom as f32, "stays on the screen");
         }
         f.command(DOOR, &mut 0);
         run_out(&mut f, 400.0, 12);
@@ -1276,11 +1276,16 @@ mod tests {
         f.pos = Some((200, SCREEN.bottom - f.cells.h * f.ps));
         f.lift(0, (1200.0, 300.0));
         f.let_go(0, (1200.0, 300.0));
-        run_out(&mut f, 5.0, 12);
+        run_out(&mut f, 0.5, 12);
         let o = f.birds[0].out.as_ref().expect("stays out");
-        assert_eq!(o.y, SCREEN.bottom as f32, "fell to the floor");
-        run_out(&mut f, 60.0, 12);
-        assert!(f.birds[0].out.is_some(), "a dragged bird stays out with the gate shut");
+        assert!(o.z == 0.0 && (o.y - 300.0).abs() < 120.0, "landed just under where it was let go, not on the floor");
+        let mut ys = Vec::new();
+        for _ in 0..60 {
+            run_out(&mut f, 1.0, 12);
+            ys.push(f.birds[0].out.as_ref().expect("a dragged bird stays out with the gate shut").y);
+        }
+        let (lo, hi) = ys.iter().fold((f32::MAX, f32::MIN), |(a, b), &y| (a.min(y), b.max(y)));
+        assert!(hi - lo > 40.0, "wanders up and down the screen, not along one line");
         let yard = f.anchor();
         let mid = ((yard.left + yard.right) as f32 / 2.0, (yard.bottom - 10) as f32);
         f.lift(0, (1200.0, 900.0));

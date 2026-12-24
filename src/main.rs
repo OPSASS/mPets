@@ -349,6 +349,7 @@ mod cmd {
     pub const GRAVE: u32 = 185;
     /// Makes the fish tank the pet.
     pub const TANK_PET: u32 = 186;
+    pub const FOLLOW: u32 = 197;
     pub const SKELETON: u32 = 179;
     pub const SUMMON: u32 = 20;
     pub const CHASE: u32 = 21;
@@ -886,6 +887,7 @@ impl App {
 
         let mut pet = Pet::new(cx, 0.0);
         pet.chase_enabled = cfg.chase;
+        pet.follow_cursor = cfg.follow;
         pet.steal_enabled = cfg.steal;
         pet.mischief_enabled = cfg.mischief;
         pet.human = cfg.human;
@@ -3983,6 +3985,7 @@ impl App {
         let roam = vec![
             Item::Cmd(cmd::ROAM, "Đi khắp màn hình", self.cfg.roam),
             Item::Cmd(cmd::CHASE, "Đuổi theo chuột", self.cfg.chase),
+            Item::Cmd(cmd::FOLLOW, "Mèo theo chuột", self.cfg.follow),
             Item::Cmd(cmd::STEAL, "Nghịch con trỏ chuột", self.cfg.steal),
             Item::Cmd(cmd::MISCHIEF_TOGGLE, "Nghịch cửa sổ app", self.cfg.mischief),
             Item::Cmd(cmd::NIGHT_TOGGLE, "Làm tối màn hình khi ngủ", self.cfg.night),
@@ -4180,6 +4183,11 @@ impl App {
             cmd::CHASE => {
                 self.cfg.chase = !self.cfg.chase;
                 self.pet.chase_enabled = self.cfg.chase;
+                self.save();
+            }
+            cmd::FOLLOW => {
+                self.cfg.follow = !self.cfg.follow;
+                self.pet.follow_cursor = self.cfg.follow;
                 self.save();
             }
             cmd::STEAL => {

@@ -287,11 +287,6 @@ impl Kind {
         self.colors.len()
     }
 
-    /// Wing color of a variety, or of its young.
-    pub fn wing(&self, variety: usize, young: bool) -> u32 {
-        if young { self.chick[1] } else { self.colors[variety % self.colors.len()][1] }
-    }
-
     /// The kind a hatching egg of this kind turns into: a hen's egg may give a rooster.
     pub fn male(&self) -> Option<usize> {
         (self.id == "hen").then(|| kind_index("rooster")).flatten()
@@ -299,23 +294,168 @@ impl Kind {
 
 }
 
-/// The three poses a bird is drawn in.
+/// The poses a bird is drawn in.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Pose {
     Stand,
+    /// Legs apart, mid stride.
     Step,
     Peck,
+    /// The back foot raised as it swings forward.
+    LiftBack,
+    /// The front foot raised.
+    LiftFront,
+    /// Its own wing raised over the back.
+    WingUp,
+    /// Its own wing lowered and spread.
+    WingDown,
 }
 
-/// A bird's picture in its three poses: opaque ARGB or 0, and the row of its eye.
+const POSES: usize = 7;
+
+impl Pose {
+    /// Frame of a four beat walk: stride, back foot up, stride, front foot up.
+    pub fn walk(phase: f32) -> Pose {
+        match beat(phase) {
+            0 => Pose::Step,
+            1 => Pose::LiftBack,
+            2 => Pose::Step,
+            _ => Pose::LiftFront,
+        }
+    }
+
+    /// Frame of a wing beat: up, level, down, level.
+    pub fn flap(phase: f32) -> Pose {
+        match beat(phase) {
+            0 => Pose::WingUp,
+            2 => Pose::WingDown,
+            _ => Pose::Stand,
+        }
+    }
+}
+
+/// Quarter of the cycle `phase` (radians) is in.
+fn beat(phase: f32) -> usize {
+    ((phase.rem_euclid(std::f32::consts::TAU) / std::f32::consts::TAU * 4.0) as usize).min(3)
+}
+
+/// Empty rows above the body, room for a raised wing.
+const TOP: i32 = 3;
+
+/// A bird's picture in each pose: opaque ARGB or 0. `h` is the height of the body; every
+/// frame has `TOP` more rows above it.
 #[derive(Clone)]
 pub struct Sprite {
     pub w: i32,
     pub h: i32,
-    px: [Vec<u32>; 3],
+    px: [Vec<u32>; POSES],
 }
 
 const EYE: u32 = 0xFF1A_1A26;
+
+/// Pixel grid of one frame being built, colors without alpha, 0 for empty.
+struct Grid {
+    w: i32,
+    h: i32,
+    px: Vec<u32>,
+}
+
+impl Grid {
+    fn get(&self, x: i32, y: i32) -> u32 {
+        if x < 0 || y < 0 || x >= self.w || y >= self.h { 0 } else { self.px[(y * self.w + x) as usize] }
+    }
+
+    fn set(&mut self, x: i32, y: i32, c: u32) {
+        if x >= 0 && y >= 0 && x < self.w && y < self.h {
+            self.px[(y * self.w + x) as usize] = c;
+        }
+    }
+
+    /// Rows at the bottom holding only feet, top row first.
+    fn leg_rows(&self, feet: u32) -> Vec<i32> {
+        let mut rows = Vec::new();
+        for y in (0..self.h).rev() {
+            let cells: Vec<u32> = (0..self.w).map(|x| self.get(x, y)).filter(|&c| c != 0).collect();
+            if cells.is_empty() && rows.is_empty() {
+                continue;
+            }
+            if cells.is_empty() || cells.iter().any(|&c| c != feet) {
+                break;
+            }
+            rows.push(y);
+        }
+        rows.reverse();
+        rows
+    }
+
+    /// Lifts one leg: its toes go up to the row above, a step forward (the art faces right).
+    fn lift_leg(&mut self, feet: u32, front: bool) {
+        let rows = self.leg_rows(feet);
+        if rows.len() < 2 {
+            return;
+        }
+        let top = rows[0];
+        let xs: Vec<i32> = (0..self.w).filter(|&x| self.get(x, top) == feet).collect();
+        let mid = xs.iter().sum::<i32>() as f32 / xs.len().max(1) as f32;
+        let mine = |x: i32| if front { x as f32 > mid } else { (x as f32) < mid };
+        let bottom = *rows.last().unwrap();
+        let toes: Vec<i32> = (0..self.w).filter(|&x| mine(x) && self.get(x, bottom) == feet).collect();
+        for &y in &rows {
+            for x in 0..self.w {
+                if mine(x) && self.get(x, y) == feet {
+                    self.set(x, y, 0);
+                }
+            }
+        }
+        for x in toes {
+            self.set(x + 1, bottom - 1, feet);
+        }
+    }
+
+    /// The wing: wing colored cells clear of the tail at the back.
+    fn wing(&self, wing: &[u32]) -> Vec<(i32, i32)> {
+        let back = (self.w as f32 * 0.28).ceil() as i32;
+        (0..self.h).flat_map(|y| (back..self.w).map(move |x| (x, y))).filter(|&(x, y)| wing.contains(&self.get(x, y))).collect()
+    }
+
+    /// Moves the wing up over the back (`up`) or down and back, filling where it was with body.
+    fn beat_wing(&mut self, wing: &[u32], body: u32, up: bool) {
+        let cells = self.wing(wing);
+        if cells.is_empty() {
+            return;
+        }
+        let colors: Vec<u32> = cells.iter().map(|&(x, y)| self.get(x, y)).collect();
+        let (x0, x1) = (cells.iter().map(|c| c.0).min().unwrap(), cells.iter().map(|c| c.0).max().unwrap());
+        let (y0, y1) = (cells.iter().map(|c| c.1).min().unwrap(), cells.iter().map(|c| c.1).max().unwrap());
+        for &(x, y) in &cells {
+            self.set(x, y, body);
+        }
+        let (main, dark) = (wing[0], wing[1]);
+        if up {
+            // Rooted along the top of the wing and swept up past the line of the back, the
+            // feather tips highest toward the tail. Eye, comb and beak stay in front of it.
+            let span = (x1 - x0).max(1);
+            let keep = |c: u32| c != 0 && c != body && c != dim(body, 0.84).max(1) && !wing.contains(&c);
+            let backs: Vec<i32> = ((x0 - 1)..x1).map(|x| (0..self.h).find(|&y| self.get(x, y) != 0).unwrap_or(y0).min(y0)).collect();
+            for (x, back) in ((x0 - 1)..x1).zip(backs) {
+                let tip = (back - 2 - (x1 - x) * 2 / span).max(y0 - (span + 2).min(6)).max(0);
+                for y in tip..=y0 {
+                    if !keep(self.get(x, y)) {
+                        self.set(x, y, if y <= tip + 1 { dark } else { main });
+                    }
+                }
+            }
+        } else {
+            // Lowered a row and swept back, the tips spread below the belly.
+            for (&(x, y), &c) in cells.iter().zip(&colors) {
+                self.set(x - 1, y + 1, c);
+            }
+            for x in (x0 - 2)..=(x0 - 1) {
+                self.set(x, y1 + 1, dark);
+            }
+        }
+    }
+}
 
 impl Sprite {
     /// Pictures of a bird of `kind`, a chick when `young`, with a dark outline.
@@ -335,17 +475,33 @@ impl Sprite {
         };
         let sw = arts.iter().flat_map(|a| a.iter().map(|r| r.len())).max().unwrap_or(1) as i32;
         let sh = arts[0].len() as i32;
-        let (pw, ph) = (sw + 2, sh + 2);
-        let px = arts.map(|art| {
-            let mut px = vec![0u32; (pw * ph) as usize];
+        let (pw, ph) = (sw + 2, sh + 2 + TOP);
+        let grid = |art: &[&str]| {
+            let mut g = Grid { w: pw, h: ph, px: vec![0; (pw * ph) as usize] };
             for (y, row) in art.iter().enumerate() {
                 for (x, ch) in row.bytes().enumerate() {
                     if let Some(c) = color(ch) {
-                        px[((y as i32 + 1) * pw + x as i32 + 1) as usize] = 0xFF00_0000 | c;
+                        g.set(x as i32 + 1, y as i32 + 1 + TOP, c.max(1));
                     }
                 }
             }
-            let body = px.clone();
+            g
+        };
+        let wing = [w.max(1), dim(w, 0.8).max(1)];
+        let stand = grid(arts[0]);
+        let mut frames = [stand.px.clone(), grid(arts[1]).px, grid(arts[2]).px, Vec::new(), Vec::new(), Vec::new(), Vec::new()];
+        for (i, front) in [(Pose::LiftBack, false), (Pose::LiftFront, true)] {
+            let mut g = Grid { px: stand.px.clone(), ..stand };
+            g.lift_leg(b.max(1), front);
+            frames[i as usize] = g.px;
+        }
+        for (i, up) in [(Pose::WingUp, true), (Pose::WingDown, false)] {
+            let mut g = Grid { px: stand.px.clone(), ..stand };
+            g.beat_wing(&wing, a.max(1), up);
+            frames[i as usize] = g.px;
+        }
+        let px = frames.map(|body| {
+            let mut px: Vec<u32> = body.iter().map(|&c| if c == 0 { 0 } else { 0xFF00_0000 | c }).collect();
             let edge = 0xFF00_0000 | mix(dim(a, 0.3), 0x2B2233, 0.5);
             for y in 0..ph {
                 for x in 0..pw {
@@ -360,17 +516,18 @@ impl Sprite {
             }
             px
         });
-        Sprite { w: pw, h: ph, px }
+        Sprite { w: pw, h: ph - TOP, px }
     }
 
-    /// Draws pose `pose` with its feet at (`cx`, `feet`), facing right when `face` > 0. Rows from
-    /// `clip` down are left out (under water). `belly_up` turns it over; `tint` is laid over it.
+    /// Draws pose `pose` with its feet at (`cx`, `feet`), facing right when `face` > 0. Body rows
+    /// from `clip` down are left out (under water). `belly_up` turns it over; `tint` is laid over it.
     #[allow(clippy::too_many_arguments)]
     pub fn draw(&self, out: &mut Cells, cx: f32, feet: f32, face: f32, pose: Pose, clip: i32, belly_up: bool, tint: (u32, f32)) {
         let px = &self.px[pose as usize];
-        let (x0, y0) = ((cx - self.w as f32 / 2.0).round() as i32, feet.round() as i32 - self.h + 1);
-        for sy in 0..self.h.min(clip) {
-            let row = if belly_up { self.h - 1 - sy } else { sy };
+        let full = self.h + TOP;
+        let (x0, y0) = ((cx - self.w as f32 / 2.0).round() as i32, feet.round() as i32 - full + 1);
+        for sy in 0..full.min(clip + TOP) {
+            let row = if belly_up { full - 1 - sy } else { sy };
             for sx in 0..self.w {
                 let c = px[(row * self.w + sx) as usize];
                 if c != 0 {
@@ -384,7 +541,8 @@ impl Sprite {
     /// Row of the bottom of the body, above the legs: where the water line is while it swims.
     pub fn waterline(&self) -> i32 {
         let px = &self.px[0];
-        (0..self.h).rev().find(|&y| (0..self.w).filter(|&x| px[(y * self.w + x) as usize] != 0).count() as i32 > self.w / 3).unwrap_or(self.h) - 1
+        let full = self.h + TOP;
+        (0..full).rev().find(|&y| (0..self.w).filter(|&x| px[(y * self.w + x) as usize] != 0).count() as i32 > self.w / 3).unwrap_or(full) - 1 - TOP
     }
 }
 
