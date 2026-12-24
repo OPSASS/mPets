@@ -1602,3 +1602,16 @@ fn an_ordered_dance_without_music_ends_by_itself() {
     assert!(s.states.contains(&State::Dancing));
     s.finished();
 }
+
+#[test]
+fn cat_cursor_mode_reaches_only_for_a_cat() {
+    let mut sim = Sim::new(false);
+    sim.pet.follow_cursor = true;
+    sim.pet.species = Species::Cat;
+    assert!(sim.pet.reaching());
+    sim.pet.species = Species::Dog;
+    assert!(!sim.pet.reaching());
+    sim.pet.species = Species::Cat;
+    sim.pet.follow_cursor = false;
+    assert!(!sim.pet.reaching());
+}

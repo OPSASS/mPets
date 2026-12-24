@@ -1204,9 +1204,12 @@ impl Tank {
                 o.shown = shown;
                 let mut c = Cells::new(w, h);
                 let (wag, gray) = if f.dead { (0.0, 0.6) } else { (if dry { 2.5 } else { 0.4 }, if old { 0.3 } else { 0.0 }) };
-                // A walker's body rocks a little with each step.
-                let step = if walking && f.phase.sin() > 0.0 { -1.0 } else { 0.0 };
-                f.sprite.draw(&mut c, w as f32 / 2.0, 6.0 + step + f.sprite.h as f32 / 2.0, f.face, f.phase, wag, f.dead, (0x8A8F98, gray));
+                let cy = 6.0 + f.sprite.h as f32 / 2.0;
+                if walking {
+                    f.sprite.draw_walking(&mut c, w as f32 / 2.0, cy, f.face, f.phase, wag, (0x8A8F98, gray));
+                } else {
+                    f.sprite.draw(&mut c, w as f32 / 2.0, cy, f.face, f.phase, wag, f.dead, (0x8A8F98, gray));
+                }
                 if dry && !f.dead {
                     // Time left, as a bar that turns from blue to red.
                     let (len, part) = (w - 4, o.left / OUT_LIFE);

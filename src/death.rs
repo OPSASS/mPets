@@ -92,7 +92,7 @@ impl App {
         let world = &self.world;
         let area_at = |x: f32, y: f32| world.monitor_at(x as i32, y as i32).map_or_else(win::work_area, |m| m.work);
         self.tank.tick(dt, cursor, &area_at, idle);
-        self.farm.tick(dt, &area_at, idle);
+        self.farm.tick(dt, cursor, &area_at, idle);
         self.graves.tick(dt, cursor, &area_at);
         // Droppings of the birds outside join the pets' on the screen, a few at most.
         for (x, y) in self.farm.screen_poop.drain(..) {

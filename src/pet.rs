@@ -580,6 +580,8 @@ pub struct Pet {
     pending_poop: bool,
     user_idle: f32,
     pub chase_enabled: bool,
+    /// A cat keeps to the mouse pointer: runs after it and naps beside it when it rests.
+    pub follow_cursor: bool,
     pub steal_enabled: bool,
     /// Asks the app to rescan windows now (e.g. its ground just vanished).
     pub want_refresh: bool,
@@ -824,6 +826,7 @@ impl Pet {
             pending_poop: false,
             user_idle: 0.0,
             chase_enabled: true,
+            follow_cursor: false,
             steal_enabled: true,
             want_refresh: false,
             half_w: 30.0,
@@ -5136,6 +5139,11 @@ impl Pet {
         self.y = ty;
         self.roam_ground();
         self.roam_yaw = None;
+    }
+
+    /// Cat cursor mode is on and the pet is a cat: a cat's arm reaches for the pointer.
+    pub fn reaching(&self) -> bool {
+        self.follow_cursor && !self.human && self.species == Species::Cat
     }
 
     fn follow_path(&mut self, dt: f32) {

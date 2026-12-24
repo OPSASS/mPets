@@ -1,18 +1,40 @@
 use super::birds::Pose;
 use super::*;
 
-/// Downward pull on a dropped bird, pixels per second squared.
+/// Downward pull on a dropped or hopping bird, pixels per second squared.
 const GRAVITY: f32 = 1800.0;
 /// Hunger that sends a bird outside back to the yard to eat.
 const GO_EAT: f32 = 75.0;
+/// How near the mouse pointer has to be for a bird outside to come and look at it, pixels.
+const CURIOUS_REACH: f32 = 700.0;
 
-/// A bird out of the yard, walking along the bottom of the screen. Positions are screen pixels,
-/// `y` being its feet.
+/// A curved walk from `a` to `b` bending through `c`, `t` from 0 to 1 over `len` pixels.
+#[derive(Clone, Copy)]
+struct Path {
+    a: (f32, f32),
+    c: (f32, f32),
+    b: (f32, f32),
+    t: f32,
+    len: f32,
+}
+
+impl Path {
+    fn at(&self, t: f32) -> (f32, f32) {
+        let u = 1.0 - t;
+        (u * u * self.a.0 + 2.0 * u * t * self.c.0 + t * t * self.b.0, u * u * self.a.1 + 2.0 * u * t * self.c.1 + t * t * self.b.1)
+    }
+}
+
+/// A bird out of the yard, wandering anywhere on the screen as seen from above. Positions are
+/// screen pixels, (`x`, `y`) being the spot under its feet and `z` its height above it.
 pub(super) struct Out {
     pub x: f32,
     pub y: f32,
-    vy: f32,
-    goal: f32,
+    pub z: f32,
+    vz: f32,
+    path: Option<Path>,
+    /// Walking up to the mouse pointer to look at it.
+    curious: bool,
     /// Held up by the mouse.
     pub held: bool,
     /// Went out through the open gate: it comes back when the gate shuts.
@@ -22,7 +44,20 @@ pub(super) struct Out {
 
 impl Out {
     fn new(x: f32, y: f32, by_gate: bool) -> Out {
-        Out { x, y, vy: 0.0, goal: x, held: false, by_gate, win: None }
+        Out { x, y, z: 0.0, vz: 0.0, path: None, curious: false, held: false, by_gate, win: None }
+    }
+
+    /// Sets off on a gently bent path to (`tx`, `ty`), the bend picked by `bend` in -1..1.
+    fn head_for(&mut self, tx: f32, ty: f32, bend: f32) {
+        let (dx, dy) = (tx - self.x, ty - self.y);
+        let len = (dx * dx + dy * dy).sqrt();
+        if len < 3.0 {
+            self.path = None;
+            return;
+        }
+        let k = bend * 0.3;
+        let c = (self.x + dx * 0.5 - dy * k, self.y + dy * 0.5 + dx * k);
+        self.path = Some(Path { a: (self.x, self.y), c, b: (tx, ty), t: 0.0, len: len * 1.08 });
     }
 }
 
@@ -99,8 +134,11 @@ impl Farm {
     pub(super) fn hold_at(&mut self, i: usize, c: (f32, f32)) {
         let h = self.birds[i].sprite.h as f32 * self.ps as f32;
         if let Some(o) = &mut self.birds[i].out {
-            (o.x, o.y) = (c.0, c.1 + h * 0.5);
-            o.vy = 0.0;
+            // It hangs under the pointer and drops onto the spot a little below when let go.
+            let drop = h * 0.6;
+            (o.x, o.y, o.z) = (c.0, c.1 + h * 0.5 + drop, drop);
+            o.vz = 0.0;
+            o.path = None;
         }
     }
 
@@ -116,7 +154,7 @@ impl Farm {
         b.left = 1.0;
         if let Some(o) = &mut b.out {
             o.held = false;
-            o.goal = o.x;
+            o.curious = false;
         }
         self.sounds.push(if b.grown() { b.info().sound } else { Sfx::Peep });
     }
@@ -132,64 +170,113 @@ impl Farm {
         }
     }
 
-    /// Bird `i` outside: falls when dropped, wanders along the floor, or walks back to the gate
-    /// at night, when hungry, or when the gate it left by is shut.
-    pub(super) fn roam(&mut self, i: usize, dt: f32, area_at: &dyn Fn(f32, f32) -> RECT) {
+    /// Bird `i` outside: drops to the ground when let go, then wanders the screen on foot or
+    /// at a flapping run, pecks, rests, comes to look at the mouse pointer now and then, and
+    /// walks back to the gate at night, when hungry, or when the gate it left by is shut.
+    pub(super) fn roam(&mut self, i: usize, dt: f32, cursor: (f32, f32), area_at: &dyn Fn(f32, f32) -> RECT) {
         let gate = self.gate_screen();
         let ps = self.ps as f32;
         let (night, open) = (self.night, self.door_open);
-        let roll = self.rng.range(0.0, 1.0);
-        let pick = self.rng.range(-1.0, 1.0);
-        let wait = self.rng.range(1.5, 5.0);
+        let (roll, bend, wait) = (self.rng.range(0.0, 1.0), self.rng.range(-1.0, 1.0), self.rng.range(1.5, 5.0));
+        let spot = (self.rng.range(-1.0, 1.0), self.rng.range(-1.0, 1.0));
         let b = &mut self.birds[i];
-        let speed = b.info().speed * ps * if b.grown() { 1.6 } else { 1.1 };
+        let walk = b.info().speed * ps * if b.grown() { 2.4 } else { 1.7 };
+        let (sw, sh) = (b.sprite.w as f32 * ps, b.sprite.h as f32 * ps);
         let Some(o) = &mut b.out else { return };
         if o.held {
             b.phase = (b.phase + dt * 12.0) % std::f32::consts::TAU;
             return;
         }
-        let area = area_at(o.x, o.y - 1.0);
-        let floor = area.bottom as f32;
-        if o.y < floor {
-            o.vy += GRAVITY * dt;
-            o.y = (o.y + o.vy * dt).min(floor);
-            if o.y >= floor {
-                o.vy = 0.0;
+        if o.z > 0.0 || o.vz != 0.0 {
+            o.vz += GRAVITY * dt;
+            o.z -= o.vz * dt;
+            if o.z <= 0.0 {
+                (o.z, o.vz) = (0.0, 0.0);
+            } else {
+                b.doing = Doing::Flap;
+                b.phase = (b.phase + dt * 14.0) % std::f32::consts::TAU;
+                return;
             }
-            return;
+            if b.doing == Doing::Flap {
+                b.doing = Doing::Rest;
+                b.left = 0.6;
+            }
         }
-        o.y = floor;
+        let area = area_at(o.x, o.y - 1.0);
+        let (l, r) = (area.left as f32 + sw * 0.5, area.right as f32 - sw * 0.5);
+        let (t, btm) = (area.top as f32 + sh, area.bottom as f32);
+        (o.x, o.y) = (o.x.clamp(l, r.max(l)), o.y.clamp(t, btm.max(t)));
         let home = b.dead || night || b.hunger > GO_EAT || (o.by_gate && !open);
+        let door = ((gate.0 + 4.0 * ps).clamp(l, r.max(l)), gate.1.clamp(t, btm.max(t)));
         b.left -= dt;
         if home {
-            o.goal = gate.0 + 4.0 * ps;
-            b.doing = Doing::Walk;
-        } else if b.left <= 0.0 && !(b.doing == Doing::Walk && (o.goal - o.x).abs() > 2.0) {
-            b.doing = if roll < 0.45 { Doing::Walk } else if roll < 0.75 { Doing::Peck } else { Doing::Rest };
-            b.left = wait;
-            if b.doing == Doing::Walk {
-                let (l, r) = (area.left as f32 + 30.0, area.right as f32 - 30.0);
-                o.goal = (o.x + pick * 90.0 * ps).clamp(l, r.max(l));
-            }
-        }
-        let d = o.goal - o.x;
-        if b.doing == Doing::Walk && d.abs() > 1.0 {
-            let step = (speed * dt).min(d.abs());
-            o.x += d.signum() * step;
-            b.face = d.signum();
-            b.phase = (b.phase + dt * speed / ps * 0.9) % std::f32::consts::TAU;
-        } else if b.doing == Doing::Walk {
-            b.doing = Doing::Rest;
-            if home {
+            if (o.x - door.0).hypot(o.y - door.1) < 4.0 {
                 let at = self.gate_cell();
                 self.enter(i, at);
                 return;
             }
+            if o.path.is_none_or(|p| (p.b.0 - door.0).abs() > 1.0 || (p.b.1 - door.1).abs() > 1.0) {
+                o.head_for(door.0, door.1, bend * 0.5);
+            }
+            o.curious = false;
+            b.doing = Doing::Walk;
+        } else if b.left <= 0.0 && o.path.is_none() {
+            o.curious = false;
+            let gap = (cursor.0 - o.x).hypot(cursor.1 - o.y);
+            let wants_look = gap < CURIOUS_REACH && gap > 60.0 && roll < 0.18;
+            b.doing = if wants_look || roll < 0.5 {
+                Doing::Walk
+            } else if roll < 0.62 {
+                Doing::Flap
+            } else if roll < 0.85 {
+                Doing::Peck
+            } else {
+                Doing::Rest
+            };
+            b.left = wait;
+            if wants_look {
+                // Stops just beside the pointer, facing it.
+                let side = if cursor.0 > o.x { -1.0 } else { 1.0 };
+                o.head_for((cursor.0 + side * sw * 0.6).clamp(l, r.max(l)), (cursor.1 + sh * 0.5).clamp(t, btm.max(t)), bend);
+                o.curious = true;
+            } else if matches!(b.doing, Doing::Walk | Doing::Flap) {
+                let reach = if b.doing == Doing::Flap { 420.0 } else { 260.0 } * ps / 3.0;
+                let to = ((o.x + spot.0 * reach).clamp(l, r.max(l)), (o.y + spot.1 * reach * 0.7).clamp(t, btm.max(t)));
+                o.head_for(to.0, to.1, bend);
+            }
+        }
+        let running = b.doing == Doing::Flap;
+        if let Some(mut p) = o.path {
+            let speed = if running { walk * 2.6 } else { walk };
+            p.t = (p.t + speed * dt / p.len).min(1.0);
+            let (nx, ny) = p.at(p.t);
+            if (nx - o.x).abs() > 0.05 {
+                b.face = (nx - o.x).signum();
+            }
+            (o.x, o.y) = (nx, ny);
+            b.phase = (b.phase + dt * speed / ps * 0.9) % std::f32::consts::TAU;
+            o.path = (p.t < 1.0).then_some(p);
+            if o.path.is_none() {
+                if o.curious {
+                    b.face = if cursor.0 > o.x { 1.0 } else { -1.0 };
+                    b.doing = Doing::Peck;
+                    b.left = 2.0;
+                    o.curious = false;
+                    self.sounds.push(if b.grown() { b.info().sound } else { Sfx::Peep });
+                    return;
+                }
+                if !home {
+                    b.doing = Doing::Rest;
+                    b.left = b.left.min(1.5);
+                }
+            }
+        } else if matches!(b.doing, Doing::Walk | Doing::Flap) && !home {
+            b.doing = Doing::Rest;
         }
         if b.doing == Doing::Peck {
             b.phase = (b.phase + dt * 5.0) % std::f32::consts::TAU;
         }
-        if !night && self.rng.chance(dt / 600.0) {
+        if !night && self.rng.chance(dt / if running { 40.0 } else { 600.0 }) {
             self.sounds.push(if b.grown() { b.info().sound } else { Sfx::Peep });
         }
     }
@@ -197,9 +284,9 @@ impl Farm {
     /// A click on a bird outside: it hops and squawks.
     pub(super) fn hop(&mut self, i: usize) {
         let b = &mut self.birds[i];
-        if let Some(o) = b.out.as_mut().filter(|o| !o.held) {
-            o.y -= 1.0;
-            o.vy = -380.0;
+        if let Some(o) = b.out.as_mut().filter(|o| !o.held && o.z == 0.0) {
+            o.z = 0.1;
+            o.vz = -380.0;
             self.sounds.push(if b.grown() { b.info().sound } else { Sfx::Peep });
         }
     }
@@ -210,26 +297,22 @@ impl Farm {
         for b in &mut self.birds {
             let Some(o) = &mut b.out else { continue };
             let s = &b.sprite;
-            let mut c = Cells::new(s.w + 6, s.h + 4);
-            let pose = match b.doing {
-                Doing::Walk | Doing::Flap if b.phase.sin() > 0.0 => Pose::Step,
-                Doing::Peck if b.phase.sin() > 0.3 => Pose::Peck,
-                _ => Pose::Stand,
+            let mut c = Cells::new(s.w + 6, s.h + 7);
+            let pose = if o.held || o.z > 0.0 {
+                Pose::flap(b.phase)
+            } else {
+                match b.doing {
+                    Doing::Flap => Pose::flap(b.phase * 2.0),
+                    Doing::Walk => Pose::walk(b.phase),
+                    Doing::Peck if b.phase.sin() > 0.3 => Pose::Peck,
+                    _ => Pose::Stand,
+                }
             };
             let (feet, cx) = ((c.h - 2) as f32, c.w as f32 / 2.0);
             s.draw(&mut c, cx, feet, b.face, pose, s.h, b.dead, (0, 0.0));
-            if o.held {
-                // Wings flapping while it dangles.
-                let up = if b.phase.sin() > 0.0 { 2.0 } else { 0.0 };
-                let wing = KINDS[b.kind].wing(b.variety as usize, b.growth < 0.5);
-                let (x, y) = (cx - b.face, feet - s.h as f32 * 0.55 - up);
-                for (dx, dy) in [(0, 0), (-1, 0), (1, 0), (-1, -1), (-2, -1), (0, -1), (-2, -2), (-3, -2)] {
-                    c.set((x + dx as f32 * b.face) as i32, (y + dy as f32) as i32, wing);
-                }
-            }
             let w = o.win.get_or_insert_with(|| PetWindow::create(WinKind::Pet));
             c.paint(w, ps);
-            let (wx, wy) = (o.x as i32 - c.w * ps / 2, o.y as i32 - (c.h - 1) * ps);
+            let (wx, wy) = (o.x as i32 - c.w * ps / 2, (o.y - o.z) as i32 - (c.h - 1) * ps);
             w.present(wx, wy);
         }
     }

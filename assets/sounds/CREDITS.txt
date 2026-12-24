@@ -71,13 +71,12 @@ jingle_1.wav             #0585 Bells of Santa Claus #1
 jingle_loop.wav          #0585 Bells of Santa Claus #1
 sea_loop.wav             #0266 Sea: Waves
 birds_loop.wav           #1906 Birds waking #4
+hen_cluck_1..3.wav       #0453 Annoyed Hen
+rooster_crow.wav         #0283 Rooster Song
+duck_quack_1..3.wav      #0276 Ducks
+goose_honk.wav           #0276 Ducks (pitched down)
 
 Made for MPets by synthesis (no recordings used; same license as MPets itself):
 man_/woman_talk_*, sing_*, giggle_*, sob_*, rant_*, woman_hum_*, woman_sigh_*,
 woman_yawn_*, woman_ouch_1, man_startle_1, dizzy_*, man_/woman_retch_*, hack_*
 
-Made for MPets by synthesis (no recording, public domain):
-cluck.wav                a hen clucking
-quack.wav                a duck quacking (also a goose honk, played faster)
-crow.wav                 a rooster crowing
-peep.wav                 a chick peeping
