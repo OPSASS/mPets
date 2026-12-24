@@ -175,6 +175,53 @@ impl App {
         self.bubble = Some(BubbleMenu::open_dock(self.farm.panel(level, self.pet.needs.coins), thing, area, self.win.dpi_scale()));
     }
 
+    /// Asks for a name for the fish or bird just bought, with a suggested one filled in.
+    fn name_bubble(&mut self) {
+        let (thing, name) = match (&self.farm.bought, &self.tank.bought) {
+            (Some(n), _) => (self.farm.anchor(), n.clone()),
+            (None, Some(n)) => (self.tank.anchor(aquarium::LEVEL0), n.clone()),
+            _ => return,
+        };
+        self.bubble = None;
+        let at = ((thing.left + thing.right) as f32 / 2.0, thing.top as f32);
+        let area = self.world.monitor_at(at.0 as i32, at.1 as i32).map_or_else(win::work_area, |m| m.work);
+        let bar = bubble::Bar { hint: Some("Đặt tên"), info: String::new(), tap: None, name: true, buttons: vec![(cmd::NAME_OK, bubble::ICON_CHECK, 0xFF3F_9E52)] };
+        let dice = BubbleItem { id: cmd::NAME_DICE, icon: Icon::Rows(bubble::ICON_DICE), enabled: true, color: 0xFFFF_B703 };
+        let mut menu = BubbleMenu::open(vec![dice], Vec::new(), Some(bar), at, (0.0, 0.0), area, self.win.dpi_scale());
+        menu.text = name;
+        menu.set_tips(|id| self.bubble_tip(id));
+        self.bubble = Some(menu);
+    }
+
+    /// Gives the animal being named the typed name; an empty field keeps the suggested one.
+    pub(crate) fn keep_name(&mut self, typed: &str) {
+        let typed = typed.trim();
+        if let Some(old) = self.farm.bought.take() {
+            if !typed.is_empty() {
+                self.farm.rename(&old, typed);
+            }
+        } else if let Some(old) = self.tank.bought.take() {
+            if !typed.is_empty() {
+                self.tank.rename(&old, typed);
+            }
+        }
+        self.save();
+    }
+
+    /// Renames the animal being named to another suggestion and asks again.
+    pub(crate) fn roll_name(&mut self) {
+        if let Some(old) = self.farm.bought.clone() {
+            let new = self.farm.suggest_name(&old);
+            self.farm.rename(&old, &new);
+            self.farm.bought = Some(new);
+        } else if let Some(old) = self.tank.bought.clone() {
+            let new = self.tank.suggest_name(&old);
+            self.tank.rename(&old, &new);
+            self.tank.bought = Some(new);
+        }
+        self.name_bubble();
+    }
+
     /// Opens the bubbles of the grave chosen last.
     pub(crate) fn grave_bubble(&mut self) {
         if !self.graves.list.is_empty() {
@@ -195,17 +242,25 @@ impl App {
                 return true;
             }
             farm::FIRST..=farm::LAST => {
+                self.farm.bought = None;
                 self.farm.command(id, &mut self.pet.needs.coins);
                 if id == farm::CLEAN {
                     self.props.poops.clear();
                 }
-                if let Some(level) = farm::Farm::level_after(id) {
+                if self.farm.bought.is_some() {
+                    self.tank.bought = None;
+                    self.name_bubble();
+                } else if let Some(level) = farm::Farm::level_after(id) {
                     self.farm_bubble(level);
                 }
             }
             aquarium::FIRST..=aquarium::LAST => {
+                self.tank.bought = None;
                 self.tank.command(id, &mut self.pet.needs.coins);
-                if let Some(level) = aquarium::Tank::level_after(id) {
+                if self.tank.bought.is_some() {
+                    self.farm.bought = None;
+                    self.name_bubble();
+                } else if let Some(level) = aquarium::Tank::level_after(id) {
                     self.tank_bubble(level);
                 }
             }

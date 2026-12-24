@@ -932,10 +932,11 @@ impl App {
                     hint: Some("Mã PIN hoặc mã phòng"),
                     info: String::new(),
                     tap: None,
+                    name: false,
                     buttons: vec![(LAN_QUICK, bubble::ICON_JOIN, 0xFF5A_A9E6), (LAN_CREATE, bubble::ICON_CREATE, 0xFF3F_9E52)],
                 }
             }
-            Some(lan) if lan.me == 0 => Bar { hint: None, info: "Đang vào phòng".into(), tap: None, buttons: vec![(LAN_LEAVE, bubble::ICON_LEAVE, 0xFFFF_4D6D)] },
+            Some(lan) if lan.me == 0 => Bar { hint: None, info: "Đang vào phòng".into(), tap: None, name: false, buttons: vec![(LAN_LEAVE, bubble::ICON_LEAVE, 0xFFFF_4D6D)] },
             Some(lan) => {
                 // The PIN box keeps showing the room's PIN; clicking it opens the room menu.
                 let pin = lan.pin.clone().or_else(|| self.net.room_pin.clone()).unwrap_or_default();
@@ -944,7 +945,7 @@ impl App {
                     Some(code) => format!("{code} {pin}  {}/{}", lan.members.len(), lan::MAX_PETS),
                     None => format!("PIN {pin}  {}/{}", lan.members.len(), lan::MAX_PETS),
                 };
-                Bar { hint: None, info, tap: Some(LAN_MENU), buttons: vec![steer, (LAN_LEAVE, bubble::ICON_LEAVE, 0xFFFF_4D6D)] }
+                Bar { hint: None, info, tap: Some(LAN_MENU), name: false, buttons: vec![steer, (LAN_LEAVE, bubble::ICON_LEAVE, 0xFFFF_4D6D)] }
             }
         }
     }
@@ -1143,7 +1144,7 @@ impl App {
     pub(crate) fn friend_bar(&self) -> Option<Bar> {
         let lan = self.net.lan.as_ref()?;
         let many = lan.members.len() > 2;
-        Some(Bar { hint: None, info: format!("Với: {}", lan.name_of(self.net.target)), tap: many.then_some(cmd::GROUP_FRIEND), buttons: Vec::new() })
+        Some(Bar { hint: None, info: format!("Với: {}", lan.name_of(self.net.target)), tap: many.then_some(cmd::GROUP_FRIEND), name: false, buttons: Vec::new() })
     }
 
     /// Mouse or keys on the gamepad that steers another member's pet.

@@ -285,6 +285,8 @@ mod cmd {
     pub const LASER: u32 = 129;
     pub const BROOM: u32 = 140;
     pub const SWEEP_POOP: u32 = 187;
+    pub const NAME_OK: u32 = 188;
+    pub const NAME_DICE: u32 = 189;
     pub const COVER: u32 = 146;
     pub const FLOWERS: u32 = 147;
     pub const THROW_POOP: u32 = 148;
@@ -2136,17 +2138,28 @@ impl App {
                 let chosen = self.bubble.as_mut().and_then(|b| b.click(c));
                 match chosen {
                     Some(net::LAN_QUICK) => self.quick_join(&typed),
+                    Some(cmd::NAME_OK) => self.keep_name(&typed),
+                    Some(cmd::NAME_DICE) => self.roll_name(),
                     Some(id) => self.act(id),
                     None => {}
                 }
             }
             EvKind::Char(_) if on_bubble => {
                 let typed = self.bubble.as_ref().map(|b| b.text.clone()).unwrap_or_default();
-                if self.bubble.as_mut().and_then(|b| b.key(ev.kind)) == Some(net::LAN_QUICK) {
-                    if let Some(b) = &mut self.bubble {
-                        b.close();
+                match self.bubble.as_mut().and_then(|b| b.key(ev.kind)) {
+                    Some(net::LAN_QUICK) => {
+                        if let Some(b) = &mut self.bubble {
+                            b.close();
+                        }
+                        self.quick_join(&typed);
                     }
-                    self.quick_join(&typed);
+                    Some(cmd::NAME_OK) => {
+                        if let Some(b) = &mut self.bubble {
+                            b.close();
+                        }
+                        self.keep_name(&typed);
+                    }
+                    _ => {}
                 }
             }
             EvKind::RUp | EvKind::Deactivate | EvKind::Escape if on_bubble => {
@@ -3622,6 +3635,8 @@ impl App {
             cmd::FEED => "Cho ăn",
             cmd::BATH => "Tắm rửa",
             cmd::BROOM => "Quét dọn",
+            cmd::NAME_OK => return "Giữ tên này".into(),
+            cmd::NAME_DICE => return "Gợi ý tên khác".into(),
             cmd::SWEEP_POOP => return format!("Dọn {} bãi phân trên màn hình", self.props.poops.len()),
             cmd::SLEEP => "Đi ngủ",
             cmd::PRAISE => "Khen pet",

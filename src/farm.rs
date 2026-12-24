@@ -197,6 +197,8 @@ pub enum Ui {
 /// The poultry yard: hens, roosters, ducks, geese and quails with a coop and a pond.
 pub struct Farm {
     pub on: bool,
+    /// Name given to the animal just bought, until the user keeps it or picks another.
+    pub bought: Option<String>,
     birds: Vec<Bird>,
     eggs: Vec<Egg>,
     grain: Vec<(f32, f32)>,
@@ -282,6 +284,7 @@ impl Farm {
             hidden: false,
             speed: std::env::var("MPETS_FAST").ok().and_then(|v| v.parse().ok()).unwrap_or(1.0),
             rng: Rng::new(),
+            bought: None,
             music: None,
             dance: None,
             notes: Vec::new(),
@@ -486,9 +489,22 @@ impl Farm {
         b.left = 0.5;
     }
 
+    /// A name from the list that no bird has, other than `not`.
+    pub fn suggest_name(&mut self, not: &str) -> String {
+        let free: Vec<&str> = NAMES.iter().filter(|n| **n != not && !self.birds.iter().any(|b| b.name == **n)).copied().collect();
+        if free.is_empty() { format!("Bé {}", self.birds.len() + 1) } else { free[(self.rng.next_u64() % free.len() as u64) as usize].to_string() }
+    }
+
+    /// Renames the bird called `old`; false when none is.
+    pub fn rename(&mut self, old: &str, new: &str) -> bool {
+        let Some(b) = self.birds.iter_mut().find(|b| b.name == old) else { return false };
+        b.name = new.to_string();
+        self.changed = true;
+        true
+    }
+
     fn add_bird(&mut self, kind: usize, growth: f32) -> usize {
-        let free: Vec<&str> = NAMES.iter().filter(|n| !self.birds.iter().any(|b| b.name == **n)).copied().collect();
-        let name = if free.is_empty() { format!("Bé {}", self.birds.len() + 1) } else { free[(self.rng.next_u64() % free.len() as u64) as usize].to_string() };
+        let name = self.suggest_name("");
         let variety = (self.rng.next_u64() % KINDS[kind].varieties() as u64) as u8;
         self.birds.push(Bird::new(kind, variety, name, growth));
         let i = self.birds.len() - 1;
@@ -1075,6 +1091,7 @@ impl Farm {
                 if self.birds.len() < MAX_BIRDS && *coins >= price {
                     *coins -= price;
                     let i = self.add_bird(kind, 1.0);
+                    self.bought = Some(self.birds[i].name.clone());
                     self.startle(i);
                     self.sounds.push(Sfx::Coin);
                 }
