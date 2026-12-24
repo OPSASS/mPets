@@ -386,7 +386,8 @@ impl Ui {
     }
 
     fn center(&self, s: &str, (x, y, w, h): Rect, font: HFONT, color: u32) {
-        let (tw, th) = win::measure_text(self.dib.dc(), font, s, w);
+        // Measured on one line: a label a little wider than its button (as on a Mac) must not wrap.
+        let (tw, th) = win::measure_text(self.dib.dc(), font, s, 1000);
         self.text(s, (x + (w - tw) / 2, y + (h - th) / 2, tw + 2, th), font, color);
     }
 

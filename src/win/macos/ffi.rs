@@ -66,6 +66,23 @@ unsafe impl Encode for CGSize {
 unsafe impl RefEncode for CGSize {
     const ENCODING_REF: Encoding = Encoding::Pointer(&Self::ENCODING);
 }
+/// A run of UTF-16 units in a text, as the text input system passes it.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct NSRange {
+    pub location: usize,
+    pub length: usize,
+}
+
+/// `NSNotFound`: no such position.
+pub const NS_NOT_FOUND: usize = isize::MAX as usize;
+
+unsafe impl Encode for NSRange {
+    const ENCODING: Encoding = Encoding::Struct("_NSRange", &[usize::ENCODING, usize::ENCODING]);
+}
+unsafe impl RefEncode for NSRange {
+    const ENCODING_REF: Encoding = Encoding::Pointer(&Self::ENCODING);
+}
 unsafe impl Encode for CGRect {
     const ENCODING: Encoding = Encoding::Struct("CGRect", &[CGPoint::ENCODING, CGSize::ENCODING]);
 }

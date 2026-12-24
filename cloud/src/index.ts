@@ -343,7 +343,32 @@ export class Room extends DurableObject<Env> {
 }
 
 /** The list of public rooms: `code FIELD name FIELD kind FIELD count` records, newest first. */
+/** Downloads counted from the web page, one per button. */
+const DOWNLOADS = ["win", "arm", "intel", "drive"] as const;
+type Download = (typeof DOWNLOADS)[number];
+
 export class Lobby extends DurableObject<Env> {
+  /** Counts a download of `kind` unless `who` (a hashed address) already counted one today. */
+  async hit(kind: Download, who: string): Promise<void> {
+    const day = new Date().toISOString().slice(0, 10);
+    if ((await this.ctx.storage.get<string>("seen-day")) !== day) {
+      const old = await this.ctx.storage.list({ prefix: "s:" });
+      for (let keys = [...old.keys()]; keys.length; keys = keys.slice(128)) await this.ctx.storage.delete(keys.slice(0, 128));
+      await this.ctx.storage.put("seen-day", day);
+    }
+    const seen = `s:${who}:${kind}`;
+    if (await this.ctx.storage.get(seen)) return;
+    await this.ctx.storage.put(seen, 1);
+    await this.ctx.storage.put(`d:${kind}`, ((await this.ctx.storage.get<number>(`d:${kind}`)) ?? 0) + 1);
+  }
+
+  async downloads(): Promise<Record<Download | "total", number>> {
+    const got = await this.ctx.storage.get<number>(DOWNLOADS.map((k) => `d:${k}`));
+    const out = Object.fromEntries(DOWNLOADS.map((k) => [k, got.get(`d:${k}`) ?? 0])) as Record<Download | "total", number>;
+    out.total = DOWNLOADS.reduce((n, k) => n + out[k], 0);
+    return out;
+  }
+
   async put(code: string, name: string, kind: string, count: number): Promise<void> {
     await this.ctx.storage.put(`r:${code}`, { name: clean(name, MAX_NAME), kind: clean(kind, MAX_NAME), count, at: Date.now() });
   }
@@ -375,6 +400,20 @@ export default {
     if (url.pathname === "/rooms") {
       const list = await env.LOBBY.get(env.LOBBY.idFromName("lobby")).list();
       return new Response(list, { headers: { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store" } });
+    }
+    if (url.pathname === "/downloads") {
+      const lobby = env.LOBBY.get(env.LOBBY.idFromName("lobby"));
+      if (req.method === "POST") {
+        const kind = (await req.text()).trim() as Download;
+        if (!DOWNLOADS.includes(kind)) return new Response("Bad kind", { status: 400 });
+        // Only a hash of the address is kept, and only until the day ends.
+        const ip = req.headers.get("CF-Connecting-IP") ?? "";
+        const hash = await crypto.subtle.digest("SHA-256", new TextEncoder().encode("mpets-dl:" + ip));
+        const who = [...new Uint8Array(hash).slice(0, 12)].map((b) => b.toString(16).padStart(2, "0")).join("");
+        await lobby.hit(kind, who);
+        return new Response(null, { status: 204 });
+      }
+      return Response.json(await lobby.downloads(), { headers: { "Cache-Control": "no-store" } });
     }
     const m = url.pathname.match(/^\/room\/([A-Za-z0-9-]{3,32})$/);
     if (m) {

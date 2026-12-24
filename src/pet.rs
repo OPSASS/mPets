@@ -4919,6 +4919,12 @@ impl Pet {
             }
             return;
         }
+        if bg.hwnd == 0 && self.ground.is_some_and(|g| g.hwnd == 0 && !g.perch) {
+            // On the floor of another screen: walk over, stepping or hopping across the seam.
+            let sp = self.run_speed() * 0.75;
+            self.go_toward(bx - dx.signum() * (self.half_w + r), sp, dt, world, rng, 0.0, Mode::Chase);
+            return;
+        }
         if by < self.y {
             // Ball on a higher surface: jump up
             if self.y - by < 380.0 && dx.abs() < 450.0 && self.act_cd <= 0.0 {
