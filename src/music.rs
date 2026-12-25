@@ -55,11 +55,11 @@ pub struct Beat {
 const FPS: f32 = 50.0;
 /// Frames of history kept: 10 seconds.
 const KEEP: usize = 500;
-/// Frames looked at for tempo and style: 8 seconds, and the 6 seconds of steady sound needed first.
+/// Frames looked at for tempo and style: 8 seconds, and the 4 seconds of steady sound needed first.
 const LOOK: usize = 400;
-const STEADY: usize = 300;
-/// Quieter frames than this count as silence (about -52 dBFS).
-const QUIET: f32 = 0.0025;
+const STEADY: usize = 200;
+/// Quieter frames than this count as silence (about -58 dBFS).
+const QUIET: f32 = 0.0012;
 
 /// What the listening thread found last.
 #[derive(Clone, Default)]
@@ -170,9 +170,22 @@ impl Votes {
                     votes.pop_front();
                 }
                 let count = |g: Option<Groove>| votes.iter().filter(|v| **v == g).count();
-                let best = votes.iter().copied().max_by_key(|g| count(*g)).flatten();
-                let need = if r.groove.is_some() { 4 } else { 3 };
-                if count(best) >= need && !(r.groove.is_none() && hush.load(Ordering::Relaxed)) {
+                let party = |g: &Option<Groove>| matches!(g, Some(Groove::Dance | Groove::House));
+                // The newest style wins a tie; two lively votes in a row win at once.
+                let best = match votes.back() {
+                    Some(g) if party(g) && votes.iter().rev().nth(1).is_some_and(party) => *g,
+                    _ => votes.iter().copied().max_by_key(|g| count(*g)).flatten(),
+                };
+                // Livelier music is taken up at once; a slow start of a song or a quiet part in
+                // the middle of it has to last before the pet calls it a sad one.
+                let need = match (best, r.groove) {
+                    (Some(Groove::Dance | Groove::House), None | Some(Groove::Calm | Groove::Sway)) => 2,
+                    (Some(Groove::Calm), _) => 5,
+                    (_, None) => 3,
+                    _ => 4,
+                };
+                let won = if party(&best) && !party(&r.groove) { votes.iter().filter(|v| party(v)).count() } else { count(best) };
+                if won >= need && !(r.groove.is_none() && hush.load(Ordering::Relaxed)) {
                     r.groove = best;
                 }
                 if votes.len() >= 4 && votes.iter().rev().take(4).all(|v| v.is_none()) {
@@ -192,8 +205,9 @@ impl Votes {
 /// The style the sound suggests, nudged by what the song's title says.
 fn blend(audio: Groove, hint: Option<Groove>, bpm: f32) -> Groove {
     match (audio, hint) {
-        (Groove::Sway | Groove::Dance | Groove::House, Some(Groove::House)) => Groove::House,
-        (Groove::Sway, Some(Groove::Dance)) => Groove::Dance,
+        (_, Some(Groove::House)) => Groove::House,
+        // Also through the parts of a remix without drums.
+        (Groove::Calm | Groove::Sway, Some(Groove::Dance)) => Groove::Dance,
         (Groove::Sway, Some(Groove::Calm)) => Groove::Calm,
         (Groove::Dance, Some(Groove::Calm)) if bpm < 100.0 => Groove::Calm,
         (a, _) => a,
@@ -311,17 +325,55 @@ impl Analyzer {
     }
 }
 
-/// Positive jumps in loudness from frame to frame: where notes and drum hits start.
+/// Positive jumps in loudness from frame to frame: where notes and drum hits start. Measured
+/// against the mean level, so that the volume does not matter.
 fn flux(v: &[f32]) -> Vec<f32> {
-    let ln = |e: f32| (e + 1e-4).ln();
+    let floor = 0.03 * v.iter().sum::<f32>() / v.len() as f32 + 1e-6;
+    let ln = |e: f32| (e + floor).ln();
     (1..v.len()).map(|i| (ln(v[i]) - ln(v[i - 1])).max(0.0)).collect()
 }
 
-/// How well `o` lines up with itself `lag` frames later, -1..1.
+/// Levels averaged with their neighbours: a frame holds only a couple of waves of a bass note,
+/// so its level flickers with where the waves fall, which would pass for a beat.
+fn steady(v: &[f32]) -> Vec<f32> {
+    let p = |i: usize| v[i.min(v.len() - 1)].powi(2);
+    (0..v.len()).map(|i| (0.25 * p(i.saturating_sub(1)) + 0.5 * p(i) + 0.25 * p(i + 1)).sqrt()).collect()
+}
+
+/// Spreads each onset over its neighbours: a beat is rarely a whole number of frames long.
+fn soften(v: &[f32]) -> Vec<f32> {
+    let at = |i: usize| v[i.min(v.len() - 1)];
+    (0..v.len()).map(|i| 0.25 * at(i.saturating_sub(1)) + 0.5 * v[i] + 0.25 * at(i + 1)).collect()
+}
+
+/// How well `d` lines up with itself `lag` frames later, -1..1.
 fn self_match(d: &[f32], lag: usize, e0: f32) -> f32 {
     let m = d.len();
     let s: f32 = (lag..m).map(|i| d[i] * d[i - lag]).sum();
     s / e0 * m as f32 / (m - lag) as f32
+}
+
+/// The self-matches of `o` for every lag up to four slow beats; None for a steady tone.
+fn matches(o: &[f32]) -> Option<Vec<f32>> {
+    let mean = o.iter().sum::<f32>() / o.len() as f32;
+    let d: Vec<f32> = o.iter().map(|v| v - mean).collect();
+    let e0: f32 = d.iter().map(|v| v * v).sum();
+    (e0 > 1e-6).then(|| (0..=(d.len() / 2).min(210)).map(|lag| self_match(&d, lag, e0)).collect())
+}
+
+/// How well a beat of `period` frames repeats over up to four beats, from the self-matches `r`.
+/// A singer or a strummed chord may match once by chance, a drum machine matches every time.
+/// Half of it asks the odd beats to match too, or twice the real tempo would score as well.
+fn repeats(r: &[f32], period: f32) -> f32 {
+    let at = |k: usize| {
+        let x = period * k as f32;
+        let i = x as usize;
+        (i + 1 < r.len()).then(|| r[i] + (r[i + 1] - r[i]) * x.fract())
+    };
+    let all: Vec<f32> = (1..=4).map_while(at).collect();
+    let Some(&one) = all.first() else { return 0.0 };
+    let mean = all.iter().sum::<f32>() / all.len() as f32;
+    0.5 * mean + 0.5 * all.get(2).map_or(one, |three| one.min(*three))
 }
 
 /// Sum of `o` on a grid of beats `period` apart, the newest `ago` frames back.
@@ -340,7 +392,7 @@ fn on_grid(o: &[f32], period: f32, ago: f32) -> f32 {
 fn judge(full: &[f32], low: &[f32], high: &[f32], metered: bool) -> Option<Judged> {
     let n = full.len();
     let on = |v: &[f32]| v.iter().filter(|e| **e > QUIET).count() as f32 / v.len() as f32;
-    // Paused, or not yet six seconds of steady sound.
+    // Paused, or not yet four seconds of steady sound.
     if on(&full[n - 75..]) < 0.4 || on(&full[n - STEADY..]) < 0.85 {
         return None;
     }
@@ -354,28 +406,28 @@ fn judge(full: &[f32], low: &[f32], high: &[f32], metered: bool) -> Option<Judge
     if dips > 0.2 {
         return Some(Judged { groove: None, bpm: 0.0, period: FPS, ago: 0.0, energy, strength: 0.0, punch: 0.0 });
     }
-    let (fl, ff, fh) = (flux(low), flux(full), flux(high));
-    let o: Vec<f32> = fl.iter().zip(&ff).map(|(l, f)| l + 0.5 * f).collect();
-    let mean = o.iter().sum::<f32>() / o.len() as f32;
-    let d: Vec<f32> = o.iter().map(|v| v - mean).collect();
-    let e0: f32 = d.iter().map(|v| v * v).sum();
-    if e0 < 1e-6 {
+    let (fl, ff, fh) = if metered { (flux(low), flux(full), flux(high)) } else { (flux(&steady(low)), flux(&steady(full)), flux(high)) };
+    let o = soften(&fl.iter().zip(&ff).map(|(l, f)| l + 0.5 * f).collect::<Vec<f32>>());
+    // Kicks, the whole mix, claps and hats: the beat shows in some of them and not in others.
+    let bands: Vec<Vec<f32>> = [&fl, &ff, &fh].iter().filter_map(|f| matches(&soften(f))).collect();
+    if bands.is_empty() {
         // A steady tone or drone: no beat at all.
         return Some(Judged { groove: Some(Groove::Calm), bpm: 70.0, period: FPS * 60.0 / 70.0, ago: 0.0, energy, strength: 0.0, punch: 0.0 });
     }
-    // Lags from 200 down to 58 beats a minute; tempos near 120 are the likelier reading.
-    let r: Vec<f32> = (0..=56).map(|lag| if lag < 14 { 0.0 } else { self_match(&d, lag, e0) }).collect();
-    let prior = |lag: f32| (-0.5 * ((FPS * 60.0 / lag / 120.0).log2() / 0.8).powi(2)).exp();
-    let mut best = (15..=52).max_by(|a, b| (r[*a] * prior(*a as f32)).total_cmp(&(r[*b] * prior(*b as f32)))).unwrap_or(25);
+    // Beats from 200 down to 58 a minute, in quarter frames; tempos near 120 are the likelier reading.
+    let r: Vec<f32> = (0..bands[0].len()).map(|i| bands.iter().map(|b| b[i]).sum::<f32>() / bands.len() as f32).collect();
+    let prior = |p: f32| (-0.5 * ((FPS * 60.0 / p / 122.0).log2() / 0.7).powi(2)).exp();
+    let best_of = |lo: usize, hi: usize, w: &dyn Fn(f32) -> f32| (lo..=hi).map(|q| q as f32 / 4.0).max_by(|a, b| (repeats(&r, *a) * w(*a)).total_cmp(&(repeats(&r, *b) * w(*b)))).unwrap_or(25.0);
+    let mut period = best_of(60, 208, &prior);
     // A slow reading whose half also repeats well is a bar of two beats: take the beat.
-    let half = (best as f32 / 2.0).round() as usize;
-    if FPS * 60.0 / (best as f32) < 100.0 && half >= 15 && r[half - 1].max(r[half]).max(r[half + 1]) >= 0.5 * r[best] {
-        best = (half - 1..=half + 1).max_by(|a, b| r[*a].total_cmp(&r[*b])).unwrap_or(half);
+    if FPS * 60.0 / period < 100.0 && period >= 31.0 {
+        let q = (period * 2.0) as usize;
+        let half = best_of(q - 3, q + 3, &|_| 1.0);
+        if repeats(&r, half) >= 0.5 * repeats(&r, period) {
+            period = half;
+        }
     }
-    let strength = r[best];
-    let (a, b, c) = (r[best - 1], r[best], r[best + 1]);
-    let bend = a - 2.0 * b + c;
-    let period = best as f32 + if bend < 0.0 { (0.5 * (a - c) / bend).clamp(-0.5, 0.5) } else { 0.0 };
+    let strength = bands.iter().map(|b| repeats(b, period)).fold(f32::MIN, f32::max);
     let bpm = FPS * 60.0 / period;
     // Where the beat falls: the offset whose grid collects the most onsets.
     let ago = (0..period.round() as usize).max_by(|x, y| on_grid(&o, period, *x as f32).total_cmp(&on_grid(&o, period, *y as f32))).unwrap_or(0) as f32;
@@ -383,17 +435,17 @@ fn judge(full: &[f32], low: &[f32], high: &[f32], metered: bool) -> Option<Judge
     let hats = fh.iter().sum::<f32>() / fh.len() as f32;
     let offbeat = if hats > 1e-4 { on_grid(&fh, period, ago + period / 2.0) / hats } else { 0.0 };
     let bass = low.iter().map(|v| v * v).sum::<f32>() / full.iter().map(|v| v * v).sum::<f32>().max(1e-9);
-    // A level meter has no bands, and its readings jitter: a song needs a clearer beat to count
-    // as one, and a strong steady beat at house tempo has to do for house.
-    let (offbeat, strength_house) = if metered { (2.0, 0.4) } else { (offbeat, 0.3) };
-    let (no_beat, slow_beat, dance_beat) = if metered { (0.25, 0.35, 0.3) } else { (0.12, 0.3, 0.22) };
-    // Mean onset: how sharply notes and hits start. Pads, strings and soft voices barely do.
-    let punch = mean;
-    let groove = if punch < 0.05 || strength < no_beat || (bpm < 92.0 && strength < slow_beat) || (energy < 0.25 && strength < 0.25) {
+    // Mean onset: how sharply notes and hits start. Pads, strings and soft voices barely do. Songs
+    // mastered loud are pressed flat, so what still sticks out of them is small.
+    let punch = o.iter().sum::<f32>() / o.len() as f32;
+    // A level meter has no bands and hears the beat fainter: less is asked of it, and a steady
+    // beat at house tempo has to do for house.
+    let (offbeat, no_beat, lively, house) = if metered { (2.0, 0.1, 0.11, 0.14) } else { (offbeat, 0.13, 0.22, 0.3) };
+    let groove = if punch < 0.025 || strength < no_beat || (bpm < 92.0 && strength < 0.3) {
         Groove::Calm
-    } else if (115.0..=134.0).contains(&bpm) && strength >= strength_house && bass >= 0.2 && offbeat >= 1.3 {
+    } else if (115.0..=142.0).contains(&bpm) && strength >= house && bass >= 0.2 && offbeat >= 1.3 {
         Groove::House
-    } else if bpm >= 98.0 && strength >= dance_beat {
+    } else if bpm >= 95.0 && strength >= lively {
         Groove::Dance
     } else {
         Groove::Sway
@@ -411,6 +463,8 @@ const CALM_WORDS: &[&str] = &[
     " sad ", " buon ", " ballad ", " acoustic ", " piano ", " lofi ", " lo fi ", " chill ", " sleep ", " ru ngu ", " bolero ", " tam trang ",
     " nhe nhang ", " relax ", " that tinh ", " khoc ", " co don ", " guitar ", " violin ", " instrumental ", " thu gian ", " healing ",
 ];
+/// Styles that stay calm even as a remix.
+const SLEEPY_WORDS: &[&str] = &[" lofi ", " lo fi ", " sleep ", " ru ngu ", " acoustic ", " piano "];
 const DANCE_WORDS: &[&str] = &[
     " edm ", " remix ", " dance ", " dj ", " party ", " club ", " electro ", " dubstep ", " trance ", " techno ", " phonk ", " kpop ", " k pop ",
     " zumba ", " aerobic ",
@@ -422,10 +476,11 @@ fn title_hint(title: &str) -> Option<Groove> {
     let has = |words: &[&str]| words.iter().any(|w| t.contains(w));
     if has(HOUSE_WORDS) {
         Some(Groove::House)
+    } else if has(DANCE_WORDS) && !has(SLEEPY_WORDS) {
+        // A sad song made into a remix is one to dance to.
+        Some(Groove::Dance)
     } else if has(CALM_WORDS) {
         Some(Groove::Calm)
-    } else if has(DANCE_WORDS) {
-        Some(Groove::Dance)
     } else {
         None
     }
@@ -531,6 +586,104 @@ mod tests {
         assert_eq!(j.groove, Some(Groove::Calm));
     }
 
+    const TAU: f32 = std::f32::consts::TAU;
+
+    fn hash(k: i32) -> f32 {
+        crate::cells::noise(k, 77)
+    }
+
+    fn saw(t: f32, hz: f32) -> f32 {
+        2.0 * (t * hz).fract() - 1.0
+    }
+
+    /// Someone singing: syllables of uneven length and loudness on a wandering melody.
+    fn voice(t: f32) -> f32 {
+        let s = t * 3.1 + 0.9 * (t * 1.7).sin() + 0.6 * (t * 2.9 + 1.0).sin() + 2.0;
+        let k = s as i32;
+        let at = s.fract() / (0.5 + 0.5 * hash(k));
+        let hz = 220.0 * 2f32.powf((hash(k + 500) * 12.0).floor() / 12.0);
+        let env = if at < 1.0 { (at * 8.0).min(1.0) * (1.0 - at * 0.6) } else { 0.1 };
+        env * (0.4 + 0.6 * hash(k + 900)) * (0.5 * (TAU * hz * t).sin() + 0.3 * (TAU * 2.0 * hz * t).sin() + 0.1 * saw(t, hz))
+    }
+
+    fn chords(t: f32, bar: f32) -> f32 {
+        let root = [110.0, 87.3, 130.8, 98.0][(t / bar) as usize % 4];
+        [2.0, 2.52, 3.0].iter().map(|m| (TAU * root * m * t).sin()).sum::<f32>() / 3.0
+    }
+
+    /// A club remix as it is released: long kick, rolling bass, chords, claps, hats and a
+    /// singer, all pressed against the limiter.
+    fn remix(t: f32, bpm: f32, r: &mut Rng) -> f32 {
+        let p = 60.0 / bpm;
+        let at = t % p;
+        let kick = (-at * 9.0).exp() * (TAU * (48.0 * at + 3.0 * (1.0 - (-at * 40.0).exp()))).sin();
+        let duck = 0.45 + 0.55 * (at / p).min(1.0);
+        let root = [55.0, 43.65, 65.4, 49.0][(t / (4.0 * p)) as usize % 4];
+        let bass = 0.6 * duck * ((TAU * root * t).sin() + 0.3 * saw(t, root));
+        let clap = (-((t + p) % (2.0 * p)) * 22.0).exp() * r.range(-0.5, 0.5);
+        let hat = (-((t + p / 2.0) % p) * 40.0).exp() * r.range(-0.3, 0.3);
+        let x = 0.9 * kick + bass + 0.35 * duck * chords(t, 4.0 * p) + clap + hat + 0.6 * voice(t);
+        (2.2 * x).tanh() * 0.9
+    }
+
+    /// A slow love song: piano chords, a singer, soft drums at 70 beats a minute.
+    fn ballad(t: f32, r: &mut Rng) -> f32 {
+        let p = 60.0 / 70.0;
+        let at = t % (2.0 * p);
+        let kick = 0.25 * (-at * 14.0).exp() * (TAU * 60.0 * at).sin();
+        let snare = 0.12 * (-((t + p) % (2.0 * p)) * 18.0).exp() * r.range(-1.0, 1.0);
+        let piano = 0.35 * (-(t % p) * 1.2).exp() * chords(t, 4.0 * p);
+        kick + snare + piano + 0.5 * voice(t)
+    }
+
+    fn strings(t: f32) -> f32 {
+        0.3 * chords(t, 3.7) * (0.8 + 0.2 * (t * 1.3).sin()) + 0.45 * voice(t)
+    }
+
+    #[test]
+    fn loud_remixes_are_lively_even_quiet_early_or_through_the_level_meter() {
+        std::thread::scope(|sc| {
+            for bpm in [105.0, 118.0, 124.0, 128.0, 133.0, 138.0, 145.0] {
+                sc.spawn(move || {
+                    let heard = [
+                        hear(9.0, |t, r| remix(t, bpm, r)),
+                        hear(9.0, |t, r| 0.02 * remix(t, bpm, r)),
+                        hear(4.3, |t, r| remix(t, bpm, r)),
+                        meter(9.0, |t, r| remix(t, bpm, r)),
+                    ];
+                    for (i, j) in heard.into_iter().enumerate() {
+                        let j = j.expect("music");
+                        assert!(matches!(j.groove, Some(Groove::Dance | Groove::House)), "{bpm} way {i}: {j:?}");
+                    }
+                });
+            }
+        });
+    }
+
+    #[test]
+    fn slow_songs_never_bring_the_party() {
+        std::thread::scope(|sc| {
+            for s in [0.0, 13.0, 20.0, 31.0, 40.0, 57.0] {
+                sc.spawn(move || {
+                    let heard = [
+                        hear(9.0, |t, r| ballad(t + s, r)),
+                        meter(9.0, |t, r| ballad(t + s, r)),
+                        hear(9.0, |t, _| strings(t + s)),
+                        meter(9.0, |t, _| strings(t + s)),
+                        hear(9.0, |t, _| piano(t + s)),
+                        meter(9.0, |t, _| piano(t + s)),
+                        hear(4.3, |t, r| ballad(t + s, r)),
+                        hear(4.3, |t, _| strings(t + s)),
+                    ];
+                    for (i, j) in heard.into_iter().enumerate() {
+                        let j = j.expect("music");
+                        assert!(matches!(j.groove, Some(Groove::Calm | Groove::Sway)), "from {s} s, way {i}: {j:?}");
+                    }
+                });
+            }
+        });
+    }
+
     #[test]
     fn talk_with_pauses_is_not_music() {
         let j = hear(9.0, |t, r| if (t * 2.3).fract() < 0.55 { r.range(-0.2, 0.2) * (t * 40.0).sin().abs() } else { 0.0 });
@@ -569,6 +722,8 @@ mod tests {
         assert_eq!(title_hint("Nonstop Vinahouse 2026 - Bay Phòng - YouTube"), Some(Groove::House));
         assert_eq!(title_hint("Nhạc Buồn Tâm Trạng Hay Nhất - YouTube"), Some(Groove::Calm));
         assert_eq!(title_hint("Alan Walker - Faded (Remix)"), Some(Groove::Dance));
+        assert_eq!(title_hint("Thất Tình Buồn Remix TikTok"), Some(Groove::Dance));
+        assert_eq!(title_hint("Nhạc Chill Lofi Remix - YouTube"), Some(Groove::Calm));
         assert_eq!(title_hint("Báo cáo quý 4.xlsx - Excel"), None);
         assert_eq!(blend(Groove::Sway, Some(Groove::House), 128.0), Groove::House);
         assert_eq!(blend(Groove::Dance, Some(Groove::Calm), 128.0), Groove::Dance);

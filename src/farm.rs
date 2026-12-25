@@ -29,6 +29,8 @@ const ROT_TIME: f32 = 4.0 * HOUR;
 const POOP_TIME: f32 = 25.0 * 60.0;
 /// Hunger one grain takes away.
 const GRAIN: f32 = 9.0;
+/// Seconds a bird woken at night stays up.
+const GROGGY: f32 = 20.0;
 
 /// Menu command ids.
 pub const TOGGLE: u32 = 1700;
@@ -37,6 +39,7 @@ const EGGS: u32 = 1702;
 pub const CLEAN: u32 = 1703;
 const BURY: u32 = 1704;
 const DOOR: u32 = 1708;
+const LAMP: u32 = 1709;
 const SIZE0: u32 = 1705;
 const BUY0: u32 = 1710;
 const SELL0: u32 = 1730;
@@ -95,6 +98,8 @@ struct Bird {
     out: Option<roam::Out>,
     /// Walking to the open gate to go out.
     leaving: bool,
+    /// Seconds it stays up half asleep after being woken at night.
+    groggy: f32,
 }
 
 impl Bird {
@@ -123,6 +128,7 @@ impl Bird {
             sprite_key: (growth < 0.5, false),
             out: None,
             leaving: false,
+            groggy: 0.0,
         }
     }
 
@@ -220,7 +226,13 @@ pub struct Farm {
     warned: (bool, bool),
     /// Day of the month the rooster last crowed at dawn.
     crowed: u32,
+    /// Dark, with everyone in bed: it is night and the lamp is off.
     night: bool,
+    /// Whether it is night by the user's sleeping hours; None goes by the yard's own clock.
+    pub bedtime: Option<bool>,
+    /// It is night outside, and the user put the lamp on.
+    late: bool,
+    lamp: bool,
     ps: i32,
     k: f32,
     t: f32,
@@ -277,6 +289,9 @@ impl Farm {
             warned: (false, false),
             crowed: 0,
             night: false,
+            bedtime: None,
+            late: false,
+            lamp: false,
             ps: 3,
             k: 1.0,
             t: 0.0,
@@ -534,11 +549,17 @@ impl Farm {
     fn sim(&mut self, dt: f32, hour: (u32, u32)) {
         self.t += dt;
         let slow = dt * self.speed;
-        let night = night_hour(hour.0);
+        let late = self.bedtime.unwrap_or_else(|| night_hour(hour.0));
+        if late != self.late {
+            self.late = late;
+            self.lamp = false;
+        }
+        let night = late && !self.lamp;
         if night != self.night {
             self.night = night;
             for b in &mut self.birds {
                 b.left = 0.0;
+                b.groggy = 0.0;
             }
         }
         // The rooster greets the morning once a day.
@@ -689,7 +710,10 @@ impl Farm {
         if self.birds[i].dead {
             return;
         }
-        let (night, dancing) = (self.night, self.dancing().is_some());
+        let b = &mut self.birds[i];
+        b.groggy = (b.groggy - dt).max(0.0);
+        let groggy = b.groggy > 0.0;
+        let (night, dancing) = (self.night && !groggy, self.dancing().is_some());
         let door = self.coop().2;
         let (x0, x1, y0, y1) = self.walk_area();
         {
@@ -749,8 +773,11 @@ impl Farm {
         } else if self.birds[i].left <= 0.0 && !(self.birds[i].doing == Doing::Walk && dist(&self.birds[i]) > 1.0) {
             let swims = self.birds[i].info().swims;
             let roll = self.rng.range(0.0, 1.0);
-            let go_out = self.door_open && !dancing && self.birds[i].hunger < 60.0 && self.rng.chance(0.25);
-            let next = if go_out {
+            let go_out = self.door_open && !dancing && !groggy && self.birds[i].hunger < 60.0 && self.rng.chance(0.25);
+            let next = if groggy {
+                // Stands there nodding off, a few unsteady steps at most.
+                if roll < 0.35 { Doing::Walk } else { Doing::Rest }
+            } else if go_out {
                 Doing::Walk
             } else if dancing {
                 // Dances where it stands, wandering a step now and then.
@@ -797,7 +824,7 @@ impl Farm {
             if b.doing == Doing::Flap {
                 speed *= 1.8;
             }
-            if dancing && !night {
+            if (dancing && !night) || groggy {
                 speed *= 0.5;
             }
             let step = (speed * dt).min(d);
@@ -826,8 +853,33 @@ impl Farm {
         }
     }
 
+    /// The user woke bird `i` at night: it comes out and stays up for a while, half asleep.
+    fn rouse(&mut self, i: usize) {
+        let b = &mut self.birds[i];
+        if b.dead {
+            return;
+        }
+        if b.groggy <= 0.0 {
+            b.left = 0.0;
+        }
+        b.groggy = GROGGY;
+        self.sounds.push(Sfx::Peep);
+        self.frame_t = 0.0;
+    }
+
+    /// Whether cell (`x`, `y`) is on the coop.
+    fn on_coop(&self, x: f32, y: f32) -> bool {
+        let (l, r, _) = self.coop();
+        let g = self.ground_top() as f32;
+        x >= l as f32 && x < r as f32 && y >= g - 32.0 && y < g + 4.0
+    }
+
     /// A click on bird `i`: it flaps, hops and squawks.
     fn startle(&mut self, i: usize) {
+        if self.night {
+            self.rouse(i);
+            return;
+        }
         let away = self.random_spot();
         let b = &mut self.birds[i];
         if b.dead || b.doing == Doing::Sleep {
@@ -1037,6 +1089,11 @@ impl Farm {
                         self.changed = true;
                     } else if let Some(i) = self.bird_at(x, y) {
                         self.startle(i);
+                    } else if self.night && self.on_coop(x, y) {
+                        // A knock on the coop brings one of them out.
+                        if let Some(i) = self.birds.iter().position(|b| b.doing == Doing::Sleep) {
+                            self.rouse(i);
+                        }
                     }
                     self.frame_t = 0.0;
                 }
@@ -1071,7 +1128,15 @@ impl Farm {
                 self.door_open = !self.door_open;
                 self.sounds.push(Sfx::Rustle);
             }
-            FEED => self.feed(),
+            LAMP => self.lamp = !self.lamp,
+            FEED => {
+                self.feed();
+                if self.night {
+                    for i in 0..self.birds.len() {
+                        self.rouse(i);
+                    }
+                }
+            }
             EGGS => *coins += self.collect_eggs(),
             CLEAN => {
                 if !self.poop.is_empty() {
@@ -1294,6 +1359,21 @@ mod tests {
     }
 
     #[test]
+    fn a_bird_lifted_out_is_no_longer_drawn_in_the_yard() {
+        let mut empty = farm(&[]);
+        empty.draw();
+        let mut f = farm(&["hen"]);
+        f.draw();
+        assert!(f.cells.px != empty.cells.px, "drawn while in the yard");
+        f.lift(0, (1200.0, 300.0));
+        f.draw();
+        assert!(f.cells.px == empty.cells.px, "gone while held");
+        f.let_go(0, (1200.0, 300.0));
+        f.draw();
+        assert!(f.cells.px == empty.cells.px, "gone while outside");
+    }
+
+    #[test]
     fn birds_outside_leave_droppings_on_the_screen_and_come_home_at_night() {
         let mut f = farm(&["hen"]);
         f.pos = Some((200, SCREEN.bottom - f.cells.h * f.ps));
@@ -1305,6 +1385,28 @@ mod tests {
         assert!(f.poop.is_empty(), "nothing in the yard");
         run_out(&mut f, 600.0, 22);
         assert!(f.birds[0].out.is_none(), "home for the night");
+    }
+
+    #[test]
+    fn at_night_the_lamp_wakes_everyone_and_a_touch_only_one_for_a_while() {
+        let mut f = farm(&["hen", "goose", "rooster"]);
+        let pass = |f: &mut Farm, secs: f32| (0..(secs * 4.0) as usize).for_each(|_| f.sim(0.25, (12, 1)));
+        f.bedtime = Some(true);
+        pass(&mut f, 200.0);
+        assert!(f.birds.iter().all(|b| b.doing == Doing::Sleep), "in bed by the user's clock");
+        f.rouse(1);
+        pass(&mut f, 5.0);
+        assert!(f.birds[1].doing != Doing::Sleep && f.birds[0].doing == Doing::Sleep, "only the one touched is up");
+        pass(&mut f, 200.0);
+        assert_eq!(f.birds[1].doing, Doing::Sleep, "back to bed");
+        f.command(LAMP, &mut 0);
+        pass(&mut f, 60.0);
+        assert!(!f.night && f.birds.iter().all(|b| b.doing != Doing::Sleep), "the lamp gets them all up");
+        f.bedtime = Some(false);
+        pass(&mut f, 1.0);
+        f.bedtime = Some(true);
+        pass(&mut f, 200.0);
+        assert!(f.birds.iter().all(|b| b.doing == Doing::Sleep), "off again the next night");
     }
 
     #[test]

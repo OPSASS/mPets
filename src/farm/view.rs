@@ -1,13 +1,11 @@
 use super::birds::{Pose, KINDS};
 use super::{Doing, Farm, BASE};
-use crate::cells::{dim, mix, noise, Cells};
+use crate::cells::{dim, mix, noise, Cells, ZED, ZZZ};
 
 const WOOD: u32 = 0xC0_8A55;
 const WOOD_DARK: u32 = 0x6E_4A2A;
 const LINE: u32 = 0x2B_2233;
 const NIGHT: u32 = 0x1A_2448;
-
-const ZZZ: &[&str] = &["KKKKKK", "KHHHHK", "KKKHKK", ".KHKK.", "KHKKKK", "KHHHHK", "KKKKKK"];
 
 /// A fence seen from its end: posts from `back` to `front` (their feet) joined by two rails.
 fn side_fence(c: &mut Cells, back: (i32, i32), front: (i32, i32)) {
@@ -154,7 +152,7 @@ impl Farm {
         c.fill(dx - 4, g + 4, 8, 1, WOOD_DARK, 1.0);
         let win = (cl + 4, top + 4);
         c.fill(win.0, win.1, 5, 5, LINE, 1.0);
-        c.fill(win.0 + 1, win.1 + 1, 3, 3, if night { 0xFF_E08A } else { 0x9A_D8FF }, 1.0);
+        c.fill(win.0 + 1, win.1 + 1, 3, 3, if night { 0x2A_3050 } else { 0x9A_D8FF }, 1.0);
         // Side fences closing the yard at both ends, running from the back to the front.
         let front = h - BASE;
         for (back_x, front_x) in [(10, 1), (w - 12, w - 4)] {
@@ -200,7 +198,7 @@ impl Farm {
             }
         }
         let dance = self.dancing().map(|d| (d, self.dance_strength()));
-        let mut order: Vec<usize> = (0..self.birds.len()).filter(|&i| self.birds[i].doing != Doing::Sleep).collect();
+        let mut order: Vec<usize> = (0..self.birds.len()).filter(|&i| self.birds[i].doing != Doing::Sleep && self.birds[i].out.is_none()).collect();
         order.sort_by(|&a, &b| self.birds[a].y.total_cmp(&self.birds[b].y));
         for i in order {
             let b = &self.birds[i];
@@ -238,6 +236,10 @@ impl Farm {
             let (_, right, _) = self.coop();
             let bob = ((self.t * 1.5).sin() * 1.5) as i32;
             c.rows(ZZZ, right - 2, self.ground_top() - 30 + bob, false);
+        }
+        for b in self.birds.iter().filter(|b| b.groggy > 0.0 && b.out.is_none() && b.doing != Doing::Sleep) {
+            let up = ((self.t * 0.5).fract() * 5.0) as i32;
+            c.rows(ZED, (b.x + b.face * 4.0) as i32, b.y as i32 - b.sprite.h - 5 - up, false);
         }
         if self.night {
             for p in c.px.iter_mut().filter(|p| **p >> 24 == 0xFF) {

@@ -388,7 +388,7 @@ impl App {
         if self.friend.is_some() {
             let cursor = win::cursor();
             let area = self.world.monitor_at(cursor.0 as i32, cursor.1 as i32).map_or(self.world.virt, |m| m.work);
-            let inp = Input { cursor, hover: false, buttons: win::mouse_busy(), stinky: false, night: self.late, bedtime: in_bedtime(&self.cfg, win::local_time().0), back: false };
+            let inp = Input { cursor, hover: false, buttons: win::mouse_busy(), stinky: false, night: self.late, bedtime: self.bedtime(), back: false };
             if let Some(f) = &mut self.friend {
                 let a = self.world.monitor_at(f.pet.x as i32, f.pet.y as i32 - 1).map_or(area, |m| m.work);
                 let a = [a.left as f32, a.top as f32, a.right as f32, a.bottom as f32];

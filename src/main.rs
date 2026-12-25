@@ -275,8 +275,8 @@ mod cmd {
     pub const DANCE: u32 = 233;
     pub const DANCE_TOGGLE: u32 = 234;
     pub const BEAMS: u32 = 235;
-    pub const DISCO0: u32 = 236;
-    pub const DISCO_LAST: u32 = 238;
+    pub const DISCO: u32 = 236;
+    pub const LIGHT: u32 = 237;
     pub const FRIEND0: u32 = 190;
     pub const FRIEND_LAST: u32 = 196;
     pub const SHOP: u32 = 126;
@@ -493,6 +493,9 @@ struct App {
     night: Night,
     /// Local late-night hours.
     late: bool,
+    /// Inside the pets' sleeping hours, and whether the user put the light on meanwhile.
+    sleepy: bool,
+    lit: bool,
     /// Seconds of care since the personality was last checked against the user's handling.
     temper_t: f32,
     last_fg: usize,
@@ -1028,6 +1031,8 @@ impl App {
             sound,
             night: Night::new(),
             late: false,
+            sleepy: false,
+            lit: false,
             temper_t: 0.0,
             last_fg: 0,
             fg_t: 0.0,
@@ -1789,8 +1794,11 @@ impl App {
     fn chat_act(&mut self, a: Act) {
         let (props, mis) = (&mut self.props, &mut self.mis);
         match a {
-            Act::Sleep if self.pet.activity != Activity::Sleep => self.pet.start_activity(Activity::Sleep, props, mis),
-            Act::Wake if self.pet.activity == Activity::Sleep => self.pet.stop_sleep(props, mis),
+            Act::Sleep if self.pet.activity != Activity::Sleep => {
+                self.lit = false;
+                self.pet.start_activity(Activity::Sleep, props, mis);
+            }
+            Act::Wake if self.pet.activity == Activity::Sleep || self.pet.mode == Mode::Sleep => self.set_light(true),
             Act::Bath => self.pet.bathe(props, mis),
             Act::Eat => {
                 if !self.pet.feed(props, mis, win::cursor(), &self.world) {
@@ -2027,8 +2035,8 @@ impl App {
                 return;
             }
             Some(SLOT_LAMP) => {
-                if ev.kind == EvKind::LUp {
-                    self.pet.lamp_clicked(&mut self.props);
+                if ev.kind == EvKind::LUp && self.pet.lamp_clicked(&mut self.props) {
+                    self.set_light(true);
                 }
                 return;
             }
@@ -2688,6 +2696,33 @@ impl App {
         }
     }
 
+    /// Day and night by the computer's clock: at nightfall every light goes out for bed.
+    fn follow_clock(&mut self) {
+        let night = in_bedtime(&self.cfg, win::local_time().0);
+        if night != self.sleepy {
+            self.sleepy = night;
+            self.lit = false;
+        }
+        self.tank.set_night(night);
+        self.farm.bedtime = self.cfg.sleep_hour.map(|_| night);
+    }
+
+    /// The pets should be in bed: it is night and the user has not put the light on.
+    fn bedtime(&self) -> bool {
+        self.sleepy && !self.lit
+    }
+
+    /// Turns the pets' light on, which gets them up, or off, which sends them back to bed.
+    fn set_light(&mut self, on: bool) {
+        self.lit = on;
+        if on {
+            self.pet.light_on(&mut self.props, &mut self.mis);
+            if let Some(f) = &mut self.friend {
+                f.pet.light_on(&mut f.props, &mut self.mis);
+            }
+        }
+    }
+
     fn tick(&mut self, dt: f32) {
         self.update_tick(dt);
         self.tick_ear(dt);
@@ -2705,6 +2740,7 @@ impl App {
             let fs = world::fullscreen_app_active(self.win.hwnd as usize) || self.net.away.is_some();
             let h = win::local_hour();
             self.late = !(6..23).contains(&h);
+            self.follow_clock();
             if let Some(path) = std::env::var_os("MPETS_LOG") {
                 self.log(&path, fs);
             }
@@ -2798,7 +2834,7 @@ impl App {
             buttons: win::mouse_busy(),
             stinky: self.props.stink > 0.0,
             night: self.late,
-            bedtime: in_bedtime(&self.cfg, win::local_time().0),
+            bedtime: self.bedtime(),
             back: {
                 let idle = win::input_idle_secs();
                 let back = self.last_sys_idle > 180.0 && idle < 2.0;
@@ -2910,7 +2946,14 @@ impl App {
         let spot = self.props.scene.as_ref().map(|sc| (sc.x + 8.0 * s, sc.y - 10.0 * s, 30.0 * s));
         let target = match spot {
             Some(_) if self.cfg.night && self.pet.night(&self.props) => {
-                if win::input_idle_secs() > 15.0 { 1.0 } else { 0.55 }
+                // All night long the user may still be at work or watching something: only a shade.
+                if self.bedtime() {
+                    0.25
+                } else if win::input_idle_secs() > 15.0 {
+                    1.0
+                } else {
+                    0.55
+                }
             }
             _ => 0.0,
         };
@@ -3442,6 +3485,7 @@ impl App {
                 } else {
                     item(cmd::GROUP_PLAY, Icon::Rows(props::BALL), true, 0xFFFF_7EB6)
                 },
+                item(cmd::LIGHT, Icon::Rows(aquarium::ICON_LAMP), true, if self.lit { 0xFFFF_B703 } else { 0xFF9A_A0A6 }),
                 item(cmd::TALK, Icon::Rows(bubble::ICON_TALK), true, 0xFF5A_A9E6),
                 item(cmd::MOVIE, Icon::Rows(bubble::ICON_MOVIE), true, 0xFFE6_3946),
                 item(cmd::GROUP_CALM, Icon::Rows(bubble::ICON_CALM), true, if self.calm.is_some() { 0xFFFF_B703 } else { 0xFF2E_B8A6 }),
@@ -3453,6 +3497,7 @@ impl App {
             ]
             .into_iter()
             .filter(|i| i.id != cmd::SWEEP_POOP || !self.props.poops.is_empty())
+            .filter(|i| i.id != cmd::LIGHT || self.sleepy)
             .filter(|i| i.id != cmd::TALK || p.human || self.net.lan.is_some())
             .filter(|i| i.id != cmd::GROUP_FRIEND || self.net.lan.as_ref().is_some_and(|l| l.me != 0 && l.members.len() > 1))
             .collect(),
@@ -3642,6 +3687,8 @@ impl App {
             cmd::TOY => "Chơi với đồ chơi",
             cmd::GROUP_PLAY => "Vui chơi",
             cmd::TALK => "Trò chuyện, gõ tin nhắn",
+            cmd::LIGHT if self.lit => "Tắt đèn cho đi ngủ",
+            cmd::LIGHT => "Bật đèn gọi dậy",
             cmd::MOVIE => "Xem phim, dán link YouTube vào ô bên dưới",
             cmd::GROUP_POSE => "Tư thế: ngồi, nằm, chạy, quay lưng, ngủ",
             cmd::GROUP_CALM => "Thư giãn: cầu nguyện, ngồi thiền, gõ mõ, ngắm bình minh, ngắm biển, đu quay noel",
@@ -3745,11 +3792,13 @@ impl App {
             }
             cmd::BATH => self.pet.bathe(props, mis),
             cmd::WORK => toggle(&mut self.pet, Activity::Work, props, mis),
+            cmd::LIGHT => self.set_light(!self.lit),
             cmd::GAMING => toggle(&mut self.pet, Activity::Gaming, props, mis),
             cmd::SLEEP => {
                 if self.pet.activity == Activity::Sleep {
-                    self.pet.stop_sleep(props, mis);
+                    self.set_light(true);
                 } else {
+                    self.lit = false;
                     self.pet.start_activity(Activity::Sleep, props, mis);
                 }
             }
@@ -3944,7 +3993,7 @@ impl App {
             .enumerate()
             .map(|(i, t)| Item::Cmd(cmd::SAD0 + i as u32, t, c.sadness == i as u32))
             .collect();
-        let mut sleep = vec![Item::Cmd(cmd::SLEEP_OFF, "Ngủ khi mệt", c.sleep_hour.is_none())];
+        let mut sleep = vec![Item::Cmd(cmd::SLEEP_OFF, "Chỉ ngủ khi mệt", c.sleep_hour.is_none())];
         for (i, (h, t)) in [(21, "Ngủ lúc 21 giờ"), (22, "Ngủ lúc 22 giờ"), (23, "Ngủ lúc 23 giờ"), (0, "Ngủ lúc 0 giờ")].iter().enumerate() {
             sleep.push(Item::Cmd(cmd::SLEEP0 + i as u32, t, c.sleep_hour == Some(*h)));
         }
@@ -4188,7 +4237,7 @@ impl App {
                 self.sync_furniture();
                 self.save();
             }
-            cmd::DANCE_TOGGLE | cmd::BEAMS | cmd::DISCO0..=cmd::DISCO_LAST => self.music_setting(id),
+            cmd::DANCE_TOGGLE | cmd::BEAMS | cmd::DISCO => self.music_setting(id),
             cmd::MIC_TOGGLE => {
                 self.cfg.mic = Some(self.cfg.mic != Some(true));
                 self.mic_warned = false;

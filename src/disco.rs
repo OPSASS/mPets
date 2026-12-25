@@ -59,10 +59,6 @@ impl Disco {
         }
     }
 
-    pub fn active(&self) -> bool {
-        self.ball.is_some()
-    }
-
     pub fn owns(&self, hwnd: usize) -> bool {
         self.ball.as_ref().is_some_and(|b| b.hwnd as usize == hwnd)
     }
@@ -284,7 +280,7 @@ mod tests {
         for _ in 0..60 {
             d.tick(0.05, false, true, None, area);
         }
-        assert!(!d.active());
+        assert!(d.ball.is_none());
     }
 
     #[test]

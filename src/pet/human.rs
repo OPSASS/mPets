@@ -142,8 +142,11 @@ impl Pet {
     pub(super) fn scene_click(&mut self, props: &mut Props, rng: &mut Rng) {
         match self.activity {
             Activity::Sleep => {
-                if self.phase >= PH_MAIN && !self.waking && !self.ordered {
+                if self.can_rouse() {
                     self.wake_req = true;
+                    if self.bedtime {
+                        self.groggy = GROGGY;
+                    }
                 }
             }
             Activity::Bath if !self.human => {
@@ -493,8 +496,10 @@ impl Pet {
                 if self.wake_req || self.left <= 0.0 || rested {
                     self.wake_req = false;
                     self.waking = true;
-                    sc.lamp = true;
-                    self.say(Topic::GoodMorning);
+                    // Only woken for a moment at night it gets up in the dark.
+                    let groggy = self.groggy > 0.0;
+                    sc.lamp = !groggy;
+                    self.say(if groggy { Topic::Sleepy } else { Topic::GoodMorning });
                     self.particles.retain(|p| p.glyph != Glyph::Zed);
                     self.sfx(Sfx::Yawn);
                     self.play(WAKE_BED, false, 0.0);

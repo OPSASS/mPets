@@ -21,7 +21,7 @@ const ICON_NET: &[&str] = &["..KKKKK....", ".KkGkGkK...", "KkGkGkGkK..", "KGkGkG
 const ICON_WATER: &[&str] = &["....K....", "...KBK...", "...KBK...", "..KBBBK..", ".KBuBBBK.", "KBuBBBBBK", "KBuBBBBBK", "KBBuBBBBK", ".KBBBBBK.", "..KKKKK.."];
 const ICON_FOOD: &[&str] = &["..KKKKK..", ".KRRRRRK.", ".KKKKKKK.", ".KHHHHHK.", ".KHOOKHK.", ".KOOOOHK.", ".KHOOKHK.", ".KHHHHHK.", ".KKKKKKK.", "..o.o.o..", ".o.o.o..."];
 const ICON_FISH: &[&str] = &["...KKKK...K", ".KKOOOOK.KK", "KOOOHOOOKOK", "KOKOHOOOOOK", "KOOOHOOOKOK", ".KKOOOOK.KK", "...KKKK...K"];
-const ICON_LAMP: &[&str] = &["..KKKKK..", ".KnYYYYK.", "KnYYYYYYK", "KnYYYYYYK", "KYYYYYYYK", ".KYYYYYK.", "..KYYYK..", "..KKKKK..", "..KGGGK..", "...KKK..."];
+pub const ICON_LAMP: &[&str] = &["..KKKKK..", ".KnYYYYK.", "KnYYYYYYK", "KnYYYYYYK", "KYYYYYYYK", ".KYYYYYK.", "..KYYYK..", "..KKKKK..", "..KGGGK..", "...KKK..."];
 const ICON_SKULL: &[&str] = &["..KKKKK..", ".KHHHHHK.", "KHHHHHHHK", "KHKKHKKHK", "KHKKHKKHK", "KHHHKHHHK", ".KHHHHHK.", "..KHKHK..", "..KKKKK.."];
 const ICON_COIN: &[&str] = &["..KKKKK..", ".KYYYYYK.", "KYYnnnYYK", "KYYnYYYYK", "KYYnYYYYK", "KYYnnnYYK", ".KYYYYYK.", "..KKKKK.."];
 const ICON_PLANT: &[&str] = &["....L....", "..L.l.L..", "..l.l.l..", "L.lLl.l.L", "l.l.lLl.l", ".ll.l.ll.", "..llllll.", "..KKKKK..", ".KyyyyyK.", "KKKKKKKKK"];
@@ -195,6 +195,9 @@ impl Tank {
             card[2] += &format!(", cá no {full:.0}%, khỏe {health:.0}%");
         }
         card.extend(self.fish.iter().filter(|f| f.dead || f.out.is_some()).map(|f| f.state()));
+        if !self.light {
+            card.push("Tắt đèn rồi, cá đang ngủ. Bật đèn để gọi cá dậy.".into());
+        }
         if self.pearl_ready() {
             card.push("Trai đang mở, bấm vào để lấy ngọc.".into());
         }

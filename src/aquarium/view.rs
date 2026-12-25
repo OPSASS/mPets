@@ -1,5 +1,5 @@
 use super::{scene, Gear, Tank, CHANGE_TIME, GLASS_TOP, PATCH};
-use crate::cells::{dim, mix, noise, Cells};
+use crate::cells::{dim, mix, noise, Cells, ZED};
 
 const CASTLE: &[&str] = &[
     "......R.........",
@@ -217,6 +217,17 @@ impl Tank {
                 y -= (d.fract() * std::f32::consts::PI).sin() * 2.0 * k;
             }
             f.sprite.draw(&mut c, f.x, y, f.turn, phase, wag, f.dead, faint);
+        }
+        if !self.light {
+            // A Z rises from each fish that was woken, and from one of those asleep.
+            let mut one = true;
+            for (i, f) in self.fish.iter().enumerate().filter(|(_, f)| f.out.is_none() && !f.dead) {
+                if f.groggy > 0.0 || std::mem::take(&mut one) {
+                    let p = (t * 0.35 + i as f32 * 0.37).fract();
+                    let y = f.y - f.sprite.h as f32 / 2.0 - 4.0 - p * 7.0;
+                    c.rows(ZED, (f.x + f.face * 3.0 + (p * 6.0).sin()) as i32, y as i32, false);
+                }
+            }
         }
         for &(x, y, wob) in &self.bubbles {
             let x = (x + (y * 0.4 + wob).sin() * 1.2) as i32;

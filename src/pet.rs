@@ -414,6 +414,11 @@ const CURSOR_PLAY: f32 = 10.0;
 type Seq = &'static [(Key, f32)];
 
 const YAWN: Seq = &[(Key::Stand, 0.2), (Key::Yawn, 1.1), (Key::Blink, 0.3), (Key::Stand, 0.2)];
+/// Half asleep on its feet: eyes rubbed or drooping, yawning.
+const DROWSY_HUMAN: Seq = &[(Key::Blink, 0.6), (Key::RubEyes, 0.9), (Key::Yawn, 1.1), (Key::Blink, 0.8), (Key::Stand, 0.3)];
+const DROWSY_ANIMAL: Seq = &[(Key::SitBlink, 0.9), (Key::Yawn, 1.1), (Key::SitBlink, 1.2), (Key::Sit, 0.3)];
+/// How long a pet woken at night stays up before going back to bed, seconds.
+const GROGGY: f32 = 25.0;
 const STRETCH: Seq = &[(Key::Stretch, 1.1), (Key::Yawn, 0.8), (Key::Stand, 0.3)];
 const GREET: Seq = &[(Key::Wave0, 0.3), (Key::Wave1, 0.3), (Key::Wave0, 0.3), (Key::Wave1, 0.3), (Key::Happy, 0.6)];
 const STARE: Seq = &[(Key::Alert, 2.2), (Key::Blink, 0.15), (Key::Alert, 1.0)];
@@ -770,6 +775,8 @@ pub struct Pet {
     reunion_hi: bool,
     cry_cd: f32,
     bedtime: bool,
+    /// Seconds it stays up half asleep after being woken at night.
+    groggy: f32,
 }
 
 impl Pet {
@@ -952,6 +959,7 @@ impl Pet {
             reunion_hi: false,
             cry_cd: 0.0,
             bedtime: false,
+            groggy: 0.0,
         }
     }
 
@@ -1049,7 +1057,7 @@ impl Pet {
 
     fn walk_speed(&self) -> f32 {
         // Hungry pets drag their feet.
-        let k = if self.needs.beggar() { 0.45 } else if self.needs.hungry() { 0.65 } else { 1.0 };
+        let k = if self.needs.beggar() || self.groggy > 0.0 { 0.45 } else if self.needs.hungry() { 0.65 } else { 1.0 };
         (self.body_h * 0.9).clamp(45.0, 110.0) * k * self.age_pace()
     }
     fn run_speed(&self) -> f32 {
@@ -2113,14 +2121,45 @@ impl Pet {
         self.begin_activity(Activity::Bath, props, mis);
     }
 
-    /// The user clicked the bedside lamp: wakes the pet, or toggles the lamp while awake.
-    pub fn lamp_clicked(&mut self, props: &mut Props) {
+    /// The user clicked the bedside lamp: wakes the pet, or toggles the lamp while awake. True
+    /// when it woke the pet.
+    pub fn lamp_clicked(&mut self, props: &mut Props) -> bool {
         self.touched();
-        if self.activity == Activity::Sleep && self.phase >= PH_MAIN && !self.waking && !self.ordered {
+        if self.can_rouse() {
             self.wake_req = true;
-        } else if let Some(sc) = &mut props.scene {
+            self.groggy = 0.0;
+            return true;
+        }
+        if let Some(sc) = &mut props.scene {
             sc.lamp = !sc.lamp;
         }
+        false
+    }
+
+    /// Asleep in bed and to be woken by a touch. One sent to bed sleeps on until it is rested,
+    /// except at night, when its sleep has no other end than the morning.
+    fn can_rouse(&self) -> bool {
+        self.activity == Activity::Sleep && self.phase >= PH_MAIN && !self.waking && (!self.ordered || self.bedtime)
+    }
+
+    /// The user turned the light on at night: whether asleep or half asleep, it is up now.
+    pub fn light_on(&mut self, props: &mut Props, mis: &mut Mischief) {
+        self.touched();
+        self.groggy = 0.0;
+        if self.activity == Activity::Sleep {
+            self.stop_sleep(props, mis);
+        } else if self.mode == Mode::Sleep {
+            self.wake_up();
+        }
+    }
+
+    /// Touched at night: stays up for a little while, yawning and rubbing its eyes.
+    fn drowse(&mut self) {
+        self.groggy = GROGGY;
+        self.say(Topic::Sleepy);
+        self.particles.retain(|p| p.glyph != Glyph::Zed);
+        self.sfx(Sfx::Yawn);
+        self.play(if self.human { DROWSY_HUMAN } else { DROWSY_ANIMAL }, false, 0.0);
     }
 
     /// Menu "sleep" while already in bed: wake up (or cancel if not asleep yet).
@@ -2390,6 +2429,9 @@ impl Pet {
                 self.act_t = 0.0;
             }
             self.ordered = false;
+            if self.bedtime {
+                self.groggy = GROGGY;
+            }
             self.set_mode(Mode::Drag, 0.0);
             self.sfx(Sfx::Startle);
         }
@@ -2734,6 +2776,10 @@ impl Pet {
             self.scene_click(props, rng);
             return;
         }
+        if self.bedtime && !self.ordered && self.activity == Activity::None && !matches!(self.mode, Mode::Air | Mode::Drag | Mode::Hidden | Mode::Eat) {
+            self.drowse();
+            return;
+        }
         // Holding a pose it was told to: a click only gets a heart.
         if self.ordered {
             self.hearts(1, rng);
@@ -2968,6 +3014,7 @@ impl Pet {
         self.think_t -= dt;
         self.cry_cd -= dt;
         self.bedtime = inp.bedtime;
+        self.groggy = if self.bedtime { (self.groggy - dt).max(0.0) } else { 0.0 };
         if inp.back {
             self.touched();
         }
@@ -3400,7 +3447,12 @@ impl Pet {
                     self.spawn(Glyph::Zed, 1.0, -3.0, 4.0, -5.0, 2.4);
                 }
                 if self.timer <= 0.0 {
-                    self.wake_up();
+                    if self.bedtime {
+                        // Dozed off outside its bed: sleeps right there until morning.
+                        self.timer = 20.0;
+                    } else {
+                        self.wake_up();
+                    }
                 }
             }
             Mode::Happy => {
@@ -5379,8 +5431,25 @@ impl Pet {
             self.play(UNCOMFY, false, 0.0);
             return;
         }
+        // Woken at night: stands about yawning and shuffles a few steps, then back to bed.
+        if self.groggy > 0.0 {
+            self.spawn(Glyph::Zed, 1.0, -8.0, 4.0, -5.0, 2.0);
+            let r = rng.f32();
+            if r < 0.5 {
+                self.play(if self.human { DROWSY_HUMAN } else { DROWSY_ANIMAL }, false, 0.0);
+            } else if r < 0.75 || self.ground.is_some_and(|g| g.perch) {
+                self.set_mode(Mode::Sit, rng.range(2.0, 4.0));
+            } else {
+                self.set_mode(Mode::Walk, rng.range(1.0, 2.0));
+            }
+            return;
+        }
         // A pet placed by the user stays put for a while, then hops down on its own.
         if self.ground.is_some_and(|g| g.perch) && !self.roam {
+            if self.bedtime {
+                self.set_mode(Mode::Sleep, 20.0);
+                return;
+            }
             if self.perch_t <= 0.0 {
                 let dir = rng.sign();
                 self.fall_keep(dir * 140.0, -220.0);
