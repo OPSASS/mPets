@@ -72,8 +72,8 @@ pub struct Config {
     pub night: bool,
     /// The pet listens to the music the computer plays and dances to it.
     pub dance: bool,
-    /// When the disco ball comes down: 0 never, 1 for house, 2 for any dance music.
-    pub disco: u8,
+    /// The disco ball comes down for lively music.
+    pub disco: bool,
     /// The disco ball throws colored beams and spots over the screen.
     pub beams: bool,
 
@@ -199,7 +199,7 @@ impl Default for Config {
             volume: 50,
             night: true,
             dance: true,
-            disco: 1,
+            disco: true,
             beams: true,
             created: false,
             name: String::new(),
@@ -221,7 +221,7 @@ impl Default for Config {
             talk: 2,
             autonomy: 1,
             sadness: 2,
-            sleep_hour: None,
+            sleep_hour: Some(22),
             wake_hour: 7,
             mods_off: Vec::new(),
             mod_char: None,
@@ -306,7 +306,7 @@ impl Config {
                 "volume" => cfg.volume = v.parse::<u32>().unwrap_or(50).min(100),
                 "night" => cfg.night = v != "0",
                 "dance" => cfg.dance = v != "0",
-                "disco" => cfg.disco = v.parse::<u8>().unwrap_or(1).min(2),
+                "disco" => cfg.disco = v != "0",
                 "beams" => cfg.beams = v != "0",
                 "created" => cfg.created = v == "1",
                 "name" => cfg.name = clean(v),
@@ -330,6 +330,8 @@ impl Config {
                 "talk" => cfg.talk = v.parse::<u32>().unwrap_or(2).min(3),
                 "autonomy" => cfg.autonomy = v.parse::<u32>().unwrap_or(1).min(2),
                 "sadness" => cfg.sadness = v.parse::<u32>().unwrap_or(2).min(2),
+                // Older versions wrote it empty by default, which was no choice of the user's.
+                "sleep_hour" if v.is_empty() => {}
                 "sleep_hour" => cfg.sleep_hour = v.parse::<u32>().ok().filter(|h| *h < 24),
                 "wake_hour" => cfg.wake_hour = v.parse::<u32>().unwrap_or(7).min(23),
                 "mods_off" => cfg.mods_off = v.split(',').filter(|x| !x.is_empty()).map(String::from).collect(),
@@ -399,7 +401,7 @@ impl Config {
             format!("volume={}", self.volume),
             format!("night={}", self.night as u8),
             format!("dance={}", self.dance as u8),
-            format!("disco={}", self.disco),
+            format!("disco={}", self.disco as u8),
             format!("beams={}", self.beams as u8),
             format!("created={}", self.created as u8),
             format!("name={}", clean(&self.name)),
@@ -421,7 +423,7 @@ impl Config {
             format!("talk={}", self.talk),
             format!("autonomy={}", self.autonomy),
             format!("sadness={}", self.sadness),
-            format!("sleep_hour={}", self.sleep_hour.map(|h| h.to_string()).unwrap_or_default()),
+            format!("sleep_hour={}", self.sleep_hour.map_or("off".into(), |h| h.to_string())),
             format!("wake_hour={}", self.wake_hour),
             format!("mods_off={}", self.mods_off.join(",")),
             format!("mod_char={}", self.mod_char.clone().unwrap_or_default()),

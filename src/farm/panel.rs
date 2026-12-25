@@ -113,6 +113,9 @@ impl Farm {
                 item(DOOR, rows(ICON_GATE_SHUT), GREEN, "Mở cửa cho cả đàn ra chơi trên màn hình")
             },
         ];
+        if self.late {
+            items.push(item(LAMP, rows(crate::aquarium::ICON_LAMP), if self.lamp { GOLD } else { GRAY }, if self.lamp { "Tắt đèn cho cả đàn đi ngủ" } else { "Bật đèn gọi cả đàn dậy" }));
+        }
         if self.birds.iter().any(|b| b.dead) {
             items.push(item(BURY, rows(ICON_SKULL), GRAY, "Dọn con đã chết"));
         }
@@ -143,7 +146,7 @@ impl Farm {
             card.push("Giữ chuột kéo một con ra khỏi chuồng để nó đi dạo trên màn hình.".into());
         }
         if self.night {
-            card.push("Trời tối rồi, cả đàn đã vào chuồng ngủ.".into());
+            card.push("Trời tối rồi, cả đàn đã vào chuồng ngủ. Bật đèn để gọi dậy.".into());
         }
         card.extend(self.birds.iter().filter(|b| b.dead).map(|b| b.state()));
         Panel { items, stats, card, split }

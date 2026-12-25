@@ -12,9 +12,6 @@ const H: i32 = 58;
 const R: f32 = 11.5;
 /// Seconds to come down from the top of the screen (and to go back up).
 const DROP_TIME: f32 = 1.6;
-/// Once down for party music, the ball stays at least this long, seconds, even if the music
-/// calms down or stops.
-const MIN_SHOW: f32 = 60.0;
 const BALL_FPS: f32 = 15.0;
 const BEAM_FPS: f32 = 10.0;
 /// Party colors of the lights.
@@ -39,8 +36,6 @@ pub struct Disco {
     /// Middle of the ball on screen, and the area the beams cover.
     at: (i32, i32),
     area: RECT,
-    /// Seconds since it came down.
-    up: f32,
     pub restack: bool,
 }
 
@@ -60,13 +55,8 @@ impl Disco {
             bp: 5,
             at: (0, 0),
             area: RECT { left: 0, top: 0, right: 0, bottom: 0 },
-            up: 0.0,
             restack: false,
         }
-    }
-
-    pub fn active(&self) -> bool {
-        self.ball.is_some()
     }
 
     pub fn owns(&self, hwnd: usize) -> bool {
@@ -78,13 +68,6 @@ impl Disco {
         self.ball = None;
         self.beams = None;
         self.drop = 0.0;
-        self.up = 0.0;
-    }
-
-    /// Goes back up as soon as the music says so, without waiting out `MIN_SHOW` (the user
-    /// stopped listening for music).
-    pub fn let_go(&mut self) {
-        self.up = self.up.max(MIN_SHOW);
     }
 
     /// Keeps the beams under the pets and the ball just above them.
@@ -114,8 +97,6 @@ impl Disco {
         if !show && self.ball.is_none() {
             return;
         }
-        self.up += dt;
-        let show = show || self.up < MIN_SHOW;
         self.t += dt;
         let target = if show { 1.0 } else { 0.0 };
         self.drop += (target - self.drop).clamp(-dt / DROP_TIME, dt / DROP_TIME);
@@ -300,19 +281,7 @@ mod tests {
         for _ in 0..60 {
             d.tick(0.05, false, true, None, area);
         }
-        assert!(d.active() && d.drop >= 1.0, "stays a minute even when the music calms down");
-        for _ in 0..1200 {
-            d.tick(0.05, false, true, None, area);
-        }
-        assert!(!d.active(), "then goes back up");
-        for _ in 0..60 {
-            d.tick(0.05, true, true, Some(beat), area);
-        }
-        d.let_go();
-        for _ in 0..60 {
-            d.tick(0.05, false, true, None, area);
-        }
-        assert!(!d.active(), "straight back up when listening is switched off");
+        assert!(d.ball.is_none());
     }
 
     #[test]

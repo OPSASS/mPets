@@ -403,6 +403,39 @@ fn goes_to_bed_at_bedtime() {
 }
 
 #[test]
+fn touched_at_night_it_gets_up_drowsy_and_goes_back_to_bed() {
+    for human in [true, false] {
+        let mut s = Sim::new(human);
+        s.pet.needs.hunger = 0.0;
+        s.inp.bedtime = true;
+        s.run(60.0, |_, _, _, _| {});
+        assert!(s.pet.can_rouse(), "asleep: {:?}", s.states);
+        s.pet.scene_click(&mut s.props, &mut s.rng);
+        s.states.clear();
+        let mut up = false;
+        s.run(15.0, |pet, _, _, _| up |= pet.groggy > 0.0 && pet.activity == Activity::None);
+        assert!(up, "got up half asleep: {:?}", s.states);
+        s.run(75.0, |_, _, _, _| {});
+        assert!(s.pet.can_rouse(), "back in bed: {:?}", s.states);
+        // Lifted out of bed and put down again.
+        let (x, y) = (s.pet.x, s.pet.y - 20.0);
+        s.pet.press((x, y));
+        let area = s.world.virt;
+        s.pet.drag_move((x + 60.0, y - 60.0), 0.0, area);
+        assert!(s.pet.groggy > 0.0);
+        s.pet.release((x + 60.0, y - 60.0), 1.0, &s.world, &mut s.props, &mut s.mis, &mut s.rng);
+        s.run(100.0, |_, _, _, _| {});
+        assert!(s.pet.can_rouse() || s.pet.mode == Mode::Sleep, "asleep again, in bed or where it was put: {:?}", s.states);
+        // The light on: up for good.
+        s.pet.light_on(&mut s.props, &mut s.mis);
+        s.inp.bedtime = false;
+        s.states.clear();
+        s.run(12.0, |_, _, _, _| {});
+        assert_eq!(s.pet.activity, Activity::None, "{:?}", s.states);
+    }
+}
+
+#[test]
 fn compliments_make_her_shy_and_closer() {
     let mut s = Sim::new(true);
     s.run(3.0, |_, _, _, _| {});

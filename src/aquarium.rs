@@ -13,7 +13,7 @@ use crate::rng::Rng;
 use crate::sound::Sfx;
 use crate::win::{self, EvKind, PetWindow, WinKind};
 use fish::{Kind, Sprite, KINDS};
-pub use panel::{LEVEL0, LEVEL_LAST};
+pub use panel::{ICON_LAMP, LEVEL0, LEVEL_LAST};
 use scene::SCENES;
 
 pub const MAX_FISH: usize = 10;
@@ -88,6 +88,9 @@ const NAMES: [&str; 28] = [
     "Bông", "Mít", "Kẹo", "Bắp", "Sữa", "Cốm", "Na", "Bơ", "Tôm", "Mực", "Sò", "Đậu", "Khoai", "Mận", "Dừa", "Vừng", "Lạc", "Ớt", "Gạo", "Nho", "Táo", "Cam", "Bưởi", "Xoài", "Ổi", "Chanh", "Mochi", "Nemo",
 ];
 
+/// Seconds a fish woken in the dark stays up.
+const GROGGY: f32 = 15.0;
+
 /// A fish lying on the desktop.
 struct Out {
     /// Seconds of life left out of the water.
@@ -133,6 +136,8 @@ pub struct Fish {
     puffed: f32,
     /// Wears sunglasses while the music plays.
     shades: bool,
+    /// Seconds it stays up half asleep after being woken in the dark.
+    groggy: f32,
     sprite: Sprite,
     sprite_key: (u8, bool, bool),
     out: Option<Out>,
@@ -159,6 +164,7 @@ impl Fish {
             turn: 1.0,
             phase: 0.0,
             scared: 0.0,
+            groggy: 0.0,
             puffed: 0.0,
             shades: false,
             sprite: Sprite::new(&KINDS[kind], variety as usize, 1.0, false),
@@ -279,6 +285,8 @@ pub struct Tank {
     scene: Option<usize>,
     scenes: [bool; SCENES.len()],
     light: bool,
+    /// During the night: whether the light was on before it fell, to put it back in the morning.
+    dusk: Option<bool>,
     size: usize,
     /// It stands in the right half of the screen.
     right_side: bool,
@@ -354,6 +362,7 @@ impl Tank {
             scene: Some(0),
             scenes: std::array::from_fn(|i| SCENES[i].2 == 0),
             light: true,
+            dusk: None,
             size: 1,
             right_side: true,
             main: false,
@@ -428,10 +437,11 @@ impl Tank {
     fn to_text(&self) -> String {
         let flags = |f: &[bool; GEAR.len()]| GEAR.iter().zip(f).filter(|(_, on)| **on).map(|(g, _)| g.1).collect::<Vec<_>>().join(",");
         let mut s = format!(
-            "on={}\ndirt={:.1}\nlight={}\nsize={}\npos={}\nowned={}\nplaced={}\npearl={:.0}\nalgae={}\nscene={}\nscenes={}\n",
+            "on={}\ndirt={:.1}\nlight={}\ndusk={}\nsize={}\npos={}\nowned={}\nplaced={}\npearl={:.0}\nalgae={}\nscene={}\nscenes={}\n",
             self.on as u8,
             self.dirt,
             self.light as u8,
+            self.dusk.map_or(String::new(), |d| (d as u8).to_string()),
             self.size,
             self.pos.map_or(String::new(), |p| format!("{},{}", p.0, p.1)),
             flags(&self.owned),
@@ -476,6 +486,7 @@ impl Tank {
                 "on" => t.on = v == "1",
                 "dirt" => t.dirt = number(v, 0.0, 100.0),
                 "light" => t.light = v == "1",
+                "dusk" => t.dusk = (!v.is_empty()).then(|| v == "1"),
                 "size" => t.set_size(v.parse().unwrap_or(1)),
                 "pos" => t.pos = v.split_once(',').and_then(|(x, y)| Some((x.parse().ok()?, y.parse().ok()?))),
                 // Older versions kept it in a corner: 0 bottom right, 1 bottom left, 2 top right, 3 top left.
@@ -686,7 +697,7 @@ impl Tank {
 
     /// How far the dance has come, in beats, while the fish dance.
     fn dancing(&self) -> Option<f32> {
-        self.dance.filter(|_| self.change.is_none())
+        self.dance.filter(|_| self.change.is_none() && self.light)
     }
 
     /// How hard they dance: a slow song only sways them.
@@ -809,6 +820,7 @@ impl Tank {
             return;
         }
         f.scared = (f.scared - dt).max(0.0);
+        f.groggy = (f.groggy - dt).max(0.0);
         f.goal_t -= dt;
         let half = f.sprite.w as f32 * 0.4;
         let mouth = f.x + f.face * half;
@@ -819,7 +831,10 @@ impl Tank {
         if let Some((j, px, py)) = meal {
             f.goal = (px - f.face * half * 0.9, py);
             f.goal_t = 0.5;
-            speed *= 1.9;
+            if night {
+                f.groggy = GROGGY;
+            }
+            speed *= if night { 0.9 } else { 1.9 };
             let reach = 2.5 + f.sprite.h as f32 * 0.25;
             if (px - mouth).abs() < reach && (py - f.y).abs() < reach {
                 self.food.swap_remove(j);
@@ -844,7 +859,8 @@ impl Tank {
         if f.scared > 0.0 {
             speed *= 3.0;
         } else if night && meal.is_none() {
-            speed *= 0.25;
+            // Hangs almost still asleep; a woken one wanders about slowly.
+            speed *= if f.groggy > 0.0 { 0.4 } else { 0.12 };
         } else if dancing && meal.is_none() {
             speed *= 0.4;
         }
@@ -993,6 +1009,13 @@ impl Tank {
         for f in self.fish.iter_mut().filter(|f| !f.dead && f.out.is_none()) {
             let (dx, dy) = (f.x - x, f.y - y);
             if dx * dx + dy * dy < 34.0 * 34.0 {
+                if !self.light {
+                    // Woken from its sleep: drifts up a little, too drowsy to dart away.
+                    f.groggy = GROGGY;
+                    f.goal = (f.x + dx.signum() * 14.0, f.y - 12.0);
+                    f.goal_t = 6.0;
+                    continue;
+                }
                 f.scared = 1.0;
                 f.goal = (f.x + dx.signum() * 40.0, f.y + dy.signum() * 12.0);
                 f.goal_t = 1.2;
@@ -1001,6 +1024,7 @@ impl Tank {
                 }
             }
         }
+        self.frame_t = 0.0;
         self.sounds.push(Sfx::Knock);
     }
 
@@ -1028,6 +1052,33 @@ impl Tank {
     fn inside(&self, p: (i32, i32), area: RECT) -> (i32, i32) {
         let (w, h) = (self.cells.w * self.ps, self.cells.h * self.ps);
         (p.0.clamp(area.left, (area.right - w).max(area.left)), p.1.clamp(area.top, (area.bottom - h).max(area.top)))
+    }
+
+    /// Night falls: the light goes out and the fish sleep until the user puts it on. In the
+    /// morning it is as it was the day before.
+    pub fn set_night(&mut self, night: bool) {
+        let light = match (night, self.dusk) {
+            (true, None) => {
+                self.dusk = Some(self.light);
+                false
+            }
+            (false, Some(lit)) => {
+                self.dusk = None;
+                self.light || lit
+            }
+            _ => return,
+        };
+        self.switch(light);
+    }
+
+    fn switch(&mut self, light: bool) {
+        self.light = light;
+        for f in &mut self.fish {
+            f.goal_t = 0.0;
+            f.groggy = 0.0;
+        }
+        self.frame_t = 0.0;
+        self.changed = true;
     }
 
     /// Puts the middle of the tank at screen point `at`, as far as the screen allows.
@@ -1085,8 +1136,8 @@ impl Tank {
             20.0
         } else if self.dancing().is_some() {
             15.0
-        } else if away > 120.0 || !self.light {
-            5.0
+        } else if away > 120.0 {
+            8.0
         } else {
             12.0
         }
@@ -1447,10 +1498,7 @@ impl Tank {
             }
             BURY => self.fish.retain(|f| !f.dead),
             LIGHT => {
-                self.light = !self.light;
-                for f in &mut self.fish {
-                    f.goal_t = 0.0;
-                }
+                self.switch(!self.light);
             }
             c if (SIZE0..SIZE0 + 3).contains(&c) => {
                 let (w, h) = (self.cells.w, self.cells.h);
@@ -1585,6 +1633,23 @@ mod tests {
     }
 
     const AREA: RECT = RECT { left: 0, top: 0, right: 1920, bottom: 1040 };
+
+    #[test]
+    fn the_light_goes_out_for_the_night_and_a_knock_wakes_the_fish_drowsy() {
+        let mut t = Tank::empty();
+        t.add_fish(0, 1.0);
+        t.set_night(true);
+        assert!(!t.light);
+        t.tap(t.fish[0].x + 1.0, t.fish[0].y);
+        assert!(t.fish[0].groggy > 0.0 && t.fish[0].scared == 0.0, "drowsy, not darting off");
+        let mut t = Tank::parse(&t.to_text());
+        t.command(LIGHT, &mut 0);
+        t.set_night(true);
+        assert!(t.light, "stays on once the user put it on");
+        t.command(LIGHT, &mut 0);
+        t.set_night(false);
+        assert!(t.light, "on again in the morning");
+    }
 
     #[test]
     fn fish_grow_old_and_die_of_old_age_big_ones_later() {

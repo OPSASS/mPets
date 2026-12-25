@@ -127,6 +127,10 @@ impl Pet {
         } else {
             self.quiet_t = 0.0;
         }
+        if self.bedtime && !self.ordered {
+            self.stop_dance(props, rng, false);
+            return;
+        }
         let over = if self.ordered && beat.is_none() { self.left <= 0.0 } else { self.quiet_t > SONG_GAP };
         if over || self.needs.begging() || self.brain.energy < SPENT || self.pending_poop {
             let tired = self.brain.energy < SPENT;

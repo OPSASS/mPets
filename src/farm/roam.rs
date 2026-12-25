@@ -1,5 +1,6 @@
 use super::birds::Pose;
 use super::*;
+use crate::cells::ZED;
 
 /// Downward pull on a dropped or hopping bird, pixels per second squared.
 const GRAVITY: f32 = 1800.0;
@@ -127,6 +128,9 @@ impl Farm {
         }
         b.doing = Doing::Flap;
         b.left = f32::MAX;
+        if self.night {
+            b.groggy = GROGGY;
+        }
         self.hold_at(i, c);
     }
 
@@ -202,11 +206,13 @@ impl Farm {
                 b.left = 0.6;
             }
         }
+        b.groggy = (b.groggy - dt).max(0.0);
+        let groggy = b.groggy > 0.0;
         let area = area_at(o.x, o.y - 1.0);
         let (l, r) = (area.left as f32 + sw * 0.5, area.right as f32 - sw * 0.5);
         let (t, btm) = (area.top as f32 + sh, area.bottom as f32);
         (o.x, o.y) = (o.x.clamp(l, r.max(l)), o.y.clamp(t, btm.max(t)));
-        let home = b.dead || night || b.hunger > GO_EAT || (o.by_gate && !open);
+        let home = b.dead || (night && !groggy) || b.hunger > GO_EAT || (o.by_gate && !open);
         let door = ((gate.0 + 4.0 * ps).clamp(l, r.max(l)), gate.1.clamp(t, btm.max(t)));
         b.left -= dt;
         if home {
@@ -223,8 +229,11 @@ impl Farm {
         } else if b.left <= 0.0 && o.path.is_none() {
             o.curious = false;
             let gap = (cursor.0 - o.x).hypot(cursor.1 - o.y);
-            let wants_look = gap < CURIOUS_REACH && gap > 60.0 && roll < 0.18;
-            b.doing = if wants_look || roll < 0.5 {
+            let wants_look = !groggy && gap < CURIOUS_REACH && gap > 60.0 && roll < 0.18;
+            b.doing = if groggy {
+                // Half asleep: stands about nodding.
+                Doing::Rest
+            } else if wants_look || roll < 0.5 {
                 Doing::Walk
             } else if roll < 0.62 {
                 Doing::Flap
@@ -283,6 +292,10 @@ impl Farm {
 
     /// A click on a bird outside: it hops and squawks.
     pub(super) fn hop(&mut self, i: usize) {
+        if self.night {
+            self.rouse(i);
+            return;
+        }
         let b = &mut self.birds[i];
         if let Some(o) = b.out.as_mut().filter(|o| !o.held && o.z == 0.0) {
             o.z = 0.1;
@@ -308,6 +321,9 @@ impl Farm {
                     _ => Pose::Stand,
                 }
             };
+            if b.groggy > 0.0 {
+                c.rows(ZED, if b.face > 0.0 { c.w - 4 } else { 0 }, 0, false);
+            }
             let (feet, cx) = ((c.h - 2) as f32, c.w as f32 / 2.0);
             s.draw(&mut c, cx, feet, b.face, pose, s.h, b.dead, (0, 0.0));
             let w = o.win.get_or_insert_with(|| PetWindow::create(WinKind::Pet));

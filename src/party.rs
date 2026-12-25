@@ -29,18 +29,10 @@ impl App {
         if let Some(f) = &mut self.friend {
             f.pet.music = beat;
         }
-        let party = match beat.map(|b| b.groove) {
-            Some(Groove::House) => self.cfg.disco >= 1,
-            Some(Groove::Dance) => self.cfg.disco >= 2,
-            _ => false,
-        };
-        // The ball stays up through the short gap between two songs while the pet still dances.
-        let show = on && (party || (beat.is_none() && self.disco.active() && self.pet.activity == Activity::Dance));
+        // Only while lively music plays: the ball goes back up as soon as it stops.
+        let show = self.cfg.disco && matches!(beat.map(|b| b.groove), Some(Groove::House | Groove::Dance));
         let (px, py) = (self.pet.x as i32, self.pet.y as i32 - 1);
         let area = self.world.monitor_at(px, py).map_or_else(win::work_area, |m| m.work);
-        if !on {
-            self.disco.let_go();
-        }
         self.disco.tick(dt, show, self.cfg.beams, beat, area);
         if std::mem::take(&mut self.disco.restack) {
             self.restack();
@@ -65,11 +57,7 @@ impl App {
         let mut v = vec![
             Item::Sep,
             Item::Cmd(cmd::DANCE_TOGGLE, "Nhảy theo nhạc", c.dance),
-            Item::Sub("Quả cầu disco", vec![
-                Item::Cmd(cmd::DISCO0, "Tắt", c.disco == 0),
-                Item::Cmd(cmd::DISCO0 + 1, "Khi nghe nhạc house", c.disco == 1),
-                Item::Cmd(cmd::DISCO0 + 2, "Khi nghe nhạc sôi động", c.disco == 2),
-            ]),
+            Item::Cmd(cmd::DISCO, "Quả cầu disco", c.disco),
             Item::Cmd(cmd::BEAMS, "Đèn chiếu của quả cầu", c.beams),
         ];
         if let Some(b) = self.music.beat().filter(|_| c.dance) {
@@ -87,7 +75,7 @@ impl App {
                 }
             }
             cmd::BEAMS => self.cfg.beams = !self.cfg.beams,
-            _ => self.cfg.disco = (id - cmd::DISCO0) as u8,
+            _ => self.cfg.disco = !self.cfg.disco,
         }
         self.save();
     }
