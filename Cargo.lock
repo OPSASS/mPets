@@ -125,7 +125,7 @@ dependencies = [
 
 [[package]]
 name = "mpets"
-version = "0.5.3"
+version = "0.5.8"
 dependencies = [
  "image",
  "objc2",

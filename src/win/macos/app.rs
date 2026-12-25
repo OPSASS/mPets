@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use objc2::rc::autoreleasepool;
-use objc2::runtime::{AnyClass, AnyObject, Bool, ClassBuilder, Sel};
+use objc2::runtime::{AnyClass, AnyObject, AnyProtocol, Bool, ClassBuilder, Sel};
 use objc2::{class, msg_send, sel};
 
 use super::ffi::*;
@@ -139,11 +139,167 @@ fn window_class() -> &'static AnyClass {
     })
 }
 
-/// The content view: takes the first click even when the app is not active.
+/// The content view: takes the first click even when the app is not active, and is a text
+/// input client so input methods (Vietnamese Telex and VNI, Chinese, ...) can type into the
+/// app's text boxes.
 fn view_class() -> &'static AnyClass {
     define(c"MPetsView", class!(NSView), |b| unsafe {
         b.add_method(sel!(acceptsFirstMouse:), yes_for as extern "C" fn(_, _, _) -> _);
+        if let Some(p) = AnyProtocol::get(c"NSTextInputClient") {
+            b.add_protocol(p);
+        }
+        b.add_method(sel!(insertText:replacementRange:), insert_text as extern "C" fn(_, _, _, _));
+        b.add_method(sel!(setMarkedText:selectedRange:replacementRange:), set_marked_text as extern "C" fn(_, _, _, _, _));
+        b.add_method(sel!(unmarkText), unmark_text as extern "C" fn(_, _));
+        b.add_method(sel!(hasMarkedText), has_marked_text as extern "C" fn(_, _) -> _);
+        b.add_method(sel!(markedRange), marked_range as extern "C" fn(_, _) -> _);
+        b.add_method(sel!(selectedRange), selected_range as extern "C" fn(_, _) -> _);
+        b.add_method(sel!(validAttributesForMarkedText), valid_attributes as extern "C" fn(_, _) -> _);
+        b.add_method(sel!(attributedSubstringForProposedRange:actualRange:), no_substring as extern "C" fn(_, _, _, _) -> _);
+        b.add_method(sel!(characterIndexForPoint:), no_index as extern "C" fn(_, _, _) -> _);
+        b.add_method(sel!(firstRectForCharacterRange:actualRange:), first_rect as extern "C" fn(_, _, _, _) -> _);
+        b.add_method(sel!(doCommandBySelector:), do_command as extern "C" fn(_, _, _));
     })
+}
+
+thread_local!(static TYPED_TO: Cell<usize> = const { Cell::new(0) });
+// UTF-16 units of the text an input method is still composing, already typed into the box:
+// it is backspaced over when the composition changes or is committed.
+thread_local!(static MARKED: Cell<usize> = const { Cell::new(0) });
+
+/// The string of an NSString or NSAttributedString.
+fn plain(s: Id) -> Id {
+    if s.is_null() {
+        return s;
+    }
+    let attributed: Bool = unsafe { msg_send![s, isKindOfClass: class!(NSAttributedString)] };
+    if attributed.as_bool() {
+        unsafe { msg_send![s, string] }
+    } else {
+        s
+    }
+}
+
+/// Types the UTF-16 units of `s` into window `to`, returning how many.
+fn type_units(s: Id, to: usize) -> usize {
+    let s = plain(s);
+    if s.is_null() {
+        return 0;
+    }
+    let n: usize = unsafe { msg_send![s, length] };
+    for i in 0..n {
+        let u: u16 = unsafe { msg_send![s, characterAtIndex: i] };
+        if !(0xF700..=0xF8FF).contains(&u) {
+            push(EvKind::Char(u), to);
+        }
+    }
+    n
+}
+
+/// Takes back the composing text typed so far.
+fn erase_marked(to: usize) {
+    for _ in 0..MARKED.with(|m| m.replace(0)) {
+        push(EvKind::Char(0x08), to);
+    }
+}
+
+extern "C" fn insert_text(_: *mut AnyObject, _: Sel, s: Id, _: NSRange) {
+    let to = TYPED_TO.with(|t| t.get());
+    if to != 0 {
+        erase_marked(to);
+        type_units(s, to);
+    }
+}
+
+extern "C" fn set_marked_text(_: *mut AnyObject, _: Sel, s: Id, _: NSRange, _: NSRange) {
+    let to = TYPED_TO.with(|t| t.get());
+    if to != 0 {
+        erase_marked(to);
+        let n = type_units(s, to);
+        MARKED.with(|m| m.set(n));
+    }
+}
+
+extern "C" fn unmark_text(_: *mut AnyObject, _: Sel) {
+    MARKED.with(|m| m.set(0));
+}
+
+extern "C" fn has_marked_text(_: *mut AnyObject, _: Sel) -> Bool {
+    Bool::new(MARKED.with(|m| m.get()) > 0)
+}
+
+extern "C" fn marked_range(_: *mut AnyObject, _: Sel) -> NSRange {
+    match MARKED.with(|m| m.get()) {
+        0 => NSRange { location: NS_NOT_FOUND, length: 0 },
+        n => NSRange { location: 0, length: n },
+    }
+}
+
+extern "C" fn selected_range(_: *mut AnyObject, _: Sel) -> NSRange {
+    NSRange { location: MARKED.with(|m| m.get()), length: 0 }
+}
+
+extern "C" fn valid_attributes(_: *mut AnyObject, _: Sel) -> Id {
+    unsafe { msg_send![class!(NSArray), array] }
+}
+
+extern "C" fn no_substring(_: *mut AnyObject, _: Sel, _: NSRange, _: *mut NSRange) -> Id {
+    null_mut()
+}
+
+extern "C" fn no_index(_: *mut AnyObject, _: Sel, _: CGPoint) -> usize {
+    NS_NOT_FOUND
+}
+
+/// Where the input method shows its candidate list: under the window's bottom left corner.
+extern "C" fn first_rect(this: *mut AnyObject, _: Sel, _: NSRange, _: *mut NSRange) -> CGRect {
+    let w: Id = unsafe { msg_send![this, window] };
+    if w.is_null() {
+        return CGRect::default();
+    }
+    let f: CGRect = unsafe { msg_send![w, frame] };
+    CGRect::new(f.origin.x, f.origin.y, 1.0, 1.0)
+}
+
+/// Keys the text system turns into editing commands rather than text.
+extern "C" fn do_command(_: *mut AnyObject, _: Sel, cmd: Sel) {
+    let to = TYPED_TO.with(|t| t.get());
+    let u = if cmd == sel!(deleteBackward:) {
+        0x08
+    } else if cmd == sel!(insertNewline:) {
+        0x0D
+    } else if cmd == sel!(insertTab:) {
+        0x09
+    } else if cmd == sel!(cancelOperation:) {
+        0x1B
+    } else {
+        return;
+    };
+    if to != 0 {
+        push(EvKind::Char(u), to);
+    }
+}
+
+/// Hands a key event to the input methods through the content view of window `to`, which
+/// types the result into it; false when that window has no such view.
+fn type_through_input_method(e: Id, to: usize) -> bool {
+    unsafe {
+        let w = to as Id;
+        let ours: Bool = msg_send![w, isKindOfClass: window_class()];
+        if !ours.as_bool() {
+            return false;
+        }
+        let view: Id = msg_send![w, contentView];
+        if view.is_null() {
+            return false;
+        }
+        if TYPED_TO.with(|t| t.replace(to)) != to {
+            MARKED.with(|m| m.set(0));
+        }
+        let events: Id = msg_send![class!(NSArray), arrayWithObject: e];
+        let _: () = msg_send![view, interpretKeyEvents: events];
+    }
+    true
 }
 
 /// Receives the status item's clicks and the native menu's picks.
@@ -369,7 +525,11 @@ fn translate(e: Id) -> bool {
                     Some(vk) => push(EvKind::KeyDown(vk), to),
                     None => {}
                 }
-                push_chars(e, to);
+                let flags: usize = unsafe { msg_send![e, modifierFlags] };
+                let command = flags & (1 << 20) != 0;
+                if command || !type_through_input_method(e, to) {
+                    push_chars(e, to);
+                }
             }
             return false;
         }
@@ -578,7 +738,12 @@ fn make_window(kind: WinKind, frame: CGRect) -> (Id, Id) {
         let clear: Id = msg_send![class!(NSColor), clearColor];
         let _: () = msg_send![w, setBackgroundColor: clear];
         let _: () = msg_send![w, setHasShadow: Bool::NO];
-        let level: isize = if kind == WinKind::Dialog { 3 } else { 25 };
+        // Bubbles sit one level under the app's own windows (shop, settings), over other apps.
+        let level: isize = match kind {
+            WinKind::Dialog => 3,
+            WinKind::Menu => 2,
+            WinKind::Pet | WinKind::Overlay => 25,
+        };
         let _: () = msg_send![w, setLevel: level];
         // All spaces, stationary in Mission Control, out of the window cycle, over full-screen apps.
         let behavior: usize = if kind == WinKind::Dialog { 1 | 1 << 8 } else { 1 | 1 << 4 | 1 << 6 | 1 << 8 };

@@ -2855,9 +2855,12 @@ impl App {
         self.furniture_to_pet();
         self.props.floor = self.cfg.roam.then_some((self.pet.y, area[0], area[2]));
         if let Some(f) = &mut self.friend {
+            // Its own screen's area, so it can follow a ball onto another screen.
+            let a = self.world.roam_area(f.pet.x as i32, f.pet.y as i32);
+            let a = [a.left as f32, a.top as f32, a.right as f32, a.bottom as f32];
             f.pet.roam = self.cfg.roam;
-            f.pet.roam_area = area;
-            f.props.floor = self.cfg.roam.then_some((f.pet.y, area[0], area[2]));
+            f.pet.roam_area = a;
+            f.props.floor = self.cfg.roam.then_some((f.pet.y, a[0], a[2]));
         }
         if let Some(g) = &mut self.game {
             let cancelled = self.pet.activity != Activity::Game && !g.finished();

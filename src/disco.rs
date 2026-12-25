@@ -143,7 +143,8 @@ impl Disco {
         self.beam_t -= dt;
         if self.beam_t <= 0.0 || self.beams.is_none() {
             self.beam_t = 1.0 / BEAM_FPS;
-            let (w, h) = ((area.right - area.left) / self.bp, (area.bottom - area.top) * 9 / 10 / self.bp);
+            // Rounded up, so the lights cover the whole screen to its edges.
+            let (w, h) = ((area.right - area.left + self.bp - 1) / self.bp, (area.bottom - area.top + self.bp - 1) / self.bp);
             if w <= 0 || h <= 0 {
                 return;
             }
