@@ -32,7 +32,7 @@ Mọi thứ đều nằm trong menu: **chuột phải vào pet**.
 ## Chọn pet
 
 - **Người**: nam hoặc nữ, nhiều kiểu tóc, màu tóc, trang phục và phụ kiện.
-- **Thú cưng**: mèo, chó, thỏ, thằn lằn, gián, rắn, vẹt. Mèo, chó, thỏ, rắn, vẹt có nhiều màu.
+- **Thú cưng**: mèo, chó, thỏ, thằn lằn, gián, rắn, vẹt, vịt. Mèo, chó, thỏ, rắn, vẹt, vịt có nhiều màu.
 - **Vẹt nhại tiếng**: vẹt nghe bạn nói qua micro rồi nhại lại bằng giọng the thé của nó, lúc ngay sau khi nghe, lúc bất chợt nói lại câu đã học được. Lần đầu chọn vẹt, app hỏi bạn có cho dùng micro không. Tiếng thu được chỉ nằm trong bộ nhớ khi app đang chạy, không lưu ra file và không gửi đi đâu. Bật tắt trong **Cài đặt > Âm thanh > Vẹt nhại tiếng**. Nếu vẹt không nghe được gì, app mở trang quyền micro của Windows để bạn bật "Cho phép ứng dụng máy tính truy cập micro".
 - **Bể cá**: một loại pet riêng, ngang hàng với người và thú cưng (xem bên dưới).
 - **Tạo từ ảnh**: dùng ảnh thú cưng hoặc ảnh người thật của bạn. App tự tách nền và cho nhân vật cử động. Có hướng dẫn từng bước và câu lệnh mẫu để nhờ ChatGPT hoặc Gemini vẽ nhân vật theo kiểu **chibi** hoặc **thật** (tỉ lệ như người, vật thật), kể cả ảnh nhiều góc nhìn cho bản 3D. Ảnh 8 góc nhìn được tự nhận ra, kể cả khi bạn nhập ở thẻ 2D. App tự tìm tay, chân và mắt trên ảnh để nhân vật vẫy tay, giơ tay, bước đi và chớp mắt. Câu lệnh mẫu đã kèm quy ước dáng đứng (tay buông hở khỏi thân, hai chân hơi dang, mắt mở) để ảnh tạo ra ghép hoạt ảnh chuẩn.

@@ -2294,6 +2294,8 @@ impl Pet {
             (Species::Roach, _) => BallKind::Crumb,
             (Species::Snake, _) => BallKind::Mouse,
             (Species::Parrot, _) => BallKind::Ball,
+            (Species::Duck, BallKind::Ball) => BallKind::Ball,
+            (Species::Duck, _) => BallKind::Crumb,
         }
     }
 
@@ -5193,9 +5195,9 @@ impl Pet {
         self.roam_yaw = None;
     }
 
-    /// Cat cursor mode is on and the pet is a cat: a cat's arm reaches for the pointer.
+    /// Its limb reaches up for the mouse pointer.
     pub fn reaching(&self) -> bool {
-        self.follow_cursor && !self.human && self.species == Species::Cat
+        self.follow_cursor
     }
 
     fn follow_path(&mut self, dt: f32) {

@@ -1,6 +1,7 @@
 use crate::cells::dim;
 use crate::character::{Character, Key};
 use crate::rng::Rng;
+use crate::voxel::Species;
 use crate::win::{EvKind, PetWindow, WinKind};
 use crate::win::RECT;
 
@@ -475,13 +476,256 @@ impl Giant {
     }
 }
 
-/// A cat's arm reaching up from the bottom of the screen, its white paw touching the mouse
-/// pointer: thick and even, fur colored with patches of a second color. Its base slides along
+/// What reaches up for the mouse pointer.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Limb {
+    Cat,
+    Dog,
+    Rabbit,
+    Lizard,
+    Roach,
+    /// The snake itself, head first.
+    Snake,
+    /// A parrot's wing.
+    Wing,
+    /// A duck's webbed foot.
+    Web,
+    /// A person's hand, pointing, out of a sleeve.
+    Hand,
+}
+
+/// Color of a part of a limb: the fur, the second color, or one of its own.
+#[derive(Clone, Copy)]
+enum Tone {
+    Fur,
+    Patch,
+    Own(u32),
+}
+
+/// A round-ended part of a limb from `a` to `b`, as wide at each end as `r` says. Measured in
+/// arm widths: x to the arm's right, y down the arm from the tip. `rim`: outlined even where it
+/// lies over other parts.
+struct Bone {
+    a: P,
+    b: P,
+    r: (f32, f32),
+    tone: Tone,
+    rim: bool,
+}
+
+const fn bone(a: P, b: P, r: (f32, f32), tone: Tone, rim: bool) -> Bone {
+    Bone { a, b, r, tone, rim }
+}
+
+impl Bone {
+    /// How deep inside it the point `p` lies (negative outside).
+    fn depth(&self, p: P) -> f32 {
+        let (dx, dy) = (self.b.0 - self.a.0, self.b.1 - self.a.1);
+        let (px, py) = (p.0 - self.a.0, p.1 - self.a.1);
+        let t = ((px * dx + py * dy) / (dx * dx + dy * dy).max(1e-6)).clamp(0.0, 1.0);
+        self.r.0 + (self.r.1 - self.r.0) * t - (px - dx * t).hypot(py - dy * t)
+    }
+}
+
+const CLAW: Tone = Tone::Own(0xFF5A_4A4A);
+const WEB: Tone = Tone::Own(0xFFF4_A259);
+const WEB_DARK: Tone = Tone::Own(0xFFE0_8A3C);
+const TONGUE: Tone = Tone::Own(0xFFFF_4D6D);
+const PAD: Tone = Tone::Own(0xFFF0_E0C8);
+const EYE: Tone = Tone::Own(INK);
+const SHINE: Tone = Tone::Own(0xFFFF_FFFF);
+
+const DOG: &[Bone] = &[
+    bone((-0.33, 0.1), (-0.33, 0.3), (0.05, 0.09), CLAW, false),
+    bone((0.33, 0.1), (0.33, 0.3), (0.05, 0.09), CLAW, false),
+    bone((0.0, 0.0), (0.0, 0.2), (0.05, 0.09), CLAW, false),
+    bone((0.0, 0.72), (0.0, 0.95), (0.54, 0.46), Tone::Fur, false),
+    bone((-0.33, 0.4), (-0.33, 0.62), (0.2, 0.2), Tone::Fur, true),
+    bone((0.33, 0.4), (0.33, 0.62), (0.2, 0.2), Tone::Fur, true),
+    bone((0.0, 0.31), (0.0, 0.58), (0.21, 0.21), Tone::Fur, true),
+    bone((0.0, 0.92), (0.0, 1.0), (0.4, 0.4), Tone::Fur, false),
+];
+const RABBIT: &[Bone] = &[
+    bone((0.0, 0.38), (0.0, 0.95), (0.38, 0.33), Tone::Own(SOCK), false),
+    bone((-0.12, 0.12), (-0.12, 0.34), (0.018, 0.018), Tone::Own(BEAN_LINE), false),
+    bone((0.12, 0.12), (0.12, 0.34), (0.018, 0.018), Tone::Own(BEAN_LINE), false),
+];
+const LIZARD: &[Bone] = &[
+    bone((0.0, 1.05), (-0.62, 0.8), (0.11, 0.07), Tone::Fur, false),
+    bone((0.0, 1.05), (0.62, 0.8), (0.11, 0.07), Tone::Fur, false),
+    bone((0.0, 1.05), (-0.4, 0.34), (0.11, 0.07), Tone::Fur, false),
+    bone((0.0, 1.05), (0.4, 0.34), (0.11, 0.07), Tone::Fur, false),
+    bone((0.0, 1.05), (0.0, 0.16), (0.11, 0.07), Tone::Fur, false),
+    bone((0.0, 1.0), (0.0, 1.15), (0.27, 0.22), Tone::Fur, false),
+    bone((-0.64, 0.79), (-0.64, 0.79), (0.14, 0.14), PAD, true),
+    bone((0.64, 0.79), (0.64, 0.79), (0.14, 0.14), PAD, true),
+    bone((-0.42, 0.32), (-0.42, 0.32), (0.14, 0.14), PAD, true),
+    bone((0.42, 0.32), (0.42, 0.32), (0.14, 0.14), PAD, true),
+    bone((0.0, 0.14), (0.0, 0.14), (0.14, 0.14), PAD, true),
+];
+const ROACH: &[Bone] = &[
+    bone((0.0, 0.5), (-0.2, 0.26), (0.08, 0.07), Tone::Fur, false),
+    bone((-0.2, 0.26), (-0.08, 0.0), (0.07, 0.04), Tone::Fur, false),
+    bone((0.0, 0.5), (0.2, 0.26), (0.08, 0.07), Tone::Fur, false),
+    bone((0.2, 0.26), (0.08, 0.0), (0.07, 0.04), Tone::Fur, false),
+    bone((0.0, 0.55), (0.0, 0.9), (0.12, 0.1), Tone::Fur, true),
+    bone((0.0, 1.0), (0.0, 1.35), (0.13, 0.12), Tone::Fur, true),
+];
+const SNAKE: &[Bone] = &[
+    bone((0.0, 0.14), (0.0, 0.4), (0.045, 0.045), TONGUE, false),
+    bone((0.0, 0.14), (-0.1, 0.0), (0.045, 0.035), TONGUE, false),
+    bone((0.0, 0.14), (0.1, 0.0), (0.045, 0.035), TONGUE, false),
+    bone((0.0, 0.6), (0.0, 1.05), (0.31, 0.46), Tone::Fur, false),
+    bone((-0.27, 0.8), (-0.27, 0.86), (0.1, 0.1), EYE, false),
+    bone((0.27, 0.8), (0.27, 0.86), (0.1, 0.1), EYE, false),
+    bone((-0.3, 0.78), (-0.3, 0.78), (0.035, 0.035), SHINE, false),
+    bone((0.24, 0.78), (0.24, 0.78), (0.035, 0.035), SHINE, false),
+    bone((-0.09, 0.42), (-0.09, 0.44), (0.025, 0.025), EYE, false),
+    bone((0.09, 0.42), (0.09, 0.44), (0.025, 0.025), EYE, false),
+];
+const WING: &[Bone] = &[
+    bone((-0.2, 1.5), (-0.62, 0.95), (0.2, 0.13), Tone::Patch, true),
+    bone((0.2, 1.5), (0.62, 0.95), (0.2, 0.13), Tone::Patch, true),
+    bone((-0.1, 1.4), (-0.36, 0.42), (0.2, 0.14), Tone::Patch, true),
+    bone((0.1, 1.4), (0.36, 0.42), (0.2, 0.14), Tone::Patch, true),
+    bone((0.0, 1.4), (0.0, 0.15), (0.2, 0.15), Tone::Patch, true),
+    bone((-0.26, 1.55), (-0.3, 1.2), (0.2, 0.17), Tone::Fur, true),
+    bone((0.26, 1.55), (0.3, 1.2), (0.2, 0.17), Tone::Fur, true),
+    bone((0.0, 1.55), (0.0, 1.05), (0.2, 0.18), Tone::Fur, true),
+    bone((0.0, 1.75), (0.0, 2.1), (0.42, 0.36), Tone::Fur, false),
+];
+const FOOT: &[Bone] = &[
+    bone((0.0, 1.0), (-0.3, 0.42), (0.1, 0.22), WEB, false),
+    bone((0.0, 1.0), (0.3, 0.42), (0.1, 0.22), WEB, false),
+    bone((0.0, 1.0), (0.0, 0.5), (0.1, 0.24), WEB, false),
+    bone((0.0, 1.0), (0.0, 2.8), (0.14, 0.14), WEB, false),
+    bone((0.0, 1.0), (-0.6, 0.32), (0.08, 0.1), WEB_DARK, false),
+    bone((0.0, 1.0), (0.6, 0.32), (0.08, 0.1), WEB_DARK, false),
+    bone((0.0, 1.0), (0.0, 0.1), (0.08, 0.1), WEB_DARK, false),
+];
+const HAND: &[Bone] = &[
+    bone((0.12, 1.3), (0.12, 2.1), (0.25, 0.27), Tone::Fur, false),
+    bone((0.14, 0.98), (0.14, 1.25), (0.35, 0.33), Tone::Fur, false),
+    bone((0.0, 0.13), (0.0, 0.95), (0.13, 0.14), Tone::Fur, true),
+    bone((0.0, 1.05), (0.1, 1.15), (0.2, 0.2), Tone::Fur, false),
+    bone((0.21, 0.76), (0.21, 1.0), (0.12, 0.12), Tone::Fur, true),
+    bone((0.4, 0.82), (0.4, 1.02), (0.12, 0.12), Tone::Fur, true),
+    bone((-0.24, 1.28), (0.16, 1.1), (0.13, 0.11), Tone::Fur, true),
+];
+
+impl Limb {
+    #[cfg(test)]
+    const ALL: [Limb; 9] = [Limb::Cat, Limb::Dog, Limb::Rabbit, Limb::Lizard, Limb::Roach, Limb::Snake, Limb::Wing, Limb::Web, Limb::Hand];
+
+    pub fn of(sp: Species) -> Limb {
+        match sp {
+            Species::Cat => Limb::Cat,
+            Species::Dog => Limb::Dog,
+            Species::Rabbit => Limb::Rabbit,
+            Species::Lizard => Limb::Lizard,
+            Species::Roach => Limb::Roach,
+            Species::Snake => Limb::Snake,
+            Species::Parrot => Limb::Wing,
+            Species::Duck => Limb::Web,
+        }
+    }
+
+    /// The even arm under the paw: where its rounded end begins below the tip, and half its width.
+    fn arm(self) -> (f32, f32) {
+        match self {
+            Limb::Cat => (0.0, 0.5),
+            Limb::Dog => (0.6, 0.4),
+            Limb::Rabbit => (0.6, 0.31),
+            Limb::Lizard => (0.95, 0.2),
+            Limb::Roach => (1.4, 0.15),
+            Limb::Snake => (0.9, 0.34),
+            Limb::Wing => (1.7, 0.34),
+            Limb::Web => (2.4, 0.4),
+            Limb::Hand => (1.75, 0.42),
+        }
+    }
+
+    /// The parts over the arm, the later ones on top.
+    fn bones(self) -> &'static [Bone] {
+        match self {
+            Limb::Cat => &[],
+            Limb::Dog => DOG,
+            Limb::Rabbit => RABBIT,
+            Limb::Lizard => LIZARD,
+            Limb::Roach => ROACH,
+            Limb::Snake => SNAKE,
+            Limb::Wing => WING,
+            Limb::Web => FOOT,
+            Limb::Hand => HAND,
+        }
+    }
+
+    /// Color at (`x`, `y`), or None outside the limb. `line`: width of the outline, `dot`: size
+    /// of a drawn pixel, in arm widths like the rest.
+    fn color(self, x: f32, y: f32, line: f32, dot: f32, fur: u32, patch: Option<u32>) -> Option<u32> {
+        let soft = |c: u32, by: f32| 0xFF00_0000 | dim(c & 0xFF_FFFF, by);
+        let (start, mut half) = self.arm();
+        if self == Limb::Roach {
+            // Bristles pointing up along the leg.
+            half += 0.16 * (1.0 - (y / 0.42).rem_euclid(1.0) * 3.0).max(0.0);
+        }
+        let mut edge = half - if y > start + half { x.abs() } else { x.hypot(y - start - half) };
+        let mut c = match self {
+            Limb::Cat if y < 1.6 => {
+                let groove = y > 0.15 && y < 0.65 && (x.abs() - 0.16).abs() < dot * 0.7;
+                if groove { BEAN_LINE } else { SOCK }
+            }
+            Limb::Cat | Limb::Dog | Limb::Rabbit => patch.filter(|_| patched(y - 0.5, x, 1.0)).unwrap_or(fur),
+            Limb::Lizard => {
+                let spot = ((y * 2.3).rem_euclid(1.0) - 0.5).hypot((x + if (y * 2.3).rem_euclid(2.0) < 1.0 { 0.08 } else { -0.08 }) * 4.0) < 0.3;
+                if spot { patch.unwrap_or(soft(fur, 0.8)) } else { fur }
+            }
+            Limb::Snake if (y / 0.9 + x * x).rem_euclid(1.0) < 0.35 => patch.unwrap_or(soft(fur, 0.75)),
+            Limb::Wing if (y / 0.4 + (x * 9.0).cos() * 0.25).rem_euclid(1.0) < 0.16 => soft(fur, 0.8),
+            Limb::Web if (y / 0.5 + (x * 9.0).cos() * 0.25).rem_euclid(1.0) < 0.12 => soft(fur, 0.88),
+            Limb::Hand => {
+                let cloth = patch.unwrap_or(fur);
+                if y < start + 0.42 { soft(cloth, 0.8) } else { cloth }
+            }
+            _ => fur,
+        };
+        let mut rim = false;
+        if y < 3.0 {
+            // The sleeve and the feathers come down over the limb inside them.
+            let over = matches!(self, Limb::Web | Limb::Hand) && edge > 0.0;
+            for b in self.bones() {
+                let d = b.depth((x, y));
+                if d > 0.0 && !over {
+                    c = match b.tone {
+                        Tone::Fur => fur,
+                        Tone::Patch => patch.unwrap_or(soft(fur, 0.8)),
+                        Tone::Own(c) => c,
+                    };
+                    rim = b.rim && d < line * 0.7;
+                }
+                if !over {
+                    edge = edge.max(d);
+                }
+            }
+        }
+        if edge < 0.0 {
+            return None;
+        }
+        if edge < line || rim {
+            return Some(INK);
+        }
+        Some(if x > half * 0.45 && y > start { soft(c, 0.88) } else { c })
+    }
+}
+
+/// The pet's limb reaching up from the bottom of the screen, its tip touching the mouse
+/// pointer: a paw, a wing, a hand, in the pet's own colors. Its base slides along
 /// after the pointer more slowly than the paw, so the arm leans as the pointer moves and stands
 /// up again when it rests. It lies over everything, lets clicks through, and is drawn again only
 /// when it moves.
 pub struct Reach {
     win: PetWindow,
+    limb: Limb,
     fur: u32,
     patch: Option<u32>,
     /// Arm width in screen px, and screen px per drawn pixel.
@@ -496,10 +740,12 @@ const SOCK: u32 = 0xFFF6_F2EA;
 const BEAN_LINE: u32 = 0xFFB8_A8A0;
 
 impl Reach {
-    /// An arm of fur color `fur` with patches of `patch`, sized for a screen scaled `scale`.
-    pub fn new(fur: u32, patch: Option<u32>, scale: f32) -> Reach {
+    /// A limb of color `fur` (skin for a hand) with patches of `patch` (the sleeve for a hand),
+    /// sized for a screen scaled `scale`.
+    pub fn new(limb: Limb, fur: u32, patch: Option<u32>, scale: f32) -> Reach {
         Reach {
             win: PetWindow::create(WinKind::Overlay),
+            limb,
             fur: 0xFF00_0000 | fur,
             patch: patch.map(|c| 0xFF00_0000 | c),
             wide: (64.0 * scale).round(),
@@ -510,7 +756,7 @@ impl Reach {
         }
     }
 
-    /// Follows the pointer at `cursor`, the arm rising from the line `floor` (the top of the
+    /// Follows the pointer at `cursor`, the limb rising from the line `floor` (the top of the
     /// taskbar) between `left` and `right`. True while it is still catching up.
     pub fn tick(&mut self, dt: f32, cursor: P, floor: f32, left: f32, right: f32) -> bool {
         let w = self.wide;
@@ -536,13 +782,9 @@ impl Reach {
     /// cut off at `floor`.
     fn draw(&mut self, tip: P, from: P, floor: f32) {
         let (w, k) = (self.wide, self.k as f32);
-        let r = w / 2.0;
         let (dx, dy) = (tip.0 - from.0, tip.1 - from.1);
         let len = dx.hypot(dy).max(1.0);
         let u = (dx / len, dy / len);
-        // Center of the rounded paw end, and the arm's length up to it.
-        let cap = (tip.0 - u.0 * r, tip.1 - u.1 * r);
-        let reach = len - r;
         let (l, t) = (from.0.min(tip.0) - w, tip.1.min(from.1) - w);
         let (rr, b) = (from.0.max(tip.0) + w, floor);
         let (gw, gh) = ((((rr - l) / k).ceil() as usize).max(1), (((b - t) / k).ceil() as usize).max(1));
@@ -550,7 +792,6 @@ impl Reach {
         if (self.win.w, self.win.h) != (ww, wh) {
             self.win.resize(ww, wh);
         }
-        let line = k * 2.2;
         let mut px = vec![0u32; gw * gh];
         for gy in 0..gh {
             for gx in 0..gw {
@@ -558,31 +799,15 @@ impl Reach {
                 if p.1 > floor {
                     continue;
                 }
-                let (qx, qy) = (p.0 - from.0, p.1 - from.1);
-                // Along the arm from its base, and across it (+ to the arm's right).
-                let along = qx * u.0 + qy * u.1;
-                let across = qx * -u.1 + qy * u.0;
-                let edge = if along <= reach { r - across.abs() } else { r - (p.0 - cap.0).hypot(p.1 - cap.1) };
-                if edge < 0.0 {
+                let (qx, qy) = (tip.0 - p.0, tip.1 - p.1);
+                let down = qx * u.0 + qy * u.1;
+                let across = qx * u.1 - qy * u.0;
+                if across.abs() > w {
                     continue;
                 }
-                let c = if edge < line {
-                    INK
-                } else {
-                    let back = reach - along;
-                    let mut c = if back < w * 1.1 {
-                        // The sock, two toe grooves on its rounded end.
-                        let groove = back < w * 0.15 && back > -r * 0.7 && ((across.abs() - w * 0.16).abs() < k * 0.7);
-                        if groove { BEAN_LINE } else { SOCK }
-                    } else {
-                        self.patch.filter(|_| patched(back, across, w)).unwrap_or(self.fur)
-                    };
-                    if across > r * 0.45 {
-                        c = 0xFF00_0000 | dim(c & 0xFF_FFFF, 0.88);
-                    }
-                    c
-                };
-                px[gy * gw + gx] = c;
+                if let Some(c) = self.limb.color(across / w, down / w, k * 2.2 / w, k / w, self.fur, self.patch) {
+                    px[gy * gw + gx] = c;
+                }
             }
         }
         let ku = self.k;
@@ -2308,6 +2533,47 @@ mod tests {
             image::imageops::overlay(&mut img, &part, (i % 2 * 960) as i64, (i / 2 * 900) as i64);
         }
         img.save(format!("{dir}/giant_size.png")).unwrap();
+    }
+
+    #[test]
+    fn every_limb_touches_the_pointer_and_reaches_the_floor() {
+        for limb in Limb::ALL {
+            let at = |x: f32, y: f32| limb.color(x, y, 0.05, 0.03, 0xFFF4_A259, None);
+            let near = |y: f32| (-20..=20).any(|i| at(i as f32 * 0.01, y).is_some());
+            assert!(near(0.06), "{limb:?} touches the pointer");
+            assert!((1..200).all(|i| near(0.06 + i as f32 * 0.05)), "{limb:?} is in one piece");
+            assert!((0..200).all(|i| at(-0.99, i as f32 * 0.05).is_none() && at(0.99, i as f32 * 0.05).is_none()), "{limb:?} fits its window");
+        }
+    }
+
+    /// Every limb that reaches for the mouse pointer, in its pet's colors:
+    /// `MPETS_PREVIEW=dir cargo test limb_preview -- --ignored`
+    #[test]
+    #[ignore]
+    fn limb_preview() {
+        use crate::look::Wear;
+        let dir = std::env::var("MPETS_PREVIEW").expect("MPETS_PREVIEW");
+        let mut limbs: Vec<(Limb, u32, Option<u32>)> = Vec::new();
+        for sp in Species::ALL {
+            for coat in [0u8, 1] {
+                let (fur, patch) = crate::fur_colors(&Character::animal_2d(sp, 1, Wear { coat, ..Wear::default() }), sp);
+                limbs.push((Limb::of(sp), fur, patch));
+            }
+        }
+        limbs.push((Limb::Hand, HAND_SKIN, Some(0xFF4A_7BD0)));
+        let mut img = image::RgbaImage::from_pixel(170 * limbs.len() as u32, 420, image::Rgba([225, 228, 235, 255]));
+        for (i, &(limb, fur, patch)) in limbs.iter().enumerate() {
+            let mut r = Reach::new(limb, fur, patch, 1.25);
+            r.draw((130.0, 90.0), (100.0, 500.0), 430.0);
+            let w = r.win.w as usize;
+            for (j, &c) in r.win.buffer().iter().enumerate() {
+                let (x, y) = (j % w + i * 170, j / w);
+                if c >> 24 != 0 && x < img.width() as usize && y < 420 && j % w < 200 {
+                    img.put_pixel(x as u32, y as u32, image::Rgba([(c >> 16) as u8, (c >> 8) as u8, c as u8, 255]));
+                }
+            }
+        }
+        img.save(format!("{dir}/limbs.png")).unwrap();
     }
 
     /// Pets holding out a hand and a foot, the limb leaving their body in a straight line:

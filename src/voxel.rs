@@ -875,11 +875,12 @@ pub enum Species {
     Roach,
     Snake,
     Parrot,
+    Duck,
 }
 
 impl Species {
     /// New species go at the end: sounds sent over the network name a species by its place here.
-    pub const ALL: [Species; 7] = [Species::Cat, Species::Dog, Species::Rabbit, Species::Lizard, Species::Roach, Species::Snake, Species::Parrot];
+    pub const ALL: [Species; 8] = [Species::Cat, Species::Dog, Species::Rabbit, Species::Lizard, Species::Roach, Species::Snake, Species::Parrot, Species::Duck];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -890,6 +891,7 @@ impl Species {
             Species::Roach => "Gián",
             Species::Snake => "Rắn",
             Species::Parrot => "Vẹt",
+            Species::Duck => "Vịt",
         }
     }
 
@@ -902,6 +904,7 @@ impl Species {
             Species::Roach => "roach",
             Species::Snake => "snake",
             Species::Parrot => "parrot",
+            Species::Duck => "duck",
         }
     }
 
@@ -918,6 +921,7 @@ impl Species {
             Species::Roach => roach_model(w),
             Species::Snake => snake_model(w),
             Species::Parrot => parrot_model(w),
+            Species::Duck => duck_model(w),
         }
     }
 
@@ -929,6 +933,7 @@ impl Species {
             Species::Roach => roach_pose,
             Species::Snake => snake_pose,
             Species::Parrot => parrot_pose,
+            Species::Duck => duck_pose,
         }
     }
 
@@ -939,6 +944,7 @@ impl Species {
             Species::Rabbit => (0.75, 0.1),
             Species::Snake => (0.75, 0.15),
             Species::Parrot => (0.7, 0.08),
+            Species::Duck => (0.75, 0.1),
             _ => (0.8, 0.12),
         }
     }
@@ -960,6 +966,7 @@ pub fn coats(sp: Species) -> &'static [&'static str] {
         Species::Rabbit => &["Xám", "Trắng", "Nâu", "Đen"],
         Species::Snake => &["Lục", "San hô", "Bạch tạng", "Hổ mang", "Xanh dương", "Đen"],
         Species::Parrot => &["Xanh lá", "Đỏ", "Xanh dương", "Xám", "Vàng"],
+        Species::Duck => &["Trắng", "Vàng", "Cổ xanh", "Nâu", "Đen"],
         Species::Lizard | Species::Roach => &["Tự nhiên"],
     }
 }
@@ -980,6 +987,7 @@ fn paint_coat(b: &mut Builder, sp: Species, coat: u8, skin: u8) -> (u8, u8) {
         Species::Dog => (b'w', b'b', b'W'),
         Species::Snake => (b'l', b'L', b'n'),
         Species::Parrot => (b'l', b'U', b'y'),
+        Species::Duck => (b'H', b'k', b'W'),
         _ => (b'k', b'k', b'W'),
     };
     let swap: Option<(u8, u8, u8, u8)> = match (sp, coat) {
@@ -1002,6 +1010,9 @@ fn paint_coat(b: &mut Builder, sp: Species, coat: u8, skin: u8) -> (u8, u8) {
         (Species::Parrot, 2) => Some((b'U', b'B', b'Y', b'K')),
         (Species::Parrot, 3) => Some((b'G', b'r', b'k', b'K')),
         (Species::Parrot, 4) => Some((b'Y', b'l', b'O', b'K')),
+        (Species::Duck, 1) => Some((b'n', b'y', b'W', b'K')),
+        (Species::Duck, 3) => Some((b'w', b'b', b'W', b'K')),
+        (Species::Duck, 4) => Some((b'g', b'j', b'k', b'Y')),
         _ => None,
     };
     if let Some((f, m, bl, eye)) = swap {
@@ -1048,6 +1059,25 @@ fn paint_coat(b: &mut Builder, sp: Species, coat: u8, skin: u8) -> (u8, u8) {
                 }
             }
             (b'W', b'u')
+        }
+        // Mallard drake: green head over a white collar, brown chest, grey body.
+        (Species::Duck, 2) => {
+            for (part, (map, _, _)) in b.parts.iter_mut().enumerate() {
+                for (k, c) in map.iter_mut() {
+                    if *c == fur || *c == mark || *c == belly {
+                        *c = match part {
+                            C_HEAD if k[1] >= 2 => b'l',
+                            C_HEAD if k[1] == 1 => b'H',
+                            C_HEAD => b'd',
+                            C_BODY if k[0] >= 2 => b'd',
+                            C_BODY => b'G',
+                            _ if *c == mark => b'U',
+                            _ => b'q',
+                        };
+                    }
+                }
+            }
+            (b'l', b'K')
         }
         // Dalmatian: white with small black spots.
         (Species::Dog, 3) => {
@@ -1636,6 +1666,110 @@ pub fn parrot_pose(key: Key) -> Pose {
             };
         }
         _ => {}
+    }
+    p
+}
+
+/// Duck: a boat-shaped body on short webbed feet, a round head on a neck and a flat bill.
+/// The cat's front legs are its wings, the back legs its feet.
+fn duck_model(w: Wear) -> Model {
+    let mut b = Builder::new();
+    let body = b.part(None, [0.0, 6.0, 0.0]);
+    b.fill(body, (-5, 4), (-2, 2), (-3, 3), b'H');
+    for x in -5..=4 {
+        for (y, z) in [(-2, -3), (-2, 3), (2, -3), (2, 3)] {
+            b.remove(body, x, y, z);
+        }
+    }
+    for y in -2..=2 {
+        for z in [-3, 3] {
+            b.remove(body, 4, y, z);
+            b.remove(body, -5, y, z);
+        }
+    }
+    for z in -3..=3 {
+        b.remove(body, -5, -2, z);
+        b.remove(body, 4, -2, z);
+    }
+    b.paint(body, (-4, 3), (-2, -2), (-2, 2), b'W');
+    let head = b.part(Some(body), [3.0, 2.0, 0.0]);
+    debug_assert_eq!(head, C_HEAD);
+    b.fill(head, (-1, 1), (0, 2), (-1, 1), b'H');
+    b.fill(head, (-2, 2), (3, 7), (-2, 2), b'H');
+    for (x, y) in [(2, 7), (-2, 7), (-2, 3)] {
+        for z in [-2, 2] {
+            b.remove(head, x, y, z);
+        }
+    }
+    // Flat bill, wider than it is tall.
+    b.fill(head, (3, 5), (4, 4), (-1, 1), b'O');
+    b.fill(head, (3, 3), (5, 5), (-1, 1), b'O');
+    b.set(head, 3, 3, 0, MOUTH);
+    for s in [-1, 1] {
+        b.set(head, 1, 6, 2 * s, EYE_TOP);
+        b.set(head, 1, 5, 2 * s, EYE_LOW);
+        b.set(head, 1, 4, 2 * s, CHEEK);
+    }
+    for (i, z) in [4.0f32, -4.0].into_iter().enumerate() {
+        let wing = b.part(Some(body), [2.0, 2.0, z]);
+        debug_assert_eq!(wing, C_LEGS[i]);
+        b.fill(wing, (-6, 0), (-3, 0), (0, 0), b'H');
+        for (x, y) in [(0, -3), (-6, -3), (0, 0)] {
+            b.remove(wing, x, y, 0);
+        }
+        b.paint(wing, (-6, -3), (-3, -2), (0, 0), b'k');
+    }
+    for (i, z) in [2.0f32, -2.0].into_iter().enumerate() {
+        let foot = b.part(Some(body), [0.0, -2.0, z]);
+        debug_assert_eq!(foot, C_LEGS[2 + i]);
+        b.fill(foot, (0, 0), (-2, 0), (0, 0), b'O');
+        b.fill(foot, (0, 2), (-3, -3), (-1, 1), b'O');
+        b.remove(foot, 0, -3, -1);
+        b.remove(foot, 0, -3, 1);
+    }
+    let tail = b.part(Some(body), [-5.0, 1.0, 0.0]);
+    b.fill(tail, (-2, 0), (0, 1), (-1, 1), b'H');
+    let tip = b.part(Some(tail), [-2.5, 1.0, 0.0]);
+    b.fill(tip, (-1, 0), (0, 0), (0, 0), b'k');
+    let (skin, eye) = paint_coat(&mut b, Species::Duck, w.coat, b'H');
+    dress(&mut b, w);
+    b.build_eyes(skin, eye)
+}
+
+/// Duck poses: the parrot's, waddling wider, with a longer neck to dip, tuck and stretch.
+pub fn duck_pose(key: Key) -> Pose {
+    let mut p = parrot_pose(key);
+    p.rot[C_TAIL] = [0.0, 0.0, -0.35];
+    p.rot[C_TIP] = [0.0, 0.0, -0.6];
+    match key {
+        Key::Walk0 | Key::Walk2 | Key::Run0 | Key::Crawl0 => {
+            p.rot[C_BODY][0] = 0.2;
+            p.rot[C_HEAD][0] = -0.2;
+            p.rot[C_TAIL][1] = 0.3;
+        }
+        Key::Walk1 | Key::Walk3 | Key::Run1 | Key::Crawl1 => {
+            p.rot[C_BODY][0] = -0.2;
+            p.rot[C_HEAD][0] = 0.2;
+            p.rot[C_TAIL][1] = -0.3;
+        }
+        Key::Eat0 | Key::Eat1 | Key::Spoon | Key::Lick => {
+            p.rot[C_BODY][2] = -0.25;
+            p.rot[C_HEAD][2] = if key == Key::Eat0 { -1.2 } else { -0.9 };
+        }
+        Key::Sleep | Key::Curl | Key::CurlBreath => {
+            p.shift[1] = -2.0;
+            p.rot[C_HEAD][1] = 2.8;
+            p.rot[C_HEAD][2] = if key == Key::CurlBreath { 0.5 } else { 0.6 };
+        }
+        Key::Tail => p.rot[C_TAIL][1] = 0.6,
+        Key::Sad | Key::Cry0 | Key::Cry1 | Key::Tired => {
+            p.rot[C_HEAD][2] = -0.6;
+            p.rot[C_TAIL][2] = 0.5;
+        }
+        _ => {}
+    }
+    if p.shift[1] < -2.0 {
+        p.shift[1] = -2.0;
     }
     p
 }
