@@ -257,6 +257,9 @@ pub const ICON_SEA: &[&str] = &["......Y..", ".....YYY.", "......Y..", "BB...BB.
 pub const ICON_NOEL: &[&str] = &["....Y....", "...lll...", "..llRll..", "...lll...", "..lYlll..", ".lllllBl.", "lllRlllll", "....b...."];
 pub const ICON_PAW: &[&str] = &[".K..K.", "KKKKKK", ".KKKK.", "KKKKKK", "KKKKKK", ".KKKK."];
 
+/// A paw reaching up for the mouse pointer.
+pub const ICON_REACH: &[&str] = &["K..........", "KK....K.K..", "KHK..KWKWK.", "KHHK.KWWWWK", "KHHHKKWWWWK", "KHHKK.KWWK.", "KK.K..KOOK.", "......KOOK.", "......KOOK.", "......KOOK."];
+
 /// A jigsaw piece, and the piece counts of `puzzle::SIZES`.
 pub const ICON_PUZZLE: &[&str] = &["...KKK.....", "..KuBBK....", "..KBBBK....", "KKKKBKKK...", "KuBBBBBKKK.", "KKKBBBBKBBK", "..KBBBBBBBK", "KKKBBBBKBBK", "KBBBBBBKKK.", "KBBBBBBK...", "KKKKKKKK..."];
 pub const ICON_PIECES: [&[&str]; 4] = [
@@ -433,6 +436,103 @@ impl Drop for BubbleMenu {
     }
 }
 
+/// Room for the bubbles around a pet, measured from its center (px).
+struct Space {
+    left: f32,
+    top: f32,
+    right: f32,
+    bottom: f32,
+    /// How far a bubble's center stays from the edges.
+    edge: f32,
+    /// The bar under the pet (left, top, width, height), and how far a bubble's center stays from it.
+    bar: Option<(f32, f32, f32, f32)>,
+    gap: f32,
+}
+
+impl Space {
+    /// Whether a bubble centered at `p` is on the screen and clear of the bar.
+    fn free(&self, p: (f32, f32)) -> bool {
+        let inside = p.0 >= self.left + self.edge && p.0 <= self.right - self.edge && p.1 >= self.top + self.edge && p.1 <= self.bottom - self.edge;
+        inside
+            && self.bar.is_none_or(|(x, y, w, h)| {
+                let (nx, ny) = (p.0.clamp(x, x + w), p.1.clamp(y, y + h));
+                (p.0 - nx).hypot(p.1 - ny) >= self.gap
+            })
+    }
+
+    /// The longest free stretch of the circle of radius `r`: its first angle and its length.
+    fn arc(&self, r: f32) -> Option<(f32, f32)> {
+        const N: usize = 720;
+        let step = 2.0 * PI / N as f32;
+        // Measured from straight down, where the bar or the taskbar mostly is.
+        let at = |i: usize| PI / 2.0 + i as f32 * step;
+        let ok: Vec<bool> = (0..N).map(|i| self.free((at(i).cos() * r, at(i).sin() * r))).collect();
+        let start = ok.iter().position(|o| !o)?;
+        let (mut best, mut run) = ((0, 0), 0);
+        for j in 1..=N {
+            let i = start + j;
+            if ok[i % N] {
+                run += 1;
+                if run > best.1 {
+                    best = (i + 1 - run, run);
+                }
+            } else {
+                run = 0;
+            }
+        }
+        (best.1 > 0).then(|| (at(best.0), (best.1 - 1) as f32 * step))
+    }
+
+    /// Places for `n` bubbles, neighbours at least `spacing` apart and none closer than `inner`:
+    /// an even ring when it fits, otherwise as few fans as possible toward the open side.
+    fn arrange(&self, n: usize, inner: f32, spacing: f32) -> Vec<(f32, f32)> {
+        let polar = |a: f32, r: f32| (a.cos() * r, a.sin() * r);
+        let grow = spacing / 12.0;
+        let tight = if n > 1 { spacing / (2.0 * (PI / n as f32).sin()) } else { 0.0 };
+        let mut r = inner.max(tight);
+        while r <= inner.max(tight) + spacing {
+            let ring: Vec<_> = (0..n).map(|i| polar(-PI / 2.0 + 2.0 * PI * i as f32 / n as f32, r)).collect();
+            if ring.iter().all(|&p| self.free(p)) {
+                return ring;
+            }
+            r += grow;
+        }
+        // Angle between neighbours, a hair over `spacing` apart.
+        let step = |r: f32| 2.0 * (spacing * 1.001 / (2.0 * r)).min(1.0).asin();
+        for rows in 1..=12 {
+            for more in 0..8 {
+                let r0 = inner + more as f32 * grow;
+                let arcs: Vec<(f32, f32, f32, usize)> = (0..rows)
+                    .map(|i| {
+                        let r = r0 + i as f32 * spacing;
+                        let (from, span) = self.arc(r).unwrap_or((0.0, -1.0));
+                        let fits = if span < 0.0 { 0 } else { ((span / step(r)) as usize + 1).min((2.0 * PI / step(r)) as usize) };
+                        (r, from, span, fits)
+                    })
+                    .collect();
+                let mut seats: usize = arcs.iter().map(|a| a.3).sum();
+                if seats < n {
+                    continue;
+                }
+                let (mut left, mut out) = (n, Vec::with_capacity(n));
+                for (r, from, span, fits) in arcs {
+                    // Each row takes its share, so they look equally full.
+                    let m = (left * fits).div_ceil(seats.max(1));
+                    seats -= fits;
+                    left -= m;
+                    let wide = if m > 1 { (span / (m - 1) as f32).min(step(r) * 1.25).max(step(r)) } else { 0.0 };
+                    let mid = from + span / 2.0;
+                    let first = mid - wide * m.saturating_sub(1) as f32 / 2.0;
+                    out.extend((0..m).map(|j| polar(first + wide * j as f32, r)));
+                }
+                return out;
+            }
+        }
+        // A screen too small for them all.
+        (0..n).map(|i| polar(-PI / 2.0 + 2.0 * PI * i as f32 / n as f32, inner.max(tight))).collect()
+    }
+}
+
 impl BubbleMenu {
     /// `center`: pet center on screen; `pet`: pet size; `area`: work area to stay inside.
     /// A pet size of zero stands for a bare point: the bubbles close in on it, and it moves away
@@ -442,14 +542,12 @@ impl BubbleMenu {
         let rb = 26.0 * k;
         // Center-to-center distance between neighbouring bubbles.
         let spacing = 2.0 * rb + 14.0 * k;
-        let margin = rb + 12.0 * k;
         // Wide enough gaps for the icon badges riding on the arcs.
         let (thick, gap) = (6.0 * k, 10.0 * k);
         let bare = pet == (0.0, 0.0);
         let r0 = if bare { 14.0 * k } else { 0.5 * (pet.0 * 0.9).max(pet.1) + 7.0 * k };
         let r_last = r0 + (stats.len().max(1) - 1) as f32 * (thick + gap);
         let inner = r_last + thick / 2.0 + rb + 10.0 * k;
-        // Full ring when there is room below the pet, otherwise two arcs over its head.
         let ring_r = (spacing / (2.0 * (PI / n as f32).sin())).max(inner);
         // Too many bubbles for one ring around a point go on two.
         let rings = if bare && n > 12 { vec![(6, spacing), (n - 6, 2.0 * spacing)] } else { vec![(n, ring_r)] };
@@ -458,74 +556,7 @@ impl BubbleMenu {
             let fit = |c: f32, lo: i32, hi: i32| c.clamp(lo as f32 + reach, (hi as f32 - reach).max(lo as f32 + reach));
             center = (fit(center.0, area.left, area.right), fit(center.1, area.top, area.bottom));
         }
-        let room = [
-            area.bottom as f32 - center.1,
-            center.1 - area.top as f32,
-            center.0 - area.left as f32,
-            area.right as f32 - center.0,
-        ];
-        let mut pos: Vec<(f32, f32)> = Vec::with_capacity(n);
-        if bare || room.iter().all(|&r| r > ring_r + margin + 10.0) {
-            for (m, r) in rings {
-                for i in 0..m {
-                    let a = -PI / 2.0 + 2.0 * PI * i as f32 / m as f32;
-                    pos.push((a.cos() * r, a.sin() * r));
-                }
-            }
-        } else {
-            // Arcs fanned out toward open space: over the head unless an edge is closer there.
-            let fan = 120.0 * k + 3.0 * spacing;
-            // Over the head when there is room, else below it, else to the roomier side; leaning
-            // away from a near side edge.
-            let lean = if room[2] < fan { 1.0 } else if room[3] < fan { -1.0 } else { 0.0 };
-            let dir = if room[1] > fan {
-                -PI / 2.0 + lean * PI / 4.0
-            } else if room[0] > fan {
-                PI / 2.0 - lean * PI / 4.0
-            } else if room[3] >= room[2] {
-                0.0
-            } else {
-                PI
-            };
-            let rows = if n > 6 { 2 } else { 1 };
-            let first = n.div_ceil(rows);
-            let mut r = inner;
-            let mut done = 0;
-            for row in 0..rows {
-                let m = if row == 0 { first } else { n - first };
-                // Outer row is narrower so its bubbles sit between the inner ones.
-                let span = if row == 0 { 140f32 } else { 110f32 }.to_radians();
-                let step = span / (m as f32 - 1.0).max(1.0);
-                r = r.max(spacing / (2.0 * (step / 2.0).sin()));
-                for j in 0..m {
-                    let a = dir - span / 2.0 + step * j as f32;
-                    pos.push((a.cos() * r, a.sin() * r));
-                }
-                done += m;
-                r += spacing;
-            }
-            debug_assert_eq!(done, n);
-        }
-        // Slide the bubbles back inside the work area where an edge would cut them.
-        let reach = rb + 8.0 * k;
-        let (mut lo_x, mut hi_x, mut lo_y, mut hi_y) = (f32::MAX, f32::MIN, f32::MAX, f32::MIN);
-        for p in &pos {
-            lo_x = lo_x.min(p.0 - reach);
-            hi_x = hi_x.max(p.0 + reach);
-            lo_y = lo_y.min(p.1 - reach);
-            hi_y = hi_y.max(p.1 + reach);
-        }
-        let shift = |lo: f32, hi: f32, c: f32, min: i32, max: i32| {
-            let (a, b) = (min as f32 - (c + lo), max as f32 - (c + hi));
-            if a > 0.0 { a } else if b < 0.0 { b.max(a) } else { 0.0 }
-        };
-        let (sx, sy) = (shift(lo_x, hi_x, center.0, area.left, area.right), shift(lo_y, hi_y, center.1, area.top, area.bottom));
-        for p in &mut pos {
-            p.0 += sx;
-            p.1 += sy;
-        }
-
-        // The room bar sits right under the pet's feet; bubbles in its way move clear of it.
+        // The room bar sits right under the pet's feet, kept inside the screen.
         let (bh, bpad) = (30.0 * k, 4.0 * k);
         let nb = bar.as_ref().map_or(0, |b| b.buttons.len()) as f32;
         // A read-only info line is only as wide as its text (about 6.6 px a character at 13 px).
@@ -536,19 +567,31 @@ impl BubbleMenu {
         let bw = field_w + nb * (bh + bpad) + bpad;
         let feet = pet.1 / 2.0 + 3.0 * k;
         let under_feet = bar.is_some() && center.1 + feet + bh + 4.0 < area.bottom as f32;
-        if under_feet {
-            let gap = rb + 6.0 * k;
-            for p in &mut pos {
-                let (nx, ny) = (p.0.clamp(-bw / 2.0, bw / 2.0), p.1.clamp(feet, feet + bh));
-                if (p.0 - nx).powi(2) + (p.1 - ny).powi(2) < gap * gap {
-                    if center.1 + feet + bh + 2.0 * gap < area.bottom as f32 {
-                        p.1 = feet + bh + gap;
-                    } else {
-                        p.0 = p.0.signum() * (bw / 2.0 + gap);
-                    }
+        let edge = 4.0 * k;
+        let bar_x = (-bw / 2.0).min(area.right as f32 - center.0 - bw - edge).max(area.left as f32 - center.0 + edge);
+        let pos = if bare {
+            let mut pos = Vec::with_capacity(n);
+            for (m, r) in rings {
+                for i in 0..m {
+                    let a = -PI / 2.0 + 2.0 * PI * i as f32 / m as f32;
+                    pos.push((a.cos() * r, a.sin() * r));
                 }
             }
-        }
+            pos
+        } else {
+            // A bar that does not fit under the feet goes over the bubbles: they leave it room.
+            let over = if bar.is_some() && !under_feet { bh + 10.0 * k } else { 0.0 };
+            let space = Space {
+                left: area.left as f32 - center.0,
+                top: area.top as f32 - center.1 + over,
+                right: area.right as f32 - center.0,
+                bottom: area.bottom as f32 - center.1,
+                edge: rb + 8.0 * k,
+                bar: under_feet.then_some((bar_x, feet, bw, bh)),
+                gap: rb + 6.0 * k,
+            };
+            space.arrange(n, inner, spacing)
+        };
 
         let laid: Vec<Laid> = items
             .into_iter()
@@ -577,9 +620,9 @@ impl BubbleMenu {
         let mut bar_rect = (0.0, 0.0, 0.0, 0.0);
         if bar.is_some() {
             let by = if under_feet { feet } else { y0 - bh - 6.0 * k };
-            bar_rect = (-bw / 2.0, by, bw, bh);
-            x0 = x0.min(-bw / 2.0 - 4.0);
-            x1 = x1.max(bw / 2.0 + 4.0);
+            bar_rect = (bar_x, by, bw, bh);
+            x0 = x0.min(bar_x - 4.0);
+            x1 = x1.max(bar_x + bw + 4.0);
             y0 = y0.min(by - 4.0);
             y1 = y1.max(by + bh + 6.0);
         }
@@ -1439,6 +1482,45 @@ fn blit_scaled(buf: &mut [u32], w: usize, h: usize, px: &[u32], iw: usize, ih: u
 }
 
 #[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bubbles_never_overlap_wherever_the_pet_stands() {
+        let (w, h) = (1366.0f32, 728.0f32);
+        for k in [1.0f32, 1.25] {
+            let (rb, spacing) = (26.0 * k, 66.0 * k);
+            for pet in [40.0f32, 68.0, 140.0] {
+                let inner = pet / 2.0 + 91.0 * k;
+                for n in 1..=16 {
+                    for x in [20.0, 200.0, w / 2.0, w - 20.0] {
+                        for y in [pet / 2.0, 200.0, h / 2.0, h - 90.0, h - pet / 2.0] {
+                            let feet = pet / 2.0 + 3.0 * k;
+                            let bw = 222.0 * k;
+                            let bar_x = (-bw / 2.0).min(w - x - bw).max(-x);
+                            let bar = (y + feet + 30.0 * k < h).then_some((bar_x, feet, bw, 30.0 * k));
+                            let space = Space { left: -x, top: -y, right: w - x, bottom: h - y, edge: rb + 8.0 * k, bar, gap: rb + 6.0 * k };
+                            let pos = space.arrange(n, inner, spacing);
+                            let place = format!("{n} bubbles, pet {pet} at {x},{y}, scale {k}");
+                            assert_eq!(pos.len(), n, "{place}");
+                            // Rounding may put a bubble a hair past the line it was fitted to.
+                            let space = Space { edge: space.edge - 0.1, gap: space.gap - 0.1, ..space };
+                            for (i, &p) in pos.iter().enumerate() {
+                                assert!(space.free(p), "{place}: bubble {i} off the screen or on the bar");
+                                assert!(p.0.hypot(p.1) > inner - 1.0, "{place}: bubble {i} on the pet");
+                                for q in &pos[..i] {
+                                    assert!((p.0 - q.0).hypot(p.1 - q.1) > spacing * 0.98, "{place}: bubble {i} on another");
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
 mod preview {
     use super::*;
     use crate::character::{Character, Key};
@@ -1479,6 +1561,10 @@ mod preview {
             ("bubble_topleft", (50.0, 40.0), 0..7),
             ("bubble_top_edge", (900.0, 60.0), 0..7),
             ("bubble_middle", (900.0, 500.0), 0..7),
+            ("bubble_full", (900.0, 500.0), 0..11),
+            ("bubble_full_bottom", (900.0, 1000.0), 0..11),
+            ("bubble_full_low", (900.0, 900.0), 0..11),
+            ("bubble_full_corner", (60.0, 1000.0), 0..11),
         ] {
             let mut its = Vec::new();
             for i in &items[range] {

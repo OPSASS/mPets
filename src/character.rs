@@ -4168,7 +4168,7 @@ mod preview {
         use crate::voxel::{coats, Species};
         let dir = std::env::var("MPETS_PREVIEW").expect("MPETS_PREVIEW");
         let (cw, chh) = (110usize, 90usize);
-        let rows: Vec<(Species, u8, bool)> = [Species::Cat, Species::Dog, Species::Rabbit, Species::Snake]
+        let rows: Vec<(Species, u8, bool)> = [Species::Cat, Species::Dog, Species::Rabbit, Species::Snake, Species::Parrot, Species::Duck]
             .into_iter()
             .flat_map(|sp| (0..coats(sp).len() as u8).flat_map(move |c| [(sp, c, false), (sp, c, true)]))
             .collect();
@@ -4213,6 +4213,7 @@ mod preview {
             ("lizard3d", Character::animal_3d(crate::voxel::Species::Lizard, 1, Wear::default())),
             ("roach3d", Character::animal_3d(crate::voxel::Species::Roach, 1, Wear::default())),
             ("snake3d", Character::animal_3d(crate::voxel::Species::Snake, 1, Wear::default())),
+            ("duck3d", Character::animal_3d(crate::voxel::Species::Duck, 1, Wear::default())),
             ("bonecat3d", Character::skeleton(Some(crate::voxel::Species::Cat), 1, true)),
             ("boneman3d", Character::skeleton(None, 1, true)),
         ] {
@@ -4267,6 +4268,7 @@ mod preview {
             ("lizard2d", Character::animal_2d(crate::voxel::Species::Lizard, 1, Wear::default())),
             ("roach2d", Character::animal_2d(crate::voxel::Species::Roach, 1, Wear::default())),
             ("snake2d", Character::animal_2d(crate::voxel::Species::Snake, 1, Wear::default())),
+            ("duck2d", Character::animal_2d(crate::voxel::Species::Duck, 1, Wear::default())),
             ("bonecat2d", Character::skeleton(Some(crate::voxel::Species::Cat), 1, false)),
             ("bonesnake2d", Character::skeleton(Some(crate::voxel::Species::Snake), 1, false)),
             ("boneman2d", Character::skeleton(None, 1, false)),

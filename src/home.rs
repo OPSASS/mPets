@@ -19,11 +19,13 @@ impl Piece {
             (Piece::Home, Species::Rabbit) => "Chuồng thỏ",
             (Piece::Home, Species::Roach) => "Hộp giấy",
             (Piece::Home, Species::Parrot) => "Lồng vẹt",
+            (Piece::Home, Species::Duck) => "Ao vịt",
             (Piece::Home, _) => "Hang đá",
             (Piece::Gym, Species::Cat) => "Trụ leo",
             (Piece::Gym, Species::Dog) => "Bục nhảy",
             (Piece::Gym, Species::Rabbit) => "Lâu đài gỗ",
             (Piece::Gym, Species::Parrot) => "Giá đậu",
+            (Piece::Gym, Species::Duck) => "Cầu ao",
             (Piece::Gym, _) => "Cành cây",
         }
     }
@@ -183,6 +185,22 @@ fn home_art(sp: Species) -> Art {
             a.outline();
             a
         }
+        Species::Duck => {
+            // A small pond with reeds, a lily pad and stones round the edge.
+            let mut a = Art::new(38, 18);
+            a.oval(0, 8, 38, 10, STONE);
+            a.oval(2, 9, 34, 7, 0xFF5A_A9E6);
+            a.rect(8, 11, 7, 1, 0xFF9A_D8FF);
+            a.rect(18, 14, 8, 1, 0xFF9A_D8FF);
+            a.oval(22, 10, 7, 3, LEAF);
+            a.dot(25, 10, CUSHION);
+            for (x, y) in [(30, 3), (32, 0), (34, 5)] {
+                a.rect(x, y, 1, 13 - y, LEAF);
+                a.rect(x, y, 2, 4, WOOD_DARK);
+            }
+            a.outline();
+            a
+        }
         _ => {
             let mut a = Art::new(30, 14);
             a.oval(0, 0, 30, 24, STONE);
@@ -261,6 +279,20 @@ fn gym_art(sp: Species) -> Art {
             for (i, c) in [ROOF, 0xFFFF_B703, LEAF, 0xFF5A_A9E6].into_iter().enumerate() {
                 a.rect(5, 26 + i as i32 * 2, 2, 2, c);
             }
+            a.outline();
+            a
+        }
+        Species::Duck => {
+            // A little jetty in two steps, water under it.
+            let mut a = Art::new(44, 26);
+            a.rect(0, 22, 44, 4, 0xFF5A_A9E6);
+            a.rect(4, 23, 8, 1, 0xFF9A_D8FF);
+            a.rect(26, 24, 9, 1, 0xFF9A_D8FF);
+            for x in [2, 14, 23, 39] {
+                a.rect(x, if x < 20 { 17 } else { 8 }, 3, 17, WOOD_DARK);
+            }
+            a.ledge(0, 15, 18, WOOD, WOOD_DARK);
+            a.ledge(20, 6, 24, WOOD, WOOD_DARK);
             a.outline();
             a
         }

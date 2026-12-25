@@ -1637,14 +1637,15 @@ fn an_ordered_dance_without_music_ends_by_itself() {
 }
 
 #[test]
-fn cat_cursor_mode_reaches_only_for_a_cat() {
+fn every_pet_reaches_for_the_pointer_when_asked_to() {
     let mut sim = Sim::new(false);
     sim.pet.follow_cursor = true;
-    sim.pet.species = Species::Cat;
+    for sp in Species::ALL {
+        sim.pet.species = sp;
+        assert!(sim.pet.reaching(), "{sp:?}");
+    }
+    sim.pet.human = true;
     assert!(sim.pet.reaching());
-    sim.pet.species = Species::Dog;
-    assert!(!sim.pet.reaching());
-    sim.pet.species = Species::Cat;
     sim.pet.follow_cursor = false;
     assert!(!sim.pet.reaching());
 }

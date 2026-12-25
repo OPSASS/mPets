@@ -267,7 +267,7 @@ mod cmd {
     pub const AUTO_OUTFIT: u32 = 77;
     pub const VIEW_3D: u32 = 108;
     pub const SPECIES0: u32 = 110;
-    pub const SPECIES_LAST: u32 = 116;
+    pub const SPECIES_LAST: u32 = 117;
     pub const FRIEND_NONE: u32 = 120;
     pub const HOME_TOGGLE: u32 = 230;
     pub const GYM_TOGGLE: u32 = 231;
@@ -278,7 +278,7 @@ mod cmd {
     pub const DISCO: u32 = 236;
     pub const LIGHT: u32 = 237;
     pub const FRIEND0: u32 = 190;
-    pub const FRIEND_LAST: u32 = 196;
+    pub const FRIEND_LAST: u32 = 197;
     pub const SHOP: u32 = 126;
     pub const ROAM: u32 = 127;
     pub const VOICE: u32 = 128;
@@ -349,7 +349,7 @@ mod cmd {
     pub const GRAVE: u32 = 185;
     /// Makes the fish tank the pet.
     pub const TANK_PET: u32 = 186;
-    pub const FOLLOW: u32 = 197;
+    pub const FOLLOW: u32 = 238;
     pub const SKELETON: u32 = 179;
     pub const SUMMON: u32 = 20;
     pub const CHASE: u32 = 21;
@@ -416,7 +416,7 @@ struct App {
     bubble: Option<BubbleMenu>,
     /// Giant hand or bouquet held out over the screen, and a poop thrown at it.
     giant: Option<giant::Giant>,
-    /// Cat cursor: the paw reaching from the cat in its corner to the mouse pointer, and
+    /// The pet's limb reaching up to the mouse pointer (see `reach_tick`), and
     /// whether it is still catching up with it.
     reach: Option<giant::Reach>,
     reach_moving: bool,
@@ -748,20 +748,29 @@ fn fur_color(ch: &Character) -> u32 {
 }
 
 /// The two main fur colors of a pet: the most common bright one, and a clearly different
-/// second one for the patches on its arm in cat cursor mode, if it has one.
-fn fur_colors(ch: &Character) -> (u32, Option<u32>) {
+/// second one for the patches on the limb reaching for the pointer, if it has one.
+fn fur_colors(ch: &Character, sp: Species) -> (u32, Option<u32>) {
     let f = ch.frame(Key::Stand);
+    // A snake's belly shows more than its back: its colors are read from the raised head and neck.
+    let rows = if sp == Species::Snake { f.h / 2 } else { f.h };
+    // A cat's dark outline makes the black patches of a calico; others only have real markings.
+    let outline = character::palette(b'K') & 0xFF_FFFF;
     let mut count: HashMap<u32, usize> = HashMap::new();
-    for &c in f.px.iter().filter(|&&c| c >> 24 == 0xFF) {
+    for &c in f.px[..rows * f.w].iter().filter(|&&c| c >> 24 == 0xFF) {
         *count.entry(c & 0xFF_FFFF).or_default() += 1;
     }
-    let main = fur_color(ch) & 0xFF_FFFF;
+    let bright = |c: u32| (c >> 16 & 255) + (c >> 8 & 255) + (c & 255) > 180;
+    let main = if sp == Species::Snake {
+        count.iter().filter(|(c, _)| bright(**c)).max_by_key(|(_, n)| **n).map_or(0x3F_9E52, |(c, _)| *c)
+    } else {
+        fur_color(ch) & 0xFF_FFFF
+    };
     let rgb = |c: u32| [(c >> 16) & 255, (c >> 8) & 255, c & 255].map(|v| v as i32);
     let far = |a: u32, b: u32| rgb(a).iter().zip(rgb(b)).map(|(x, y)| (x - y).abs()).sum::<i32>() > 120;
     let total = count.values().sum::<usize>().max(1);
     let patch = count
         .into_iter()
-        .filter(|&(c, n)| n * 12 > total && far(c, main) && rgb(c).iter().sum::<i32>() > 90 && far(c, 0xF6_F2EA))
+        .filter(|&(c, n)| n * 12 > total && (sp == Species::Cat || c != outline) && far(c, main) && rgb(c).iter().sum::<i32>() > 90 && far(c, 0xF6_F2EA))
         .max_by_key(|&(_, n)| n)
         .map(|(c, _)| c);
     (main, patch)
@@ -1089,6 +1098,7 @@ impl App {
         self.props.cursor_ps = self.win.dpi_scale().round().max(1.0);
         self.prop_views.clear();
         self.last_content = None;
+        self.reach = None;
         self.pet.species = if self.cfg.character.is_none() { self.cfg.species } else { Species::Cat };
         self.sync_furniture();
         self.sync_ear();
@@ -3478,6 +3488,7 @@ impl App {
         let busy = |a: Activity, color: u32| if p.activity == a { 0xFFFF_B703 } else { color };
         let room = self.net.lan.is_some();
         let back = || item(cmd::BACK, Icon::Rows(bubble::ICON_BACK), true, 0xFF9A_A0A6);
+        let follow = || item(cmd::FOLLOW, Icon::Rows(bubble::ICON_REACH), true, if self.cfg.follow { 0xFFFF_B703 } else { 0xFF2E_B8A6 });
         match group {
             None => vec![
                 item(cmd::SWEEP_POOP, Icon::Rows(props::BROOM), true, 0xFFC8_9A5E),
@@ -3525,6 +3536,7 @@ impl App {
                 item(cmd::GAMING, Icon::Rows(bubble::ICON_HANDHELD), true, busy(Activity::Gaming, 0xFFB7_7BE8)),
                 item(cmd::GROUP_GAMES, Icon::Rows(bubble::ICON_PAD), true, 0xFFFF_7EB6),
                 item(cmd::THROW_BALL, Icon::Rows(props::BALL), true, 0xFFF4_A259),
+                follow(),
                 item(cmd::BEAUTY, Icon::Rows(bubble::ICON_MIRROR), true, busy(Activity::Beauty, 0xFFFF_7EB6)),
                 item(cmd::DANCE, Icon::Rows(party::ICON_NOTE), true, busy(Activity::Dance, 0xFFB4_5CFF)),
                 item(cmd::GROUP_PUZZLE, Icon::Rows(bubble::ICON_PUZZLE), self.in_room(), if self.net.puzzle.is_some() { 0xFFFF_B703 } else { 0xFF5A_A9E6 }),
@@ -3537,6 +3549,7 @@ impl App {
                 item(cmd::THROW_BALL, Icon::Rows(props::BALL), true, 0xFFF4_A259),
                 item(cmd::TOY_MOUSE, Icon::Rows(props::TOY_MOUSE), !p.human, 0xFF9A_A0A6),
                 item(cmd::LASER, Icon::Rows(props::LASER_PEN), !p.human, 0xFFFF_4D6D),
+                follow(),
                 item(cmd::DANCE, Icon::Rows(party::ICON_NOTE), true, busy(Activity::Dance, 0xFFB4_5CFF)),
                 item(cmd::GROUP_PUZZLE, Icon::Rows(bubble::ICON_PUZZLE), self.in_room(), if self.net.puzzle.is_some() { 0xFFFF_B703 } else { 0xFF5A_A9E6 }),
                 item(net::LAN_DRAW, Icon::Rows(bubble::ICON_PENCIL), self.in_room(), if self.net.drawing() { 0xFFFF_B703 } else { 0xFFFF_8FAB }),
@@ -3734,6 +3747,8 @@ impl App {
             cmd::GROUP_TRICKS => "Trò nghịch và cử chỉ",
             cmd::TOY_MOUSE => "Thả chuột đồ chơi",
             cmd::LASER => "Chiếu đèn laser",
+            cmd::FOLLOW if self.cfg.follow => "Thôi với theo chuột",
+            cmd::FOLLOW => "Với theo chuột",
             cmd::COVER => "Che màn hình bằng tay to",
             cmd::GROUP_GESTURES => "Cử chỉ tay to",
             cmd::FOOT => "Giơ chân to",
@@ -4068,7 +4083,7 @@ impl App {
         let roam = vec![
             Item::Cmd(cmd::ROAM, "Đi khắp màn hình", self.cfg.roam),
             Item::Cmd(cmd::CHASE, "Đuổi theo chuột", self.cfg.chase),
-            Item::Cmd(cmd::FOLLOW, "Mèo theo chuột", self.cfg.follow),
+            Item::Cmd(cmd::FOLLOW, "Tay với theo chuột", self.cfg.follow),
             Item::Cmd(cmd::STEAL, "Nghịch con trỏ chuột", self.cfg.steal),
             Item::Cmd(cmd::MISCHIEF_TOGGLE, "Nghịch cửa sổ app", self.cfg.mischief),
             Item::Cmd(cmd::NIGHT_TOGGLE, "Làm tối màn hình khi ngủ", self.cfg.night),
@@ -4521,8 +4536,8 @@ impl App {
         v
     }
 
-    /// Cat cursor: keeps the paw of a cat's arm, reaching up from the bottom of the screen, on
-    /// the mouse pointer.
+    /// Keeps the tip of the pet's limb, reaching up from the bottom of the screen, on the mouse
+    /// pointer.
     fn reach_tick(&mut self, dt: f32) {
         let on = self.pet.reaching() && !self.hidden && !self.cfg.no_pet() && self.pet.visible() && self.giant.is_none();
         if !on {
@@ -4533,8 +4548,13 @@ impl App {
         let cursor = win::cursor();
         let work = self.world.monitor_at(cursor.0 as i32, cursor.1 as i32).map_or_else(win::work_area, |m| m.work);
         if self.reach.is_none() {
-            let (fur, patch) = fur_colors(&self.ch);
-            self.reach = Some(giant::Reach::new(fur, patch, win::system_scale()));
+            let (limb, (fur, patch)) = if self.pet.human {
+                let (skin, sleeve) = limb_colors(&self.ch, true, pet::Stunt::Hi);
+                (giant::Limb::Hand, (skin, sleeve))
+            } else {
+                (giant::Limb::of(self.pet.species), fur_colors(&self.ch, self.pet.species))
+            };
+            self.reach = Some(giant::Reach::new(limb, fur, patch, win::system_scale()));
         }
         if let Some(r) = &mut self.reach {
             self.reach_moving = r.tick(dt, cursor, work.bottom as f32, work.left as f32, work.right as f32);

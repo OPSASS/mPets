@@ -473,6 +473,9 @@ const HISSES_SAD: &[&str] = &["*cuộn tròn lại*", "Xì...", "*gục đầu l
 const SQUAWKS: &[&str] = &["Ráaa!", "Xin chàoo!", "Vẹt đẹp trai!", "*nghiêng đầu*", "Ráa? Ráa!", "Ăn hạt! Ăn hạt!"];
 const SQUAWKS_SAD: &[&str] = &["*xù lông*", "Ráa...", "Vẹt buồn...", "*rúc đầu vào cánh*"];
 const SQUAWKS_HAPPY: &[&str] = &["*vỗ cánh phành phạch*", "Ráaa ráaa!", "Giỏi quá! Giỏi quá!", "*nhún nhảy*"];
+const QUACKS: &[&str] = &["Cạp cạp!", "Quạc!", "Cạp?", "*rỉa lông*", "Quạc quạc quạc!", "*lạch bạch*"];
+const QUACKS_SAD: &[&str] = &["Quạc...", "*rúc mỏ vào cánh*", "Cạp... cạp...", "*cụp đuôi*"];
+const QUACKS_HAPPY: &[&str] = &["Cạp cạp cạp!", "*vẫy đuôi*", "*vỗ cánh*", "Quạc quạc!"];
 const HISSES_HAPPY: &[&str] = &["*lắc lư đầu*", "Xì xì xì~!", "*quấn lấy tay bạn*"];
 
 fn lines(t: Topic) -> &'static [&'static str] {
@@ -750,6 +753,7 @@ impl Talker {
             Species::Roach => (RUSTLES, RUSTLES_SAD, RUSTLES_HAPPY),
             Species::Snake => (HISSES, HISSES_SAD, HISSES_HAPPY),
             Species::Parrot => (SQUAWKS, SQUAWKS_SAD, SQUAWKS_HAPPY),
+            Species::Duck => (QUACKS, QUACKS_SAD, QUACKS_HAPPY),
         };
         let l = if sad { sadl } else if happy { happyl } else { plain };
         self.pick(9000 + self.persona.species as usize * 3 + sad as usize + 2 * happy as usize, l, rng)
