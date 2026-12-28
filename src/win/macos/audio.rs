@@ -231,6 +231,8 @@ pub struct SystemTap {
     proc_id: AudioDeviceIOProcID,
     output: AudioObjectID,
     heard: *mut Mutex<VecDeque<f32>>,
+    /// Leaves this app's own sounds out: Core Audio knows the app only once it has used audio.
+    pub without_own: bool,
     destroy_tap: unsafe extern "C" fn(AudioObjectID) -> OSStatus,
 }
 
@@ -409,7 +411,7 @@ impl SystemTap {
                 drop(Box::from_raw(heard));
                 return None;
             }
-            Some(SystemTap { rate: fmt.mSampleRate as u32, tap, agg, proc_id, output, heard, destroy_tap })
+            Some(SystemTap { rate: fmt.mSampleRate as u32, tap, agg, proc_id, output, heard, without_own: own != 0, destroy_tap })
         }
     }
 

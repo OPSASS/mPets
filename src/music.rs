@@ -72,7 +72,6 @@ struct Reading {
 
 struct Worker {
     stop: Arc<AtomicBool>,
-    hush: Arc<AtomicBool>,
     out: Arc<Mutex<Reading>>,
     thread: Option<JoinHandle<()>>,
 }
@@ -107,19 +106,10 @@ impl Music {
             return;
         }
         let stop = Arc::new(AtomicBool::new(false));
-        let hush = Arc::new(AtomicBool::new(false));
         let out = Arc::new(Mutex::new(Reading::default()));
-        let (s, h, o) = (stop.clone(), hush.clone(), out.clone());
-        let thread = std::thread::Builder::new().name("music".into()).spawn(move || listen(&s, &h, &o)).ok();
-        self.worker = Some(Worker { stop, hush, out, thread });
-    }
-
-    /// The app is playing a long sound of its own (snoring, purring, the sea): it must not be
-    /// taken for music starting.
-    pub fn hush(&self, on: bool) {
-        if let Some(w) = &self.worker {
-            w.hush.store(on, Ordering::Relaxed);
-        }
+        let (s, o) = (stop.clone(), out.clone());
+        let thread = std::thread::Builder::new().name("music".into()).spawn(move || listen(&s, &o)).ok();
+        self.worker = Some(Worker { stop, out, thread });
     }
 
     pub fn beat(&self) -> Option<Beat> {
@@ -146,7 +136,7 @@ impl Votes {
 
     /// Judges `ana` when it is time and publishes the result in `out`. `title` names the style
     /// the playing song's title hints at; it is asked only now and then, while music plays.
-    fn tick(&mut self, ana: &Analyzer, now: Instant, out: &Mutex<Reading>, hush: &AtomicBool, title: impl FnOnce() -> Option<Groove>) {
+    fn tick(&mut self, ana: &Analyzer, now: Instant, out: &Mutex<Reading>, title: impl FnOnce() -> Option<Groove>) {
         if now - self.judge_t < Duration::from_millis(500) {
             return;
         }
@@ -185,7 +175,7 @@ impl Votes {
                     _ => 4,
                 };
                 let won = if party(&best) && !party(&r.groove) { votes.iter().filter(|v| party(v)).count() } else { count(best) };
-                if won >= need && !(r.groove.is_none() && hush.load(Ordering::Relaxed)) {
+                if won >= need {
                     r.groove = best;
                 }
                 if votes.len() >= 4 && votes.iter().rev().take(4).all(|v| v.is_none()) {
@@ -199,6 +189,33 @@ impl Votes {
         if let Ok(mut o) = out.lock() {
             *o = r;
         }
+    }
+}
+
+#[cfg_attr(target_os = "macos", allow(dead_code))]
+/// Tells music from the app's own sounds where both are heard mixed together (the level meter of
+/// the speakers, or a stream of the whole device).
+struct OwnSound {
+    /// When something was last heard that was surely not the app.
+    clean: Option<Instant>,
+}
+
+#[cfg_attr(target_os = "macos", allow(dead_code))]
+impl OwnSound {
+    /// How long music already followed is trusted to go on under the app's own sounds.
+    const TRUST: Duration = Duration::from_secs(8);
+
+    fn new() -> OwnSound {
+        OwnSound { clean: None }
+    }
+
+    /// Whether what is `loud` now counts as music playing, while the app itself is `own`
+    /// audible. `dancing`: music was being followed already.
+    fn counts(&mut self, loud: bool, own: bool, dancing: bool, now: Instant) -> bool {
+        if loud && !own {
+            self.clean = Some(now);
+        }
+        loud && (!own || dancing && self.clean.is_some_and(|t| now - t < Self::TRUST))
     }
 }
 
@@ -546,6 +563,18 @@ mod tests {
         let f = notes[k % notes.len()];
         let env = (at / 0.25).min(1.0) * (-at * 0.6).exp();
         0.25 * env * ((std::f32::consts::TAU * f * t).sin() + 0.4 * (std::f32::consts::TAU * 2.0 * f * t).sin()) + 0.05 * (std::f32::consts::TAU * 110.0 * t).sin()
+    }
+
+    #[test]
+    fn the_apps_own_sounds_are_not_music() {
+        let t0 = Instant::now();
+        let at = |s: f32| t0 + Duration::from_secs_f32(s);
+        let mut o = OwnSound::new();
+        assert!(!o.counts(true, true, false, at(0.0)), "a pet singing in silence");
+        assert!(o.counts(true, false, false, at(1.0)), "a song");
+        assert!(!o.counts(true, true, false, at(1.1)), "a pet right after some short sound");
+        assert!(o.counts(true, true, true, at(5.0)), "the dance goes on when a pet laughs over the song");
+        assert!(!o.counts(true, true, true, at(10.0)), "but its voice alone does not keep it going");
     }
 
     #[test]
