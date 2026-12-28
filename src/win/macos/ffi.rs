@@ -212,6 +212,7 @@ unsafe extern "C" {
         intent: i32,
     ) -> CGImageRef;
     pub fn CGDataProviderCreateWithData(info: *mut c_void, data: *const c_void, size: usize, release: Option<unsafe extern "C" fn(*mut c_void, *const c_void, usize)>) -> *mut c_void;
+    pub fn CGDataProviderCreateWithCFData(data: CFDataRef) -> *mut c_void;
     pub fn CGDataProviderRelease(p: *mut c_void);
     pub fn CGColorCreateSRGB(r: f64, g: f64, b: f64, a: f64) -> CGColorRef;
     pub fn CGColorRelease(c: CGColorRef);
