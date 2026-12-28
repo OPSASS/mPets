@@ -1,4 +1,5 @@
-Sound effects from BigSoundBank.com by Joseph Sardin, licensed CC0 1.0 (public domain).
+Sound effects from BigSoundBank.com by Joseph Sardin, licensed CC0 1.0 (public domain),
+except the pig, from Freesound.org under the same licence (see its line).
 Converted to mono 16-bit 22050 Hz for MPets. Every voice is cut from ONE recording, so a pet
 always sounds like the same animal or person; numbered files are separate sounds from that
 recording and *_loop files are seamless loops of it.
@@ -75,6 +76,12 @@ hen_cluck_1..3.wav       #0453 Annoyed Hen
 rooster_crow.wav         #0283 Rooster Song
 duck_quack_1..3.wav      #0276 Ducks
 goose_honk.wav           #0276 Ducks (pitched down)
+cow_moo_1..3.wav         #2382, #2384, #2386 Cow moos 2, 4, 6
+goat_bleat_1..2.wav      #0279, #0280 Bleating goat 1, 2
+sheep_baa_1..3.wav       #2343, #2345, #2350 Sheep 1, 3, 8
+horse_neigh.wav          #0863 Horse neighing 3
+pig_oink_1..3.wav        Freesound #652361 "Pig grunts.wav" by nomerodin1, CC0 1.0
+                         https://freesound.org/people/nomerodin1/sounds/652361/
 
 Made for MPets by synthesis (no recordings used; same license as MPets itself):
 man_/woman_talk_*, sing_*, giggle_*, sob_*, rant_*, woman_hum_*, woman_sigh_*,

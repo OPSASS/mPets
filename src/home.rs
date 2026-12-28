@@ -378,7 +378,13 @@ impl Furniture {
             .collect()
     }
 
-    /// Mouse on the piece: dragged along, and put down on the floor below when let go. Returns
+    /// The unseen ledge at its foot while it stands in mid-air.
+    pub fn base(&self, world: &World) -> Option<Surface> {
+        let (x, y) = (self.at.0 as f32, self.at.1 as f32);
+        (!self.dragged() && !world.solid_at(x, y)).then(|| crate::props::pin(x, y, self.size.0 as f32 / 2.0 + 60.0))
+    }
+
+    /// Mouse on the piece: dragged along, and left standing where it is let go. Returns
     /// true for a click that did not move it.
     pub fn event(&mut self, down: bool, up: bool, c: (f32, f32), world: &World) -> bool {
         let c = (c.0 as i32, c.1 as i32);
@@ -394,7 +400,7 @@ impl Furniture {
             if !moved {
                 return true;
             }
-            self.at = settle(world, to);
+            self.at = keep_on_screen(world, to, self.size);
             self.show();
             return false;
         }
@@ -416,7 +422,15 @@ impl Furniture {
     }
 }
 
-/// Where a piece let go at `at` comes to stand: on the bottom edge of the screen under it.
+/// `at` (bottom centre of a piece of `size`), moved only as far as it takes to keep the piece on
+/// the screen it was let go on.
+fn keep_on_screen(world: &World, at: (i32, i32), size: (i32, i32)) -> (i32, i32) {
+    let Some(a) = world.monitor_at(at.0, at.1 - size.1 / 2).map(|m| m.work) else { return at };
+    let half = size.0 / 2;
+    (at.0.clamp(a.left + half, (a.right - half).max(a.left + half)), at.1.clamp(a.top + size.1, a.bottom.max(a.top + size.1)))
+}
+
+/// Where a new piece at `at` comes to stand: on the bottom edge of the screen under it.
 pub fn settle(world: &World, at: (i32, i32)) -> (i32, i32) {
     let floor = world.floor_at(at.0 as f32).or_else(|| world.surfaces.iter().find(|s| s.hwnd == 0).copied());
     floor.map_or(at, |f| (at.0.clamp(f.left + 20, f.right - 20), f.y))

@@ -201,7 +201,23 @@ pub enum Social {
     Kiss,
     /// Walks over to a pet that just came into the room and waves hello.
     Wave,
+    /// Goes to see the animals of a yard (the buddy is the animal, or the yard's front).
+    Visit(Visiting),
 }
+
+/// What the pet does with the animals of a yard.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Visiting {
+    /// Strokes one (a person) or sniffs at it.
+    Pat,
+    /// Runs after one that runs away.
+    Chase,
+    /// Feeds them all and cleans up.
+    Tend,
+}
+
+/// Seconds a pet runs after an animal.
+const VISIT_CHASE: f32 = 6.0;
 
 /// What a walk together is for.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -429,6 +445,14 @@ const SPRAWL: Seq = &[(Key::Sprawl, 1.0)];
 const PLEAD: Seq = &[(Key::Beg, 1.6), (Key::Tilt, 0.4), (Key::Beg, 1.2), (Key::Blink, 0.2)];
 const BACK: Seq = &[(Key::Back, 1.0)];
 const BACK_SIT: Seq = &[(Key::BackSit, 1.0)];
+/// Helpless with laughter on the floor: shaking, rolling onto the back and over again.
+const GIGGLE_HUMAN: Seq = &[(Key::Sprawl, 0.2), (Key::LieBlink, 0.18), (Key::Sprawl, 0.2), (Key::LieBlink, 0.18), (Key::BellyUp, 0.45), (Key::LieBlink, 0.2), (Key::Sprawl, 0.3)];
+const GIGGLE_ANIMAL: Seq = &[(Key::Sprawl, 0.3), (Key::LieBlink, 0.2), (Key::BellyUp, 0.45), (Key::LieBlink, 0.15), (Key::BellyUp, 0.45), (Key::LieBlink, 0.2)];
+/// Seconds of stroking that make it collapse laughing, how long it goes on after the hand
+/// stops, and the longest fit.
+const TICKLE_TIME: f32 = 3.0;
+const FIT_TAIL: f32 = 1.6;
+const FIT_MAX: f32 = 15.0;
 const BELLY: Seq = &[(Key::Lie, 0.3), (Key::BellyUp, 2.6), (Key::Lie, 0.4)];
 /// Rolling about on its back with a toy between the paws.
 const TUSSLE: Seq = &[(Key::BellyUp, 0.35), (Key::Lie, 0.25), (Key::BellyUp, 0.3), (Key::Shake0, 0.15), (Key::BellyUp, 0.35), (Key::Lie, 0.2)];
@@ -458,6 +482,8 @@ const CHEW: Seq = &[(Key::Eat0, 0.18), (Key::Eat1, 0.18), (Key::Eat0, 0.18), (Ke
 const SNIFF: Seq = &[(Key::Eat1, 0.6), (Key::Happy, 0.5), (Key::Eat1, 0.4), (Key::Tail, 0.6)];
 const CHAT: Seq = &[(Key::Wave0, 0.3), (Key::Wave1, 0.3), (Key::Happy, 0.6), (Key::Nod, 0.5), (Key::Stand, 0.4)];
 const ARGUE: Seq = &[(Key::Angry, 0.5), (Key::Wave0, 0.25), (Key::Angry, 0.4), (Key::Wave1, 0.25), (Key::Pose, 0.5)];
+const STROKE: Seq = &[(Key::Squat, 0.4), (Key::Reach, 0.7), (Key::Nod, 0.3), (Key::Reach, 0.7), (Key::Happy, 0.6)];
+const SCATTER: Seq = &[(Key::Squat, 0.35), (Key::ArmsUp, 0.3), (Key::Squat, 0.35), (Key::ArmsUp, 0.3), (Key::Happy, 0.8)];
 const HUG: Seq = &[(Key::Shy, 1.4), (Key::Happy, 0.8), (Key::Shy, 1.2)];
 const KISS: Seq = &[(Key::Tilt, 0.3), (Key::Nod, 1.1), (Key::Happy, 0.9)];
 const KISSED: Seq = &[(Key::Blink, 0.3), (Key::Shy, 1.6), (Key::Happy, 0.6)];
@@ -590,7 +616,7 @@ pub struct Pet {
     pub steal_enabled: bool,
     /// Asks the app to rescan windows now (e.g. its ground just vanished).
     pub want_refresh: bool,
-    half_w: f32,
+    pub half_w: f32,
     body_h: f32,
     /// Size of the climbing frame on screen.
     climb_w: f32,
@@ -708,6 +734,11 @@ pub struct Pet {
     stroke: f32,
     /// Seconds left of "being petted" (keeps the petting sound looping while the hand moves).
     petting: f32,
+    /// Seconds of stroking built up toward a laughing fit.
+    tickle: f32,
+    /// Seconds the laughing fit has gone on; None when not laughing.
+    fit: Option<f32>,
+    laugh_t: f32,
     /// Seconds until the next sneeze or cough (people).
     sneeze_cd: f32,
     /// Seconds a person has been on their feet; they only sit down once it passes `stand_need`.
@@ -911,6 +942,9 @@ impl Pet {
             tease: 0.0,
             stroke: 0.0,
             petting: 0.0,
+            tickle: 0.0,
+            fit: None,
+            laugh_t: 0.0,
             sneeze_cd: 150.0,
             stand_t: 0.0,
             stand_need: 60.0,
@@ -1354,7 +1388,7 @@ impl Pet {
 
     /// Back to normal gravity after free steering (lands on the nearest surface below).
     pub fn let_go(&mut self) {
-        if !self.roam && self.ground.is_some_and(|g| g.hwnd == 0) && matches!(self.mode, Mode::Idle | Mode::Sit | Mode::Lie | Mode::Loaf | Mode::Walk) {
+        if !self.roam && self.ground.is_some_and(|g| g.hwnd == 0) && matches!(self.mode, Mode::Idle | Mode::Sit | Mode::Lie | Mode::Loaf | Mode::Walk | Mode::Happy) {
             self.path = None;
             self.roam_yaw = None;
             self.fall(0.0, 0.0);
@@ -1603,7 +1637,8 @@ impl Pet {
         if !self.visible() {
             return None;
         }
-        if self.petting > 0.0 && self.press.is_none() {
+        // A person in a laughing fit is heard laughing instead (see `laugh`).
+        if self.petting > 0.0 && self.press.is_none() && !(self.human && self.fit.is_some()) {
             return Some(Sfx::Purr);
         }
         // Scuffling with the other pet: a running cat-fight soundtrack.
@@ -2860,8 +2895,56 @@ impl Pet {
         }
     }
 
+    /// Stroked long enough it falls down laughing, for as long as the hand keeps at it. True
+    /// while it laughs.
+    fn laugh(&mut self, dt: f32, rubbed: bool, rng: &mut Rng) -> bool {
+        if let Some(t) = self.fit {
+            if self.mode != Mode::Act {
+                // Over, or picked up, clicked or called away in the middle of it.
+                self.fit = None;
+                if self.mode == Mode::Idle {
+                    self.set_mode(Mode::Happy, 1.2);
+                }
+                return false;
+            }
+            self.fit = Some(t + dt);
+            if rubbed && t < FIT_MAX {
+                self.petting = 0.6;
+                self.timer = self.timer.max(FIT_TAIL);
+            }
+            self.laugh_t -= dt;
+            if self.laugh_t <= 0.0 {
+                self.laugh_t = 0.9;
+                self.sfx(if self.human { Sfx::Happy } else { Sfx::Purr });
+                self.hearts(1, rng);
+            }
+            return true;
+        }
+        self.tickle = if rubbed { self.tickle + dt } else { (self.tickle - dt * 0.7).max(0.0) };
+        let free = matches!(self.mode, Mode::Idle | Mode::Walk | Mode::Loaf | Mode::Sit | Mode::Lie | Mode::Groom | Mode::Happy);
+        if self.tickle < TICKLE_TIME || !free || self.activity != Activity::None || self.ground.is_none() || self.needs.angry() {
+            return false;
+        }
+        self.tickle = 0.0;
+        self.stroke = 0.0;
+        self.fit = Some(0.0);
+        self.laugh_t = 0.0;
+        self.interact_t = 2.0;
+        self.brain.feel(Feel::Petted);
+        self.needs.bump(3.0);
+        self.play(if self.human { GIGGLE_HUMAN } else { GIGGLE_ANIMAL }, true, FIT_TAIL);
+        true
+    }
+
     /// Stroking with the cursor (hovering and moving over the pet).
     fn touch(&mut self, dt: f32, inp: &Input, moved: f32, rng: &mut Rng) {
+        let on = inp.hover && self.press.is_none();
+        if self.laugh(dt, on && moved > 0.5, rng) {
+            if on {
+                self.touched();
+            }
+            return;
+        }
         if !(inp.hover && self.press.is_none()) {
             self.hover = 0.0;
             self.stroke = (self.stroke - dt * 80.0).max(0.0);
@@ -4092,6 +4175,79 @@ impl Pet {
         (self.activity == Activity::Social).then_some(self.social)
     }
 
+    /// On a visit to a yard: it got there and starts what it came for.
+    pub fn visit_there(&self) -> bool {
+        matches!(self.social(), Some(Social::Visit(_))) && self.phase > 0
+    }
+
+    /// Goes up to the animal (or the front of its yard) and strokes it, runs after it or feeds
+    /// everyone; the app moves the animals along.
+    #[allow(clippy::too_many_arguments)]
+    fn do_visit(&mut self, what: Visiting, b: &Buddy, dt: f32, world: &World, props: &mut Props, mis: &mut Mischief, rng: &mut Rng) {
+        let dx = b.x - self.x;
+        if self.phase == 0 {
+            if self.act_t > 40.0 {
+                self.end_activity(props, mis);
+                return;
+            }
+            let gap = if what == Visiting::Tend { 0.0 } else { (self.half_w + b.half_w) * 0.9 };
+            let (l, r) = match self.ground {
+                Some(g) if !self.roam => (g.left as f32, g.right as f32),
+                _ => (self.roam_area[0], self.roam_area[2]),
+            };
+            let (l, r) = (l + self.half_w, r - self.half_w);
+            // On the side it comes from, unless there is no room between the animal and the edge.
+            let mut side = if dx > 0.0 { -1.0 } else { 1.0 };
+            if !(l..=r).contains(&(b.x + side * gap)) {
+                side = -side;
+            }
+            let to = (b.x + side * gap).clamp(l, r.max(l));
+            let ty = if self.roam { b.y.max(self.roam_area[1] + self.body_h) } else { self.y };
+            let far = (to - self.x).abs() > 260.0;
+            let speed = if what == Visiting::Chase || far { self.run_speed() * 0.6 } else { self.walk_speed() * 1.2 };
+            let near = (to - self.x).hypot(ty - self.y);
+            if near > 8.0 && !(what == Visiting::Chase && near < 60.0) {
+                let _ = self.step_to(to, ty, speed, dt, world, rng);
+                return;
+            }
+            self.roam_yaw = None;
+            if dx.abs() > 1.0 {
+                self.facing = dx.signum();
+            }
+            self.phase = 1;
+            self.phase_t = VISIT_CHASE;
+            match what {
+                Visiting::Pat => {
+                    self.play(if self.human { STROKE } else { SNIFF }, false, 0.0);
+                    self.sfx(if self.human { Sfx::Happy } else { Sfx::Meow });
+                    self.hearts(1, rng);
+                }
+                Visiting::Chase => self.sfx(Sfx::Play),
+                Visiting::Tend => self.play(SCATTER, false, 0.0),
+            }
+            return;
+        }
+        let over = if what == Visiting::Chase { self.phase_t <= 0.0 } else { self.act_over() };
+        if over {
+            self.roam_yaw = None;
+            self.brain.feel(Feel::Novelty);
+            self.needs.bump(4.0);
+            self.end_activity(props, mis);
+            self.set_mode(Mode::Happy, 1.0);
+            return;
+        }
+        if what == Visiting::Chase {
+            if dx.abs() > (self.half_w + b.half_w) * 0.8 || (self.roam && (b.y - self.y).abs() > self.body_h * 0.5) {
+                let ty = if self.roam { b.y } else { self.y };
+                let _ = self.step_to(b.x, ty, self.run_speed() * 0.45, dt, world, rng);
+                self.ensure(Mode::Chase);
+            } else {
+                // Right behind it: lets it get away again.
+                self.ensure(Mode::Watch);
+            }
+        }
+    }
+
     fn do_social(&mut self, dt: f32, world: &World, props: &mut Props, mis: &mut Mischief, rng: &mut Rng) {
         let Some(b) = self.buddy else {
             self.end_activity(props, mis);
@@ -4153,6 +4309,7 @@ impl Pet {
                     self.play(GREET, false, 0.0);
                 }
             }
+            Social::Visit(what) => self.do_visit(what, &b, dt, world, props, mis, rng),
             Social::Chase => {
                 if self.act_t > 7.0 || (level && dx.abs() < gap * 0.9) {
                     self.end_activity(props, mis);
@@ -4543,7 +4700,7 @@ impl Pet {
         // Best spot: the ledge the pet stands on; otherwise the closest ledge wide enough that the
         // pet can reach with one jump (anything below, or not too far above); the floor last.
         let cost = |sf: &Surface| -> Option<f32> {
-            if ((sf.right - sf.left) as f32) < l + r {
+            if sf.hwnd == world::PIN || ((sf.right - sf.left) as f32) < l + r {
                 return None;
             }
             let here = sf.y == g.y && self.x >= sf.left as f32 - 2.0 && self.x <= sf.right as f32 + 2.0 && !g.perch;
@@ -4616,7 +4773,7 @@ impl Pet {
         if (tx - self.x).abs() > 1.0 {
             self.facing = (tx - self.x).signum();
         }
-        let reachable = ty > g.y as f32 || self.y - ty < 380.0;
+        let reachable = ty > g.y as f32 || self.y - ty < 380.0 || world.placed_at(ty);
         if self.act_cd <= 0.0 && reachable {
             // A short crouch, then the leap (the crouch handler in run_activity jumps to `pounce`).
             self.pounce = (tx, ty);
@@ -4981,7 +5138,7 @@ impl Pet {
         }
         if by < self.y {
             // Ball on a higher surface: jump up
-            if self.y - by < 380.0 && dx.abs() < 450.0 && self.act_cd <= 0.0 {
+            if ((self.y - by < 380.0 && dx.abs() < 450.0) || bg.hwnd == world::PIN) && self.act_cd <= 0.0 {
                 let tx = (bx - dx.signum() * (self.half_w + r)).clamp(bg.left as f32 + 5.0, bg.right as f32 - 5.0);
                 self.caught = false;
                 let act = self.activity;
@@ -5056,7 +5213,7 @@ impl Pet {
             self.fall(0.0, 0.0);
             return false;
         };
-        if g.hwnd == 0 {
+        if matches!(g.hwnd, 0 | world::PIN) {
             return true;
         }
         match world::window_edge(g.hwnd) {
@@ -5123,7 +5280,7 @@ impl Pet {
     }
 
     fn land_on(&mut self, s: Surface) -> bool {
-        let (win_left, win_top) = if s.hwnd == 0 {
+        let (win_left, win_top) = if matches!(s.hwnd, 0 | world::PIN) {
             (0, 0)
         } else {
             match world::window_edge(s.hwnd) {

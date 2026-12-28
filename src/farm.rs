@@ -2,6 +2,7 @@ pub mod birds;
 mod panel;
 mod roam;
 mod view;
+pub mod visit;
 
 use std::path::PathBuf;
 
@@ -16,6 +17,8 @@ use birds::{Sprite, KINDS};
 pub use panel::{LEVEL0, LEVEL_LAST};
 
 pub const MAX_BIRDS: usize = 12;
+/// Livestock is bigger: fewer fit in a yard.
+const MAX_HERD: usize = 8;
 const MAX_EGGS: usize = 10;
 const MAX_POOP: usize = 40;
 const HOUR: f32 = 3600.0;
@@ -25,6 +28,8 @@ const GROW_TIME: f32 = 4.0 * HOUR;
 /// A fertile egg left in the yard this long hatches; an infertile one goes bad after `ROT_TIME`.
 const HATCH_TIME: f32 = 30.0 * 60.0;
 const ROT_TIME: f32 = 4.0 * HOUR;
+/// Seconds between two births of a well kept animal that has a mate of its kind.
+const BIRTH_TIME: f32 = 3.0 * HOUR;
 /// Seconds between two droppings of a grown bird.
 const POOP_TIME: f32 = 25.0 * 60.0;
 /// Hunger one grain takes away.
@@ -32,7 +37,7 @@ const GRAIN: f32 = 9.0;
 /// Seconds a bird woken at night stays up.
 const GROGGY: f32 = 20.0;
 
-/// Menu command ids.
+/// Menu command ids of the poultry yard; the livestock yard has the same ones `HERD_SHIFT` higher.
 pub const TOGGLE: u32 = 1700;
 const FEED: u32 = 1701;
 const EGGS: u32 = 1702;
@@ -43,11 +48,18 @@ const LAMP: u32 = 1709;
 const SIZE0: u32 = 1705;
 const BUY0: u32 = 1710;
 const SELL0: u32 = 1730;
-pub const FIRST: u32 = TOGGLE;
-pub const LAST: u32 = 1759;
+/// What the user sends the pet to do: stroke or chase animal `id` - first, look after the yard.
+const PAT0: u32 = 1800;
+const CHASE0: u32 = 1820;
+const TEND: u32 = 1840;
+const FIRST: u32 = TOGGLE;
+const LAST: u32 = 1859;
+const HERD_SHIFT: u32 = 200;
+pub const HERD_TOGGLE: u32 = TOGGLE + HERD_SHIFT;
 
 /// Yard sizes in cells.
 const SIZES: [(i32, i32); 3] = [(120, 46), (160, 50), (210, 54)];
+const HERD_SIZES: [(i32, i32); 3] = [(150, 50), (195, 54), (245, 58)];
 /// Rows of ground the birds walk on, and the dark base under it.
 const GROUND: i32 = 12;
 const BASE: i32 = 2;
@@ -90,6 +102,10 @@ struct Bird {
     phase: f32,
     lay_t: f32,
     poop_t: f32,
+    /// Time toward its next young (livestock).
+    birth_t: f32,
+    /// Seconds a heart stays over it.
+    love: f32,
     /// Wears sunglasses while the music plays.
     shades: bool,
     sprite: Sprite,
@@ -123,6 +139,8 @@ impl Bird {
             phase: 0.0,
             lay_t: 0.0,
             poop_t: 0.0,
+            birth_t: 0.0,
+            love: 0.0,
             shades: false,
             sprite: Sprite::new(&KINDS[kind], variety as usize, growth < 0.5, false),
             sprite_key: (growth < 0.5, false),
@@ -134,6 +152,16 @@ impl Bird {
 
     fn info(&self) -> &'static birds::Kind {
         &KINDS[self.kind]
+    }
+
+    /// The sound it makes: chicks peep, everyone else speaks up.
+    fn voice(&self) -> Sfx {
+        if self.grown() || self.info().herd { self.info().sound } else { Sfx::Peep }
+    }
+
+    /// Cells from the middle of its body to its mouth when it eats off the ground.
+    fn reach(&self) -> f32 {
+        if self.info().herd { self.sprite.w as f32 * 0.38 } else { 0.0 }
     }
 
     fn grown(&self) -> bool {
@@ -200,9 +228,21 @@ pub enum Ui {
     Open(u32),
 }
 
-/// The poultry yard: hens, roosters, ducks, geese and quails with a coop and a pond.
+/// What the user sent the pet to do in a yard, by the name of the animal.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum Errand {
+    Pat(String),
+    Chase(String),
+    Tend,
+}
+
+/// A yard of animals: poultry with a coop and a pond, or livestock with a barn and a mud hole.
 pub struct Farm {
     pub on: bool,
+    /// Livestock instead of poultry.
+    herd: bool,
+    /// The pet on the desktop, which the bubbles offer to send over: its name, and whether it is a person.
+    pub keeper: Option<(String, bool)>,
     /// Name given to the animal just bought, until the user keeps it or picks another.
     pub bought: Option<String>,
     birds: Vec<Bird>,
@@ -255,8 +295,8 @@ pub struct Farm {
     pub changed: bool,
 }
 
-fn file() -> PathBuf {
-    crate::config::data_dir().join("farm.txt")
+fn file(herd: bool) -> PathBuf {
+    crate::config::data_dir().join(if herd { "ranch.txt" } else { "farm.txt" })
 }
 
 fn number(v: &str, default: f32, hi: f32) -> f32 {
@@ -269,9 +309,11 @@ fn night_hour(h: u32) -> bool {
 }
 
 impl Farm {
-    fn empty() -> Farm {
+    fn empty(herd: bool) -> Farm {
         let mut f = Farm {
             on: false,
+            herd,
+            keeper: None,
             birds: Vec::new(),
             eggs: Vec::new(),
             grain: Vec::new(),
@@ -312,19 +354,20 @@ impl Farm {
         f
     }
 
-    /// The saved yard, or a new one with a few birds. `offline` is how many seconds the app was closed.
-    pub fn load(offline: f32) -> Farm {
-        match std::fs::read_to_string(file()) {
+    /// The saved yard, or a new one with a few animals. `offline` is how many seconds the app was closed.
+    pub fn load(herd: bool, offline: f32) -> Farm {
+        match std::fs::read_to_string(file(herd)) {
             Ok(text) => {
-                let mut f = Farm::parse(&text);
+                let mut f = Farm::parse(herd, &text);
                 if f.on {
                     f.offline(offline);
                 }
                 f
             }
             Err(_) => {
-                let mut f = Farm::empty();
-                for id in ["hen", "hen", "rooster", "duck"] {
+                let mut f = Farm::empty(herd);
+                let first: &[&str] = if herd { &["pig", "cow", "goat"] } else { &["hen", "hen", "rooster", "duck"] };
+                for id in first {
                     f.add_bird(birds::kind_index(id).unwrap_or(0), 1.0);
                 }
                 f
@@ -333,9 +376,9 @@ impl Farm {
     }
 
     pub fn save(&self) {
-        if self.on || file().exists() {
+        if self.on || file(self.herd).exists() {
             let _ = std::fs::create_dir_all(crate::config::data_dir());
-            let _ = std::fs::write(file(), self.to_text());
+            let _ = std::fs::write(file(self.herd), self.to_text());
         }
     }
 
@@ -352,7 +395,7 @@ impl Farm {
         );
         for b in &self.birds {
             s += &format!(
-                "bird={}|{}|{}|{:.3}|{:.1}|{:.1}|{}|{:.0}|{:.0}\n",
+                "bird={}|{}|{}|{:.3}|{:.1}|{:.1}|{}|{:.0}|{:.0}|{:.0}\n",
                 b.info().id,
                 b.variety,
                 b.name.replace(['|', '\n'], " "),
@@ -361,7 +404,8 @@ impl Farm {
                 b.health,
                 b.dead as u8,
                 b.lay_t,
-                b.poop_t
+                b.poop_t,
+                b.birth_t
             );
         }
         for e in &self.eggs {
@@ -370,8 +414,8 @@ impl Farm {
         s
     }
 
-    fn parse(text: &str) -> Farm {
-        let mut f = Farm::empty();
+    fn parse(herd: bool, text: &str) -> Farm {
+        let mut f = Farm::empty(herd);
         for line in text.lines() {
             let Some((k, v)) = line.split_once('=') else { continue };
             match k {
@@ -383,7 +427,7 @@ impl Farm {
                 "poop" => {
                     f.poop = v.split(',').filter_map(|p| p.split_once(':')).filter_map(|(x, y)| Some((x.parse().ok()?, y.parse().ok()?))).take(MAX_POOP).collect();
                 }
-                "bird" if f.birds.len() < MAX_BIRDS => {
+                "bird" if f.birds.len() < f.max() => {
                     let p: Vec<&str> = v.split('|').collect();
                     let (Some(kind), true) = (birds::kind_index(p[0]), p.len() >= 7) else { continue };
                     let mut b = Bird::new(kind, p[1].parse().unwrap_or(0), p[2].to_string(), number(p[3], 1.0, 1.0));
@@ -392,6 +436,7 @@ impl Farm {
                     b.dead = p[6] == "1";
                     b.lay_t = p.get(7).map_or(0.0, |v| number(v, 0.0, 10.0 * HOUR));
                     b.poop_t = p.get(8).map_or(0.0, |v| number(v, 0.0, POOP_TIME));
+                    b.birth_t = p.get(9).map_or(0.0, |v| number(v, 0.0, BIRTH_TIME));
                     f.birds.push(b);
                     f.scatter(f.birds.len() - 1);
                 }
@@ -427,9 +472,46 @@ impl Farm {
         }
     }
 
+    /// Most animals the yard holds.
+    fn max(&self) -> usize {
+        if self.herd { MAX_HERD } else { MAX_BIRDS }
+    }
+
+    fn shift(&self) -> u32 {
+        if self.herd { HERD_SHIFT } else { 0 }
+    }
+
+    /// Bubble level or command `id` belongs to this yard.
+    pub fn is_level(&self, id: u32) -> bool {
+        (LEVEL0 + self.shift()..=LEVEL_LAST + self.shift()).contains(&id)
+    }
+
+    pub fn is_command(&self, id: u32) -> bool {
+        !self.is_level(id) && (FIRST + self.shift()..=LAST + self.shift()).contains(&id)
+    }
+
+    pub fn is_clean(&self, id: u32) -> bool {
+        id == CLEAN + self.shift()
+    }
+
+    /// The first level of the yard's bubbles.
+    pub fn level0(&self) -> u32 {
+        LEVEL0 + self.shift()
+    }
+
+    /// The errand command `id` sends the pet on.
+    pub fn errand(&self, id: u32) -> Option<Errand> {
+        match id.checked_sub(self.shift())? {
+            TEND => Some(Errand::Tend),
+            c @ PAT0..CHASE0 => self.name_at((c - PAT0) as usize).map(Errand::Pat),
+            c @ CHASE0..TEND => self.name_at((c - CHASE0) as usize).map(Errand::Chase),
+            _ => None,
+        }
+    }
+
     fn set_size(&mut self, size: usize) {
         self.size = size.min(SIZES.len() - 1);
-        let (w, h) = SIZES[self.size];
+        let (w, h) = if self.herd { HERD_SIZES } else { SIZES }[self.size];
         self.cells = Cells::new(w, h);
         self.grain.clear();
         self.frame_t = 0.0;
@@ -455,7 +537,8 @@ impl Farm {
     /// Where feet may be: left, right, top, bottom.
     fn walk_area(&self) -> (f32, f32, f32, f32) {
         let g = self.ground_top() as f32;
-        (6.0, self.cells.w as f32 - 6.0, g + 3.0, (self.cells.h - BASE - 1) as f32)
+        let edge = if self.herd { 14.0 } else { 6.0 };
+        (edge, self.cells.w as f32 - edge, g + 3.0, (self.cells.h - BASE - 1) as f32)
     }
 
     /// Middle and half sizes of the pond.
@@ -469,9 +552,9 @@ impl Farm {
         ((x - cx) / rx).powi(2) + ((y - cy) / ry).powi(2) < 1.0
     }
 
-    /// Left edge, right edge and door of the coop.
+    /// Left edge, right edge and door of the coop or barn.
     fn coop(&self) -> (i32, i32, f32) {
-        (3, 31, 17.0)
+        if self.herd { (3, 45, 24.0) } else { (3, 31, 17.0) }
     }
 
     fn random_spot(&mut self) -> (f32, f32) {
@@ -571,21 +654,23 @@ impl Farm {
         self.groove();
         for i in 0..self.birds.len() {
             self.live(i, slow);
+            self.birds[i].love -= dt;
             if self.birds[i].out.is_none() {
                 self.act(i, dt);
             }
         }
         self.hatch(slow);
+        self.births();
         let dirty = self.dirt() > 0.7;
         if dirty && !self.warned.0 {
             self.warned.0 = true;
-            self.notes.push("Chuồng gà vịt bẩn lắm rồi, dọn đi kẻo chúng ốm.".into());
+            self.notes.push(format!("{} bẩn lắm rồi, dọn đi kẻo chúng ốm.", self.title()));
         } else if self.dirt() < 0.4 {
             self.warned.0 = false;
         }
         if !self.warned.1 && self.living().any(|b| b.hunger > 90.0) {
             self.warned.1 = true;
-            self.notes.push("Gà vịt đói rồi, rải thóc cho chúng ăn đi.".into());
+            self.notes.push(if self.herd { "Gia súc đói rồi, cho chúng ăn cỏ đi." } else { "Gà vịt đói rồi, rải thóc cho chúng ăn đi." }.into());
         } else if !self.living().any(|b| b.hunger > 60.0) {
             self.warned.1 = false;
         }
@@ -632,7 +717,7 @@ impl Farm {
         let dirt = self.dirt();
         let (in_pond, fertile) = {
             let b = &self.birds[i];
-            (self.in_pond(b.x, b.y), self.fertile(b.kind))
+            (self.in_pond(b.x, b.y), self.fertile(b.kind) && b.grown())
         };
         let b = &mut self.birds[i];
         b.resprite();
@@ -657,11 +742,14 @@ impl Farm {
         }
         let k = b.info();
         let outside = b.out.is_some();
+        if k.herd && fertile && b.hunger < 60.0 && b.health > 50.0 {
+            b.birth_t += dt;
+        }
         if k.lay > 0.0 && b.grown() && b.hunger < 60.0 && b.health > 50.0 && b.doing != Doing::Sleep && !outside {
             b.lay_t += dt;
             if b.lay_t >= k.lay && !in_pond && self.eggs.len() < MAX_EGGS {
                 b.lay_t = 0.0;
-                self.eggs.push(Egg { kind: b.kind, x: b.x - b.face * 2.0, y: b.y, age: 0.0, fertile });
+                self.eggs.push(Egg { kind: b.kind, x: b.x - b.face * 2.0, y: b.y, age: 0.0, fertile: fertile && !k.herd });
                 self.sounds.push(k.sound);
                 self.changed = true;
             }
@@ -677,13 +765,31 @@ impl Farm {
         }
     }
 
+    /// Livestock with a mate and a full belly has young now and then.
+    fn births(&mut self) {
+        while let Some(i) = self.birds.iter().position(|b| b.birth_t >= BIRTH_TIME) {
+            self.birds[i].birth_t = 0.0;
+            if self.birds.len() >= self.max() {
+                continue;
+            }
+            let b = &self.birds[i];
+            let (kind, x, y, mother) = (b.kind, b.x, b.y, b.name.clone());
+            let j = self.add_bird(kind, 0.0);
+            (self.birds[j].x, self.birds[j].y) = (x, y);
+            self.birds[j].goal = (x, y);
+            self.notes.push(format!("{mother} vừa sinh bé {}, một con {} con!", self.birds[j].name, KINDS[kind].name.to_lowercase()));
+            self.sounds.push(KINDS[kind].sound);
+            self.changed = true;
+        }
+    }
+
     /// Eggs left lying about hatch when a male is around, or go bad.
     fn hatch(&mut self, dt: f32) {
         let mut i = 0;
         while i < self.eggs.len() {
             self.eggs[i].age += dt;
             let e = &self.eggs[i];
-            if e.fertile && e.age >= HATCH_TIME && self.birds.len() < MAX_BIRDS {
+            if e.fertile && e.age >= HATCH_TIME && self.birds.len() < self.max() {
                 let (x, y) = (e.x, e.y);
                 let kind = match KINDS[e.kind].male() {
                     Some(m) if self.rng.chance(0.5) => m,
@@ -754,8 +860,18 @@ impl Farm {
         }) {
             let (j, (gx, gy)) = (g.0, *g.1);
             let b = &mut self.birds[i];
+            // It stands so that its mouth, not its middle, is over the food.
+            let reach = b.reach();
+            let mut side = if b.x <= gx { 1.0 } else { -1.0 };
+            if !(x0..=x1).contains(&(gx - side * reach)) {
+                side = -side;
+            }
+            let stand = (gx - side * reach).clamp(x0, x1);
             if b.doing != Doing::Flap {
-                if (gx - b.x).abs() < 2.0 && (gy - b.y).abs() < 1.5 {
+                if (stand - b.x).abs() < 2.0 && (gy - b.y).abs() < 1.5 {
+                    if reach > 0.0 {
+                        b.face = side;
+                    }
                     if b.doing != Doing::Peck {
                         b.doing = Doing::Peck;
                         b.left = 0.5;
@@ -766,7 +882,7 @@ impl Farm {
                         b.doing = Doing::Rest;
                     }
                 } else {
-                    b.goal = (gx - b.face.signum() * 0.5, gy);
+                    b.goal = (stand, gy);
                     b.doing = Doing::Walk;
                 }
             }
@@ -849,7 +965,7 @@ impl Farm {
         }
         // Now and then it makes itself heard.
         if !night && self.rng.chance(dt / 900.0) {
-            self.sounds.push(if b.grown() { b.info().sound } else { Sfx::Peep });
+            self.sounds.push(b.voice());
         }
     }
 
@@ -863,7 +979,7 @@ impl Farm {
             b.left = 0.0;
         }
         b.groggy = GROGGY;
-        self.sounds.push(Sfx::Peep);
+        self.sounds.push(b.voice());
         self.frame_t = 0.0;
     }
 
@@ -889,7 +1005,7 @@ impl Farm {
         b.left = 0.8;
         b.vz = 14.0;
         b.goal = (b.x + (away.0 - b.x).signum() * 10.0, away.1);
-        self.sounds.push(if b.grown() { b.info().sound } else { Sfx::Peep });
+        self.sounds.push(b.voice());
     }
 
     fn feed(&mut self) {
@@ -903,6 +1019,9 @@ impl Farm {
         }
         self.grain.truncate(60);
         self.sounds.push(Sfx::Rustle);
+        if self.herd {
+            self.sounds.push(Sfx::Munch);
+        }
     }
 
     /// Picks up every egg, for coins.
@@ -947,7 +1066,8 @@ impl Farm {
         if !matches!(self.drag, Drag::Yard { moved: true, .. } | Drag::Bird { moved: true, .. }) {
             let p = self.pos.unwrap_or_else(|| {
                 let a = win::work_area();
-                (a.left, a.bottom)
+                // The livestock starts beside the poultry, not on top of it.
+                (if self.herd { a.left + SIZES[1].0 * self.ps } else { a.left }, a.bottom)
             });
             let (w, h) = (self.cells.w * self.ps, self.cells.h * self.ps);
             let area = area_at((p.0 + w / 2) as f32, (p.1 + h / 2) as f32);
@@ -981,7 +1101,7 @@ impl Farm {
         let busy = self.birds.iter().any(|b| !b.dead && (b.doing == Doing::Walk || b.doing == Doing::Flap || b.z > 0.0));
         if self.birds.iter().any(|b| b.out.is_some()) {
             // Birds outside walk across the screen, where a slow picture shows.
-            return if busy { 20.0 } else { 8.0 };
+            return if busy { 20.0 } else if self.dancing().is_some() { 15.0 } else { 8.0 };
         }
         if self.dancing().is_some() {
             15.0
@@ -1031,7 +1151,7 @@ impl Farm {
             EvKind::RUp => {
                 let (x, y) = self.to_cell(c);
                 let bird = outside.or_else(|| self.bird_at(x, y));
-                return Ui::Open(bird.map_or(LEVEL0, Farm::bird_level));
+                return Ui::Open(bird.map_or(LEVEL0, Farm::bird_level) + self.shift());
             }
             EvKind::LDown => {
                 let (x, y) = self.to_cell(c);
@@ -1104,11 +1224,15 @@ impl Farm {
         Ui::None
     }
 
+    pub fn title(&self) -> &'static str {
+        if self.herd { "Chuồng gia súc" } else { "Chuồng gà vịt" }
+    }
+
     /// The yard's place on the screen, which the bubbles lie around.
     pub fn anchor(&self) -> RECT {
         let (x, y) = self.pos.unwrap_or_default();
         // The empty sky above the coop is left out.
-        let top = y + (self.ground_top() - 24).max(0) * self.ps;
+        let top = y + (self.ground_top() - if self.herd { 34 } else { 24 }).max(0) * self.ps;
         RECT { left: x, top, right: x + self.cells.w * self.ps, bottom: y + self.cells.h * self.ps }
     }
 
@@ -1116,6 +1240,7 @@ impl Farm {
     pub fn command(&mut self, id: u32, coins: &mut u32) {
         self.changed = true;
         self.frame_t = 0.0;
+        let Some(id) = id.checked_sub(self.shift()) else { return };
         match id {
             TOGGLE => {
                 self.on = !self.on;
@@ -1153,7 +1278,7 @@ impl Farm {
             c if (BUY0..BUY0 + KINDS.len() as u32).contains(&c) => {
                 let kind = (c - BUY0) as usize;
                 let price = KINDS[kind].price;
-                if self.birds.len() < MAX_BIRDS && *coins >= price {
+                if KINDS[kind].herd == self.herd && self.birds.len() < self.max() && *coins >= price {
                     *coins -= price;
                     let i = self.add_bird(kind, 1.0);
                     self.bought = Some(self.birds[i].name.clone());
@@ -1216,7 +1341,7 @@ mod tests {
     use super::*;
 
     fn farm(ids: &[&str]) -> Farm {
-        let mut f = Farm::empty();
+        let mut f = Farm::empty(ids.first().is_some_and(|id| KINDS[birds::kind_index(id).unwrap()].herd));
         f.rng = Rng::seeded(5);
         for id in ids {
             f.add_bird(birds::kind_index(id).unwrap(), 1.0);
@@ -1267,7 +1392,7 @@ mod tests {
         f.on = true;
         f.eggs.push(Egg { kind: birds::kind_index("goose").unwrap(), x: 30.0, y: 40.0, age: 10.0, fertile: false });
         f.poop.push((20.0, 40.0));
-        let g = Farm::parse(&f.to_text());
+        let g = Farm::parse(false, &f.to_text());
         assert_eq!(g.birds.len(), 3);
         assert_eq!(g.eggs.len(), 1);
         assert_eq!(g.poop.len(), 1);
@@ -1304,6 +1429,32 @@ mod tests {
         f.music = None;
         run(&mut f, 1.0);
         assert!(f.birds.iter().all(|b| !b.shades));
+    }
+
+    #[test]
+    fn animals_out_of_the_yard_dance_too() {
+        for ids in [&["hen"], &["cow"]] {
+            let mut f = farm(ids);
+            f.on = true;
+            f.pos = Some((200, 700));
+            f.lift(0, (900.0, 500.0));
+            f.let_go(0, (900.0, 500.0));
+            run_out(&mut f, 3.0, 12);
+            f.music = Some(Beat { groove: Groove::House, period: 0.5, phase: 0.75, energy: 0.8 });
+            let (mut danced, mut n) = (0, 0);
+            for _ in 0..60 {
+                run_out(&mut f, 0.25, 12);
+                f.birds[0].hunger = 0.0;
+                let dance = f.dancing().map(|d| (d, f.dance_strength()));
+                n += 1;
+                danced += (f.birds[0].doing != Doing::Walk && f.birds[0].dance_move(dance, birds::Pose::Stand).is_some_and(|m| m.1 > 0.5 && m.0 == birds::Pose::Peck)) as i32;
+            }
+            assert!(f.birds[0].out.is_some());
+            assert!(danced * 2 > n, "{ids:?} danced on the spot {danced} of {n}");
+            f.music = None;
+            run_out(&mut f, 0.5, 12);
+            assert!(f.dancing().is_none());
+        }
     }
 
     const SCREEN: RECT = RECT { left: 0, top: 0, right: 1920, bottom: 1040 };
@@ -1414,7 +1565,81 @@ mod tests {
         let mut f = farm(&["hen"]);
         f.on = true;
         f.command(DOOR, &mut 0);
-        assert!(Farm::parse(&f.to_text()).door_open);
+        assert!(Farm::parse(false, &f.to_text()).door_open);
+    }
+
+    #[test]
+    fn livestock_eats_gives_milk_breeds_and_survives_saving() {
+        let mut f = farm(&["cow", "cow", "pig", "goat", "sheep", "horse"]);
+        f.on = true;
+        for b in &mut f.birds {
+            b.hunger = 80.0;
+        }
+        f.feed();
+        let grain = f.grain.len();
+        run(&mut f, 200.0);
+        assert!(f.grain.len() < grain, "they get their mouths to the food");
+        f.birds.iter_mut().for_each(|b| b.hunger = 10.0);
+        f.birds[0].lay_t = f.birds[0].info().lay;
+        (f.birds[0].x, f.birds[0].y) = (60.0, 48.0);
+        run(&mut f, 1.0);
+        assert!(f.eggs.iter().any(|e| KINDS[e.kind].goods == birds::Goods::Milk && !e.fertile), "a pail of milk");
+        f.birds[1].birth_t = BIRTH_TIME;
+        f.birds[5].birth_t = 0.0;
+        run(&mut f, 1.0);
+        assert_eq!(f.birds.len(), 7);
+        assert!(f.birds[6].growth < 0.1 && f.birds[6].info().id == "cow", "a calf");
+        assert_eq!(f.birds[5].birth_t, 0.0, "a horse alone has no foal");
+        let g = Farm::parse(true, &f.to_text());
+        assert_eq!((g.birds.len(), g.eggs.len()), (7, f.eggs.len()));
+        assert!(g.birds[0].birth_t > 0.0);
+    }
+
+    #[test]
+    fn the_two_yards_never_answer_to_each_others_buttons() {
+        let (a, b) = (farm(&["hen"]), farm(&["cow"]));
+        for id in 1400..2200 {
+            let mine = |f: &Farm| f.is_level(id) as u8 + f.is_command(id) as u8;
+            assert!(mine(&a) + mine(&b) <= 1, "{id}");
+            assert!(!(crate::aquarium::FIRST..=crate::aquarium::LEVEL_LAST).contains(&id) || mine(&a) + mine(&b) == 0, "{id}");
+        }
+        for f in [&a, &b] {
+            for level in [LEVEL0, LEVEL0 + 1, LEVEL0 + 2, LEVEL0 + 3, Farm::bird_level(0)] {
+                for i in f.panel(level + f.shift(), 100).items {
+                    assert!(f.is_level(i.id) || f.is_command(i.id), "{} of {}", i.id, f.title());
+                }
+            }
+        }
+        let mut coins = 500;
+        let mut b = b;
+        b.command(BUY0, &mut coins);
+        b.command(BUY0 + HERD_SHIFT, &mut coins);
+        assert_eq!((b.birds.len(), coins), (1, 500), "no hens among the cattle");
+        b.command(BUY0 + HERD_SHIFT + birds::kind_index("pig").unwrap() as u32, &mut coins);
+        assert_eq!((b.birds.len(), coins), (2, 460));
+    }
+
+    #[test]
+    fn a_visitor_is_waited_for_loved_and_run_from() {
+        let mut f = farm(&["cow", "goat"]);
+        f.on = true;
+        f.pos = Some((200, 800));
+        run(&mut f, 5.0);
+        let name = f.birds[0].name.clone();
+        let at = f.spot(&name).unwrap();
+        f.wait_for(&name, at.x + 100.0);
+        f.sim(0.5, (12, 1));
+        assert!((f.spot(&name).unwrap().x - at.x).abs() < 1.0 && f.birds[0].face > 0.0, "stands still, facing the visitor");
+        f.sounds.clear();
+        f.petted(&name);
+        assert!(f.birds[0].love > 0.0 && f.sounds == vec![Sfx::Moo]);
+        f.chased(&name, at.x + 20.0);
+        run(&mut f, 1.5);
+        assert!((f.spot(&name).unwrap().x - at.x).abs() > 10.0, "runs");
+        f.eggs.push(Egg { kind: f.birds[0].kind, x: 60.0, y: 48.0, age: 0.0, fertile: false });
+        assert!(f.needs_care());
+        assert_eq!(f.tended(), f.birds[0].info().egg_price);
+        assert!(f.eggs.is_empty() && f.poop.is_empty());
     }
 
     /// Exports the yard by day, at a dance and at night: `MPETS_PREVIEW=dir cargo test farm_preview -- --ignored`
@@ -1422,12 +1647,16 @@ mod tests {
     #[ignore]
     fn farm_preview() {
         let dir = std::env::var("MPETS_PREVIEW").unwrap_or_else(|_| ".".into());
-        let mut f = farm(&["hen", "hen", "rooster", "duck", "duck", "goose", "quail"]);
+        let herd = std::env::var("MPETS_HERD").is_ok();
+        let ids: &[&str] = if herd { &["pig", "cow", "goat", "sheep", "horse", "cow"] } else { &["hen", "hen", "rooster", "duck", "duck", "goose", "quail"] };
+        let mut f = farm(ids);
         f.door_open = std::env::var("MPETS_GATE").is_ok();
-        f.add_bird(0, 0.2);
-        f.add_bird(2, 0.2);
-        f.eggs.push(Egg { kind: 0, x: 40.0, y: 42.0, age: 0.0, fertile: true });
-        f.eggs.push(Egg { kind: 3, x: 70.0, y: 44.0, age: 0.0, fertile: true });
+        f.add_bird(birds::kind_index(ids[1]).unwrap(), 0.2);
+        f.add_bird(birds::kind_index(ids[0]).unwrap(), 0.2);
+        for (i, id) in ids.iter().take(4).enumerate() {
+            f.eggs.push(Egg { kind: birds::kind_index(id).unwrap(), x: 50.0 + i as f32 * 12.0, y: 44.0, age: 0.0, fertile: false });
+        }
+        f.birds[0].love = 1e6;
         f.poop.extend([(50.0, 45.0), (90.0, 41.0)]);
         f.feed();
         run(&mut f, 20.0);
@@ -1458,5 +1687,31 @@ mod tests {
             }
         }
         img.save(format!("{dir}/farm.png")).unwrap();
+    }
+
+    /// Exports every kind and variety in all its poses, then its young, for visual inspection.
+    #[test]
+    #[ignore]
+    fn animal_sheet() {
+        let dir = std::env::var("MPETS_PREVIEW").unwrap_or_else(|_| ".".into());
+        use birds::Pose;
+        let poses = [Pose::Stand, Pose::Step, Pose::Peck, Pose::LiftBack, Pose::LiftFront];
+        let mut c = Cells::new(34 * 7, 28 * 15);
+        c.px.fill(0xFF9A_C878);
+        for (row, (k, v)) in KINDS.iter().filter(|k| k.herd).flat_map(|k| (0..3).map(move |v| (k, v))).enumerate() {
+            let feet = row as f32 * 28.0 + 26.0;
+            for (i, pose) in poses.into_iter().enumerate() {
+                Sprite::new(k, v, false, false).draw(&mut c, 17.0 + 34.0 * i as f32, feet, 1.0, pose, 99, false, (0, 0.0));
+            }
+            for (i, pose) in [Pose::Stand, Pose::Peck].into_iter().enumerate() {
+                Sprite::new(k, v, true, false).draw(&mut c, 17.0 + 34.0 * (5 + i) as f32, feet, 1.0, pose, 99, false, (0, 0.0));
+            }
+        }
+        let (w, s) = (c.w as u32, 4u32);
+        let img = image::RgbaImage::from_fn(w * s, c.h as u32 * s, |x, y| {
+            let p = c.px[((y / s) * w + x / s) as usize];
+            image::Rgba([(p >> 16) as u8, (p >> 8) as u8, p as u8, 255])
+        });
+        img.save(format!("{dir}/animals.png")).unwrap();
     }
 }

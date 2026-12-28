@@ -1,4 +1,5 @@
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use crate::rng::Rng;
@@ -98,9 +99,15 @@ pub enum Sfx {
     Crow,
     Peep,
     Honk,
+    /// Livestock: a cow, a pig, a goat, a sheep, a horse.
+    Moo,
+    Oink,
+    Bleat,
+    Baa,
+    Neigh,
 }
 
-const COUNT: usize = Sfx::Honk as usize + 1;
+const COUNT: usize = Sfx::Neigh as usize + 1;
 
 impl Sfx {
     pub fn from_u8(v: u8) -> Option<Sfx> {
@@ -109,6 +116,34 @@ impl Sfx {
     }
 }
 const RATE: u32 = 22050;
+/// Seconds a voice takes to fall silent when the same pet makes another sound.
+const CUT: f32 = 0.05;
+/// How long after the last samples were mixed the speakers may still be playing them.
+const TAIL: Duration = Duration::from_millis(800);
+
+/// Milliseconds from `clock` to the last time this app made a sound, 0 = never.
+static LAST_HEARD: AtomicU64 = AtomicU64::new(0);
+
+fn clock() -> u64 {
+    static START: OnceLock<Instant> = OnceLock::new();
+    START.get_or_init(Instant::now).elapsed().as_millis() as u64 + 1
+}
+
+/// Whether the app's own sounds can be heard from the speakers now.
+pub fn audible() -> bool {
+    let at = LAST_HEARD.load(Ordering::Relaxed);
+    at > 0 && clock().saturating_sub(at) < TAIL.as_millis() as u64
+}
+
+/// Sounds that come out of the mouth: a pet makes one of them at a time.
+fn from_mouth(s: Sfx) -> bool {
+    use Sfx::*;
+    matches!(
+        s,
+        Yawn | Snore | Munch | Meow | Hum | Happy | Sad | Startle | Purr | Hiss | Bark | Growl | Chirp | Laugh | Sneeze | Cough | Kiss | Whine | MeowSad | Yowl | Burp
+            | Drink | Pant | Ouch | Talk | Sing | Sob | Rant | Vomit | Hack
+    )
+}
 
 macro_rules! wav {
     ($n:literal) => {
@@ -209,6 +244,11 @@ fn clips(s: Sfx, female: bool) -> &'static [Clip] {
         Sfx::Crow => &[c!("rooster_crow")],
         Sfx::Peep => &[c!("chirp_1", 1.08), c!("chirp_2", 1.08)],
         Sfx::Honk => &[c!("goose_honk")],
+        Sfx::Moo => &[c!("cow_moo_1"), c!("cow_moo_2"), c!("cow_moo_3")],
+        Sfx::Oink => &[c!("pig_oink_1"), c!("pig_oink_2"), c!("pig_oink_3")],
+        Sfx::Bleat => &[c!("goat_bleat_1"), c!("goat_bleat_2")],
+        Sfx::Baa => &[c!("sheep_baa_1"), c!("sheep_baa_2"), c!("sheep_baa_3")],
+        Sfx::Neigh => &[c!("horse_neigh")],
         Sfx::MeowSad => &[c!("cat_meow_1", 0.92), c!("cat_meow_2", 0.92), c!("cat_meow_3", 0.92), c!("cat_meow_4", 0.92), c!("cat_meow_5", 0.92), c!("cat_meow_6", 0.92)],
     }
 }
@@ -268,7 +308,7 @@ fn loop_clip(s: Sfx, who: Who) -> Option<&'static [u8]> {
 fn voice(who: Who, s: Sfx) -> Option<Sfx> {
     use Sfx::*;
     // Things heard around the pet, the same whoever it is.
-    if matches!(s, Knock | Bowl | Jingle | Sea | Birds | Bells | Cluck | Quack | Crow | Peep | Honk) {
+    if matches!(s, Knock | Bowl | Jingle | Sea | Birds | Bells | Cluck | Quack | Crow | Peep | Honk | Moo | Oink | Bleat | Baa | Neigh) {
         return Some(s);
     }
     let sp = match who {
@@ -343,6 +383,16 @@ struct Voice {
     level: f32,
     /// Level change per sample (fade in > 0, fade out < 0).
     fade: f32,
+    /// Whose mouth it comes from (0 the main pet); None for things and for the surroundings.
+    mouth: Option<u8>,
+    /// 1 = heard, 0 = a loop held back while the same mouth makes another sound.
+    duck: f32,
+}
+
+impl Voice {
+    fn once(data: Arc<[i16]>, sfx: Option<Sfx>, mouth: Option<u8>) -> Voice {
+        Voice { data, pos: 0.0, rate: 1.0, gain: 1.0, looping: false, sfx, level: 1.0, fade: 0.0, mouth, duck: 1.0 }
+    }
 }
 
 #[derive(Default)]
@@ -359,10 +409,31 @@ struct Shared {
 }
 
 impl Mix {
+    /// Adds a one-shot; whatever else the same mouth was saying stops.
+    fn say(&mut self, v: Voice) {
+        self.shut(v.mouth);
+        self.voices.push(v);
+    }
+
+    /// Fades out the one-shots coming from `mouth`.
+    fn shut(&mut self, mouth: Option<u8>) {
+        for v in self.voices.iter_mut().filter(|v| mouth.is_some() && v.mouth == mouth && !v.looping) {
+            v.fade = -1.0 / (CUT * RATE as f32);
+        }
+    }
+
+    /// Whether `s` is already heard, and not on its way out.
+    fn has(&self, s: Sfx) -> bool {
+        self.voices.iter().any(|v| v.sfx == Some(s) && v.fade >= 0.0)
+    }
+
     fn render(&mut self, out: &mut [i16]) {
         let mut acc = vec![0f32; out.len()];
+        let talking: Vec<u8> = self.voices.iter().filter(|v| !v.looping && v.fade >= 0.0).filter_map(|v| v.mouth).collect();
         for v in &mut self.voices {
             let n = v.data.len();
+            let held = v.looping && v.mouth.is_some_and(|m| talking.contains(&m));
+            let duck = if held { -1.0 } else { 1.0 } / (CUT * RATE as f32);
             for a in acc.iter_mut() {
                 if v.pos >= n as f64 {
                     if !v.looping || n == 0 {
@@ -383,7 +454,8 @@ impl Mix {
                     None if v.looping => v.data[0] as f32,
                     None => 0.0,
                 };
-                *a += (s0 + (s1 - s0) * f) * v.gain * v.level;
+                *a += (s0 + (s1 - s0) * f) * v.gain * v.level * v.duck;
+                v.duck = (v.duck + duck).clamp(0.0, 1.0);
                 v.pos += v.rate;
             }
         }
@@ -416,6 +488,7 @@ fn run(sh: Arc<Shared>) {
                     return false;
                 }
                 m.render(buf);
+                LAST_HEARD.store(clock(), Ordering::Relaxed);
                 true
             });
         }
@@ -502,7 +575,7 @@ impl Sound {
     pub fn preview(&mut self, data: Arc<[i16]>) {
         let own = self.volume;
         self.volume = self.volume.max(0.6);
-        self.with_mix(|m| m.voices.push(Voice { data, pos: 0.0, rate: 1.0, gain: 1.0, looping: false, sfx: None, level: 1.0, fade: 0.0 }));
+        self.with_mix(|m| m.voices.push(Voice::once(data, None, None)));
         self.volume = own;
     }
 
@@ -513,7 +586,7 @@ impl Sound {
             return 0.0;
         }
         let secs = data.len() as f32 / RATE as f32 / rate;
-        self.with_mix(|m| m.voices.push(Voice { data, pos: 0.0, rate: rate as f64, gain: 1.0, looping: false, sfx: None, level: 1.0, fade: 0.0 }));
+        self.with_mix(|m| m.say(Voice { rate: rate as f64, ..Voice::once(data, None, Some(0)) }));
         secs
     }
 
@@ -543,13 +616,15 @@ impl Sound {
             }
             self.last[s as usize] = Some(Instant::now());
             self.with_mix(|m| {
-                if !m.voices.iter().any(|v| v.sfx == Some(s)) {
-                    m.voices.push(Voice { data, pos: 0.0, rate: 1.0, gain: 1.0, looping: false, sfx: Some(s), level: 1.0, fade: 0.0 });
+                if !m.has(s) {
+                    m.say(Voice::once(data, Some(s), from_mouth(s).then_some(0)));
                 }
             });
             return;
         }
+        let asked = s;
         let Some(s) = voice(self.who, s) else { return };
+        let mouth = (from_mouth(asked) || from_mouth(s)).then_some(if self.as_other { 1 + self.who.code() } else { 0 });
         // Struck instruments sound on every hit, however fast the user plays them.
         let struck = matches!(s, Sfx::Knock | Sfx::Bowl);
         let gap = if s == Sfx::Step { 0.35 } else if struck { 0.02 } else { 0.15 };
@@ -585,7 +660,7 @@ impl Sound {
                 for v in m.voices.iter_mut().filter(|v| v.sfx == Some(s) && v.fade >= 0.0) {
                     v.fade = -1.0 / (secs * RATE as f32);
                 }
-            } else if !object && m.voices.iter().any(|v| v.sfx == Some(s)) {
+            } else if !object && m.has(s) {
                 // A voice does not start again over itself: no meows or barks stacked on each other.
                 return;
             }
@@ -595,7 +670,7 @@ impl Sound {
                     m.voices.remove(j);
                 }
             }
-            m.voices.push(Voice { data, pos: 0.0, rate, gain, looping: false, sfx: Some(s), level: 1.0, fade: 0.0 });
+            m.say(Voice { rate, gain, ..Voice::once(data, Some(s), mouth) });
         });
     }
 
@@ -609,8 +684,8 @@ impl Sound {
         }
         self.last[s as usize] = Some(Instant::now());
         self.with_mix(|m| {
-            if !m.voices.iter().any(|v| v.sfx == Some(s)) {
-                m.voices.push(Voice { data, pos: 0.0, rate: 1.0, gain: 1.0, looping: false, sfx: Some(s), level: 1.0, fade: 0.0 });
+            if !m.has(s) {
+                m.say(Voice::once(data, Some(s), from_mouth(s).then_some(1 + who.code())));
             }
         });
     }
@@ -636,12 +711,14 @@ impl Sound {
         }
         let data = want.and_then(|(s, who)| self.custom.get(&s).cloned().or_else(|| loop_clip(s, who).map(samples)));
         let step = 1.0 / (0.25 * RATE as f32);
+        let mouth = want.filter(|(s, _)| from_mouth(*s)).map(|_| 0);
         self.with_mix(|m| {
             for v in m.voices.iter_mut().filter(|v| v.looping) {
-                v.fade = -step;
+                v.fade = -1.0 / (CUT * RATE as f32);
             }
             if let Some(data) = data {
-                m.voices.push(Voice { data, pos: 0.0, rate: 1.0, gain: 0.55, looping: true, sfx: None, level: 0.0, fade: step });
+                m.shut(mouth);
+                m.voices.push(Voice { gain: 0.55, looping: true, level: 0.0, fade: step, ..Voice::once(data, None, mouth) });
             }
         });
     }
@@ -691,11 +768,35 @@ mod tests {
     fn loops_wrap_without_gaps() {
         let mut m = Mix { master: 1.0, ..Default::default() };
         let data: Arc<[i16]> = Arc::from(vec![1000i16; 100]);
-        m.voices.push(Voice { data, pos: 0.0, rate: 1.0, gain: 1.0, looping: true, sfx: None, level: 1.0, fade: 0.0 });
+        m.voices.push(Voice { looping: true, ..Voice::once(data, None, None) });
         let mut out = vec![0i16; 1024];
         m.render(&mut out);
         assert!(out.iter().all(|&s| s == 1000));
         assert_eq!(m.voices.len(), 1);
+    }
+
+    #[test]
+    fn a_pet_makes_one_sound_with_its_mouth_at_a_time() {
+        let flat = |v: i16| -> Arc<[i16]> { Arc::from(vec![v; RATE as usize]) };
+        let mut m = Mix { master: 1.0, ..Default::default() };
+        let mut out = vec![0i16; RATE as usize / 5];
+        m.say(Voice::once(flat(1000), Some(Sfx::Hum), Some(0)));
+        m.say(Voice::once(flat(100), Some(Sfx::Step), None));
+        m.say(Voice::once(flat(10), Some(Sfx::Meow), Some(3)));
+        m.say(Voice::once(flat(2000), Some(Sfx::Laugh), Some(0)));
+        assert!(!m.has(Sfx::Hum) && m.has(Sfx::Laugh));
+        m.render(&mut out);
+        assert_eq!(*out.last().unwrap(), 2110, "the whistle is gone, steps and other pets are not");
+
+        // A loop waits for the one-shot over it and comes back afterwards.
+        let mut m = Mix { master: 1.0, ..Default::default() };
+        m.voices.push(Voice { looping: true, ..Voice::once(flat(500), None, Some(0)) });
+        m.say(Voice::once(Arc::from(vec![2000i16; RATE as usize / 5]), Some(Sfx::Laugh), Some(0)));
+        m.render(&mut out);
+        assert_eq!(*out.last().unwrap(), 2000);
+        m.render(&mut out);
+        m.render(&mut out);
+        assert_eq!(*out.last().unwrap(), 500);
     }
 
     #[test]

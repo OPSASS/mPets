@@ -55,6 +55,9 @@ Sardin, dedicated to the public domain under **CC0 1.0 Universal**
 (https://creativecommons.org/publicdomain/zero/1.0/). They were trimmed,
 converted to mono 16-bit 22050 Hz and normalized for MPets.
 
+The pig (`pig_oink_*.wav`) is cut from "Pig grunts.wav" by nomerodin1 on
+Freesound (https://freesound.org/people/nomerodin1/sounds/652361/), also CC0 1.0.
+
 The per-file list with the original BigSoundBank sound numbers and titles is
 in `assets/sounds/CREDITS.txt`.
 

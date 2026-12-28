@@ -2,7 +2,7 @@ use super::birds::{Kind, Pose, Sprite, KINDS};
 use super::*;
 use crate::bubble::{self, Icon, Panel, PanelItem, Stat};
 
-/// Bubble levels of the yard.
+/// Bubble levels of the poultry yard; the livestock yard has the same ones `HERD_SHIFT` higher.
 pub const LEVEL0: u32 = 1760;
 const ROOT: u32 = LEVEL0;
 const L_BUY: u32 = 1761;
@@ -12,6 +12,9 @@ const BIRD0: u32 = 1770;
 pub const LEVEL_LAST: u32 = 1799;
 
 const ICON_GRAIN: &[&str] = &["..KKKKK..", ".KwwwwwK.", "..KKKKK..", ".KwwwwwK.", "KwwyywwwK", "KwyyyywwK", "KwwyywwwK", "KwwwwwwwK", ".KKKKKKK.", ".y.y..y..", "y..y.y..y"];
+const ICON_HAY: &[&str] = &["..l..l..l", ".l.ll.l..", "l.l.l.l.l", ".lylylyl.", "KKKKKKKKK", "KyyyyyyyK", "KyKyKyKyK", "KyyyyyyyK", ".KKKKKKK."];
+const ICON_MILK: &[&str] = &["...KKK...", "..KkkkK..", "...KkK...", "..KkkkK..", ".KHkkkkK.", ".KHkkkGK.", ".KHkkkGK.", ".KkkkkGK.", "..KKKKK.."];
+const ICON_BARN: &[&str] = &["...RRR....", "..RRRRR...", ".RRRRRRR..", ".rHrrrHr.b", ".rrHrHrr.b", ".rrrHrrrbb", "LLLLLLLLLL", "LLLLLbbbLL"];
 const ICON_EGGS: &[&str] = &["..KK.KK..", ".KWWKWWK.", ".KWHKWHK.", "KKWWKWWKK", "KbKbKbKbK", "KbbbbbbbK", ".KbKbKbK.", "..KKKKK.."];
 const ICON_COIN: &[&str] = &["..KKKKK..", ".KYYYYYK.", "KYYnnnYYK", "KYYnYYYYK", "KYYnYYYYK", "KYYnnnYYK", ".KYYYYYK.", "..KKKKK.."];
 const ICON_SKULL: &[&str] = &["..KKKKK..", ".KHHHHHK.", "KHHHHHHHK", "KHKKHKKHK", "KHKKHKKHK", "KHHHKHHHK", ".KHHHHHK.", "..KHKHK..", "..KKKKK.."];
@@ -55,25 +58,31 @@ fn bird_icon(s: &Sprite, dead: bool) -> Icon {
 
 fn kind_line(k: &Kind) -> String {
     let mut s = k.name.to_string();
-    if k.lay > 0.0 {
+    if k.herd {
+        s += &match k.goods {
+            _ if k.lay <= 0.0 => ", chạy nhanh, nuôi để chơi cùng".to_string(),
+            g => format!(", cho {} {} phút một lần, bán {} xu", g.name(), (k.lay / 60.0) as u32, k.egg_price),
+        };
+    } else if k.lay > 0.0 {
         s += &format!(", đẻ trứng {} phút một lần, trứng bán {} xu", (k.lay / 60.0) as u32, k.egg_price);
     } else {
         s += ", gáy mỗi sáng, có trống thì trứng gà mới nở";
     }
     if k.swims {
-        s += ", thích bơi";
+        s += if k.herd { ", thích tắm bùn" } else { ", thích bơi" };
     }
     s
 }
 
 impl Farm {
     /// The level a command is chosen from again and again, shown anew after it.
-    pub fn level_after(id: u32) -> Option<u32> {
-        match id {
+    pub fn level_after(&self, id: u32) -> Option<u32> {
+        let level = match id.checked_sub(self.shift())? {
             c if (BUY0..BUY0 + KINDS.len() as u32).contains(&c) => Some(L_BUY),
             c if (SELL0..SELL0 + MAX_BIRDS as u32).contains(&c) => Some(L_FLOCK),
             _ => None,
-        }
+        };
+        level.map(|l| l + self.shift())
     }
 
     /// Level that tells about bird `i`.
@@ -83,13 +92,27 @@ impl Farm {
 
     /// The bubbles of `level`, and what the info card beside them says.
     pub fn panel(&self, level: u32, coins: u32) -> Panel {
+        let mut p = self.level_panel(level.saturating_sub(self.shift()), coins);
+        for i in &mut p.items {
+            i.id += self.shift();
+        }
+        p
+    }
+
+    /// The button that sends the pet over to look after the yard: people only.
+    fn tend_item(&self) -> Option<PanelItem> {
+        let (name, _) = self.keeper.as_ref().filter(|k| k.1)?;
+        Some(item(TEND, Icon::Rows(bubble::ICON_CARE), RED, &format!("Nhờ {name} chăm chuồng: cho ăn, nhặt đồ, dọn dẹp")))
+    }
+
+    fn level_panel(&self, level: u32, coins: u32) -> Panel {
         match level {
             L_BUY => self.buy_panel(coins),
             L_FLOCK => self.flock_panel(),
             L_PLACE => {
                 let pick = |on: bool| if on { GOLD } else { GREEN };
                 let mut items: Vec<PanelItem> = ["Chuồng nhỏ", "Chuồng vừa", "Chuồng lớn"].iter().enumerate().map(|(i, t)| item(SIZE0 + i as u32, Icon::Rows(SIZE_ART[i]), pick(self.size == i), t)).collect();
-                items.push(item(TOGGLE, Icon::Rows(ICON_BOX), PINK, "Cất chuồng gà vịt"));
+                items.push(item(TOGGLE, Icon::Rows(ICON_BOX), PINK, &format!("Cất {}", self.title().to_lowercase())));
                 items.push(back());
                 Panel { items, stats: Vec::new(), split: 0, card: vec!["Cỡ chuồng".into(), "Kéo chuồng bằng chuột để đặt ở bất kỳ đâu.".into()] }
             }
@@ -100,12 +123,20 @@ impl Farm {
         }
     }
 
+    fn feed_item(&self) -> PanelItem {
+        if self.herd { item(FEED, Icon::Rows(ICON_HAY), GREEN, "Cho ăn cỏ") } else { item(FEED, Icon::Rows(ICON_GRAIN), ORANGE, "Rải thóc") }
+    }
+
+    fn yard_icon(&self) -> &'static [&'static str] {
+        if self.herd { ICON_BARN } else { ICON_YARD }
+    }
+
     fn root_panel(&self, coins: u32) -> Panel {
         let rows = Icon::Rows;
         let egg_coins: u32 = self.eggs.iter().map(|e| KINDS[e.kind].egg_price).sum();
         let mut items = vec![
-            item(FEED, rows(ICON_GRAIN), ORANGE, "Rải thóc"),
-            PanelItem { label: if self.eggs.is_empty() { String::new() } else { format!("+{egg_coins} xu") }, enabled: !self.eggs.is_empty(), ..item(EGGS, rows(ICON_EGGS), GOLD, "Nhặt hết trứng để bán") },
+            self.feed_item(),
+            PanelItem { label: if self.eggs.is_empty() { String::new() } else { format!("+{egg_coins} xu") }, enabled: !self.eggs.is_empty(), ..if self.herd { item(EGGS, rows(ICON_MILK), GOLD, "Nhặt hết sữa, len, nấm để bán") } else { item(EGGS, rows(ICON_EGGS), GOLD, "Nhặt hết trứng để bán") } },
             item(CLEAN, rows(crate::props::BROOM), BLUE, "Dọn chuồng và phân trên màn hình"),
             if self.door_open {
                 item(DOOR, rows(ICON_GATE_OPEN), GOLD, "Đóng cửa, gọi cả đàn về chuồng")
@@ -113,6 +144,7 @@ impl Farm {
                 item(DOOR, rows(ICON_GATE_SHUT), GREEN, "Mở cửa cho cả đàn ra chơi trên màn hình")
             },
         ];
+        items.extend(self.tend_item());
         if self.late {
             items.push(item(LAMP, rows(crate::aquarium::ICON_LAMP), if self.lamp { GOLD } else { GRAY }, if self.lamp { "Tắt đèn cho cả đàn đi ngủ" } else { "Bật đèn gọi cả đàn dậy" }));
         }
@@ -121,23 +153,27 @@ impl Farm {
         }
         let split = items.len();
         items.extend([
-            item(L_BUY, rows(ICON_COIN), GOLD, "Mua gà vịt"),
-            item(L_FLOCK, bird_icon(&Sprite::new(&KINDS[0], 0, false, false), false), PINK, "Cả đàn: xem từng con, bán bớt"),
-            item(L_PLACE, rows(ICON_YARD), GRAY, "Cỡ chuồng, cất chuồng"),
+            item(L_BUY, rows(ICON_COIN), GOLD, if self.herd { "Mua gia súc" } else { "Mua gà vịt" }),
+            item(L_FLOCK, bird_icon(&Sprite::new(KINDS.iter().find(|k| k.herd == self.herd).unwrap_or(&KINDS[0]), 0, false, false), false), PINK, "Cả đàn: xem từng con, bán bớt"),
+            item(L_PLACE, rows(self.yard_icon()), GRAY, "Cỡ chuồng, cất chuồng"),
         ]);
         let n = self.living().count();
         let mean = |f: fn(&Bird) -> f32| self.living().map(f).sum::<f32>() / n.max(1) as f32;
         let clean = (1.0 - self.dirt()) * 100.0;
         let (full, health) = (100.0 - mean(|b| b.hunger), mean(|b| b.health));
         let mut stats = vec![Stat { value: clean / 100.0, color: BLUE, icon: bubble::STAT_CLEAN }];
-        let mut card = vec!["Chuồng gà vịt".to_string(), format!("{}/{MAX_BIRDS} con, bạn có {coins} xu", self.birds.len()), format!("Chuồng sạch {clean:.0}%")];
+        let mut card = vec![self.title().to_string(), format!("{}/{} con, bạn có {coins} xu", self.birds.len(), self.max()), format!("Chuồng sạch {clean:.0}%")];
         if n > 0 {
             stats.push(Stat { value: full / 100.0, color: ORANGE, icon: bubble::STAT_FOOD });
             stats.push(Stat { value: health / 100.0, color: RED, icon: STAT_HEALTH });
             card[2] += &format!(", no {full:.0}%, khỏe {health:.0}%");
         }
         if !self.eggs.is_empty() {
-            card.push(format!("Có {} quả trứng, bấm vào trứng để nhặt. Trứng để lâu có trống thì nở.", self.eggs.len()));
+            card.push(if self.herd {
+                format!("Có {} món để nhặt, bấm vào từng món để bán.", self.eggs.len())
+            } else {
+                format!("Có {} quả trứng, bấm vào trứng để nhặt. Trứng để lâu có trống thì nở.", self.eggs.len())
+            });
         }
         let out = self.birds.iter().filter(|b| b.out.is_some()).count();
         if out > 0 {
@@ -153,10 +189,11 @@ impl Farm {
     }
 
     fn buy_panel(&self, coins: u32) -> Panel {
-        let full = self.birds.len() >= MAX_BIRDS;
+        let full = self.birds.len() >= self.max();
         let mut items: Vec<PanelItem> = KINDS
             .iter()
             .enumerate()
+            .filter(|(_, k)| k.herd == self.herd)
             .map(|(i, k)| PanelItem {
                 id: BUY0 + i as u32,
                 icon: bird_icon(&Sprite::new(k, 0, false, false), false),
@@ -167,8 +204,8 @@ impl Farm {
             })
             .collect();
         items.push(back());
-        let note = if full { "Chuồng đã đầy, bán bớt để mua thêm." } else { "Nuôi gà mái cùng gà trống thì trứng nở ra gà con." };
-        Panel { items, stats: Vec::new(), split: 0, card: vec!["Mua gà vịt".into(), format!("{}/{MAX_BIRDS} con, bạn có {coins} xu", self.birds.len()), note.into()] }
+        let note = if full { "Chuồng đã đầy, bán bớt để mua thêm." } else if self.herd { "Nuôi hai con cùng loại thì chúng sinh con." } else { "Nuôi gà mái cùng gà trống thì trứng nở ra gà con." };
+        Panel { items, stats: Vec::new(), split: 0, card: vec![if self.herd { "Mua gia súc" } else { "Mua gà vịt" }.into(), format!("{}/{} con, bạn có {coins} xu", self.birds.len(), self.max()), note.into()] }
     }
 
     fn flock_panel(&self) -> Panel {
@@ -204,13 +241,20 @@ impl Farm {
         let mut items = if b.dead {
             vec![item(BURY, Icon::Rows(ICON_SKULL), GRAY, "Dọn con đã chết")]
         } else {
-            vec![
-                item(FEED, Icon::Rows(ICON_GRAIN), ORANGE, "Rải thóc"),
+            let mut v = Vec::new();
+            if let Some((pet, human)) = &self.keeper {
+                let (pat, chase) = if *human { ("vuốt ve", "đuổi bắt") } else { ("làm quen", "rượt") };
+                v.push(item(PAT0 + i, Icon::Rows(if *human { bubble::ICON_HAND } else { bubble::ICON_PAW }), PINK, &format!("Bảo {pet} tới {pat} {}", b.name)));
+                v.push(item(CHASE0 + i, Icon::Rows(crate::props::BALL), BLUE, &format!("Bảo {pet} {chase} {} chơi", b.name)));
+            }
+            v.extend([
+                self.feed_item(),
                 PanelItem { label: format!("{} xu", b.price()), ..item(SELL0 + i, Icon::Rows(ICON_COIN), GOLD, &format!("Bán {}", b.name)) },
-            ]
+            ]);
+            v
         };
-        items.push(item(L_FLOCK, Icon::Rows(ICON_EGGS), GREEN, "Xem cả đàn"));
-        items.push(item(ROOT, Icon::Rows(ICON_YARD), BLUE, "Chuồng gà vịt"));
+        items.push(item(L_FLOCK, Icon::Rows(self.yard_icon()), GREEN, "Xem cả đàn"));
+        items.push(item(ROOT, Icon::Rows(bubble::ICON_BACK), GRAY, self.title()));
         let stats = vec![
             Stat { value: 1.0 - b.hunger / 100.0, color: ORANGE, icon: bubble::STAT_FOOD },
             Stat { value: b.health / 100.0, color: RED, icon: STAT_HEALTH },

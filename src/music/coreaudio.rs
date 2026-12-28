@@ -7,7 +7,7 @@ use crate::win::SystemTap;
 
 /// The listening thread: hears the speakers through a system audio tap, keeps judging it until
 /// told to stop. Before macOS 14.2 there is no tap and the pet only dances when told to.
-pub(super) fn listen(stop: &AtomicBool, hush: &AtomicBool, out: &Mutex<Reading>) {
+pub(super) fn listen(stop: &AtomicBool, out: &Mutex<Reading>) {
     let mut tap: Option<SystemTap> = None;
     let mut retry = Instant::now();
     let mut device_t = Instant::now();
@@ -28,6 +28,12 @@ pub(super) fn listen(stop: &AtomicBool, hush: &AtomicBool, out: &Mutex<Reading>)
                 retry = now;
             }
         }
+        // Opened before the app had made any sound, the tap could not leave the app out.
+        if tap.as_ref().is_some_and(|t| !t.without_own) && crate::sound::audible() {
+            tap = None;
+            retry = now + Duration::from_secs(2);
+            ana = Analyzer::new(ana.rate);
+        }
         if let Some(t) = tap.as_ref().filter(|t| t.rate != ana.rate) {
             ana = Analyzer::new(t.rate);
         }
@@ -44,7 +50,7 @@ pub(super) fn listen(stop: &AtomicBool, hush: &AtomicBool, out: &Mutex<Reading>)
             ana.silence(((now - last).as_secs_f32() * FPS) as usize);
         }
         last = now;
-        votes.tick(&ana, now, out, hush, player_title);
+        votes.tick(&ana, now, out, player_title);
         // The tap buffers about a second, so waking 25 times a second loses nothing.
         let quiet = ana.peak < 0.001;
         ana.peak = 0.0;

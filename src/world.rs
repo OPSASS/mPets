@@ -1,8 +1,11 @@
 use crate::win::RECT;
 
-#[derive(Clone, Copy, Debug)]
+/// `hwnd` of the unseen ledge under a thing the user put down in mid-air.
+pub const PIN: usize = usize::MAX;
+
+#[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Surface {
-    /// 0 = floor (top edge of the taskbar)
+    /// 0 = floor (top edge of the taskbar), `PIN` = under something put down in mid-air
     pub hwnd: usize,
     pub left: i32,
     pub right: i32,
@@ -35,6 +38,8 @@ pub struct World {
     pub virt: RECT,
     /// Ledges of the pet's own furniture, standing surfaces kept across refreshes.
     pub extra: Vec<Surface>,
+    /// Ledges under things put down in mid-air, so the pet can get to them.
+    pub pins: Vec<Surface>,
     own: usize,
     wins: Vec<(usize, RECT, bool)>,
 }
@@ -130,7 +135,7 @@ fn subtract(segs: &mut Vec<(i32, i32)>, a: i32, b: i32) {
 
 impl World {
     pub fn new(own: usize) -> Self {
-        let mut w = World { surfaces: Vec::new(), walls: Vec::new(), monitors: Vec::new(), virt: rect0(), extra: Vec::new(), own, wins: Vec::new() };
+        let mut w = World { surfaces: Vec::new(), walls: Vec::new(), monitors: Vec::new(), virt: rect0(), extra: Vec::new(), pins: Vec::new(), own, wins: Vec::new() };
         w.refresh();
         w
     }
@@ -139,7 +144,7 @@ impl World {
     #[cfg(test)]
     pub fn with_monitors(monitors: Vec<Monitor>) -> Self {
         let virt = monitors.iter().fold(monitors[0].full, |v, m| RECT { left: v.left.min(m.full.left), top: v.top.min(m.full.top), right: v.right.max(m.full.right), bottom: v.bottom.max(m.full.bottom) });
-        let mut w = World { surfaces: Vec::new(), walls: Vec::new(), monitors, virt, extra: Vec::new(), own: 0, wins: Vec::new() };
+        let mut w = World { surfaces: Vec::new(), walls: Vec::new(), monitors, virt, extra: Vec::new(), pins: Vec::new(), own: 0, wins: Vec::new() };
         w.rebuild();
         w
     }
@@ -163,7 +168,7 @@ impl World {
     fn rebuild(&mut self) {
         self.surfaces.clear();
         self.walls.clear();
-        self.surfaces.extend(self.extra.iter().copied());
+        self.surfaces.extend(self.extra.iter().chain(&self.pins).copied());
         for m in &self.monitors {
             self.surfaces.push(Surface { hwnd: 0, left: m.work.left, right: m.work.right, y: m.work.bottom });
             let (top, bottom) = (m.work.top, m.work.bottom);
@@ -306,6 +311,25 @@ impl World {
         self.surfaces.retain(|s| !old.contains(&s.hwnd));
         self.extra = ledges;
         self.surfaces.extend(self.extra.iter().copied());
+    }
+
+    /// Puts the ledges under things in mid-air in place of the ones there were.
+    pub fn set_pins(&mut self, pins: Vec<Surface>) {
+        if pins != self.pins {
+            self.surfaces.retain(|s| s.hwnd != PIN);
+            self.surfaces.extend(pins.iter().copied());
+            self.pins = pins;
+        }
+    }
+
+    /// Something real (not a pin) to stand on at height `y`.
+    pub fn solid_at(&self, x: f32, y: f32) -> bool {
+        self.surfaces.iter().any(|s| s.hwnd != PIN && (s.y as f32 - y).abs() <= 2.0 && x >= s.left as f32 && x <= s.right as f32)
+    }
+
+    /// Height `y` is that of a thing the user placed: the pet gets there however high it is.
+    pub fn placed_at(&self, y: f32) -> bool {
+        self.extra.iter().chain(&self.pins).any(|s| (s.y as f32 - y).abs() <= 3.0)
     }
 
     /// The bottom edge (floor) of whichever monitor spans `x`, at any height.

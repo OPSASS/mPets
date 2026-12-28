@@ -16,11 +16,11 @@ use windows_sys::Win32::System::Threading::{
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{EnumWindows, GetWindowTextW, GetWindowThreadProcessId, IsWindowVisible};
 
-use super::{title_hint, Analyzer, Groove, Reading, Votes, FPS, PLAYERS};
+use super::{title_hint, Analyzer, Groove, OwnSound, Reading, Votes, FPS, PLAYERS};
 use crate::talk::fold;
 
 /// The listening thread: captures the speakers' mix, keeps judging it until told to stop.
-pub(super) fn listen(stop: &AtomicBool, hush: &AtomicBool, out: &Mutex<Reading>) {
+pub(super) fn listen(stop: &AtomicBool, out: &Mutex<Reading>) {
     // SAFETY: COM is started once for this thread and shut down when it ends.
     unsafe { CoInitializeEx(null(), COINIT_MULTITHREADED as u32) };
     let mut cap: Option<Capture> = None;
@@ -36,6 +36,10 @@ pub(super) fn listen(stop: &AtomicBool, hush: &AtomicBool, out: &Mutex<Reading>)
     let mut fed = Instant::now();
     let mut last = Instant::now();
     let mut votes = Votes::new();
+    let mut own_sound = OwnSound::new();
+    // The stream of the other apps has carried sound: it alone tells whether music goes on
+    // while the app itself is heard.
+    let mut proven = false;
     // The meter is read every 10 ms; plain sleeps are too coarse for that (15.6 ms steps).
     // SAFETY: a plain timer object, closed when the thread ends.
     let timer = unsafe { CreateWaitableTimerExW(null(), null(), 0x2, 0x1F_0003) };
@@ -99,7 +103,12 @@ pub(super) fn listen(stop: &AtomicBool, hush: &AtomicBool, out: &Mutex<Reading>)
             retry = Instant::now() + Duration::from_secs(1);
             continue;
         };
-        if std::mem::take(&mut ana.peak).max(std::mem::take(&mut probe.peak)) > 0.001 {
+        // A stream of the other apps never has the app's own sounds in it; everything else does.
+        let own = crate::sound::audible();
+        let apps_only = cap.as_ref().is_some_and(|c| c.enumerator.is_null());
+        let dancing = out.lock().is_ok_and(|r| r.groove.is_some());
+        let streamed = std::mem::take(&mut ana.peak).max(std::mem::take(&mut probe.peak)) > 0.001;
+        if streamed && apps_only || own_sound.counts(streamed && !apps_only, own, dancing, now) {
             heard = now;
         }
         // SAFETY: the meter's COM objects are alive.
@@ -108,8 +117,15 @@ pub(super) fn listen(stop: &AtomicBool, hush: &AtomicBool, out: &Mutex<Reading>)
             meter = None;
         }
         let level = level.unwrap_or(0.0);
-        if level > 0.002 {
+        proven = apps_only && (proven || streamed);
+        if own_sound.counts(level > 0.002, own, dancing && !proven, now) {
             metered = now;
+        }
+        // Nothing of the app's own may stay in the history a song is recognized from.
+        if own && !dancing && (source == Source::Meter || !apps_only) {
+            let metered = ana.metered;
+            ana = Analyzer::new(ana.rate);
+            ana.metered = metered;
         }
         if source == Source::Meter {
             // Frames at a steady FPS, each the loudest reading taken during it.
@@ -128,7 +144,7 @@ pub(super) fn listen(stop: &AtomicBool, hush: &AtomicBool, out: &Mutex<Reading>)
             ana.silence(((now - last).as_secs_f32() * FPS) as usize);
         }
         last = now;
-        votes.tick(&ana, now, out, hush, player_title);
+        votes.tick(&ana, now, out, player_title);
         // A stream of the apps keeps only a few milliseconds: while it has sound the thread
         // wakes for every packet, the meter is read 50 times a second, and in silence the
         // thread only looks in now and then.
