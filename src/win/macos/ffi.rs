@@ -148,6 +148,8 @@ unsafe extern "C" {
     pub fn CFBooleanGetValue(b: CFBooleanRef) -> u8;
     pub fn CFAttributedStringCreate(alloc: CFTypeRef, s: CFStringRef, attrs: CFDictionaryRef) -> CFAttributedStringRef;
     pub fn CFDataCreate(alloc: CFTypeRef, bytes: *const u8, len: CFIndex) -> CFDataRef;
+    pub fn CFURLCreateFromFileSystemRepresentation(alloc: CFTypeRef, path: *const u8, len: CFIndex, dir: u8) -> CFTypeRef;
+    pub fn CFURLGetFileSystemRepresentation(url: CFTypeRef, absolute: u8, out: *mut u8, max: CFIndex) -> u8;
     pub fn CFRunLoopGetMain() -> *mut c_void;
     pub fn CFRunLoopWakeUp(rl: *mut c_void);
     pub static kCFTypeArrayCallBacks: c_void;
