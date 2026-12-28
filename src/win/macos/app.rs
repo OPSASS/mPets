@@ -46,6 +46,11 @@ pub(super) fn app() -> Id {
     static ONCE: std::sync::Once = std::sync::Once::new();
     let app: Id = unsafe { msg_send![class!(NSApplication), sharedApplication] };
     ONCE.call_once(|| unsafe {
+        // Holding a letter repeats it: the accent popup needs a real text field to pick into.
+        let off: Id = msg_send![class!(NSNumber), numberWithBool: Bool::NO];
+        let defaults: Id = msg_send![class!(NSDictionary), dictionaryWithObject: off, forKey: nsstring("ApplePressAndHoldEnabled")];
+        let store: Id = msg_send![class!(NSUserDefaults), standardUserDefaults];
+        let _: () = msg_send![store, registerDefaults: defaults];
         let _: Bool = msg_send![app, setActivationPolicy: 1isize];
         let _: () = msg_send![app, finishLaunching];
     });
@@ -145,6 +150,8 @@ fn window_class() -> &'static AnyClass {
 fn view_class() -> &'static AnyClass {
     define(c"MPetsView", class!(NSView), |b| unsafe {
         b.add_method(sel!(acceptsFirstMouse:), yes_for as extern "C" fn(_, _, _) -> _);
+        // Input methods only serve the first responder of the key window.
+        b.add_method(sel!(acceptsFirstResponder), yes as extern "C" fn(_, _) -> _);
         if let Some(p) = AnyProtocol::get(c"NSTextInputClient") {
             b.add_protocol(p);
         }
@@ -166,6 +173,7 @@ thread_local!(static TYPED_TO: Cell<usize> = const { Cell::new(0) });
 // UTF-16 units of the text an input method is still composing, already typed into the box:
 // it is backspaced over when the composition changes or is committed.
 thread_local!(static MARKED: Cell<usize> = const { Cell::new(0) });
+thread_local!(static ANSWERED: Cell<bool> = const { Cell::new(false) });
 
 /// The string of an NSString or NSAttributedString.
 fn plain(s: Id) -> Id {
@@ -204,6 +212,7 @@ fn erase_marked(to: usize) {
 }
 
 extern "C" fn insert_text(_: *mut AnyObject, _: Sel, s: Id, _: NSRange) {
+    ANSWERED.with(|a| a.set(true));
     let to = TYPED_TO.with(|t| t.get());
     if to != 0 {
         erase_marked(to);
@@ -212,6 +221,7 @@ extern "C" fn insert_text(_: *mut AnyObject, _: Sel, s: Id, _: NSRange) {
 }
 
 extern "C" fn set_marked_text(_: *mut AnyObject, _: Sel, s: Id, _: NSRange, _: NSRange) {
+    ANSWERED.with(|a| a.set(true));
     let to = TYPED_TO.with(|t| t.get());
     if to != 0 {
         erase_marked(to);
@@ -221,6 +231,7 @@ extern "C" fn set_marked_text(_: *mut AnyObject, _: Sel, s: Id, _: NSRange, _: N
 }
 
 extern "C" fn unmark_text(_: *mut AnyObject, _: Sel) {
+    ANSWERED.with(|a| a.set(true));
     MARKED.with(|m| m.set(0));
 }
 
@@ -263,6 +274,7 @@ extern "C" fn first_rect(this: *mut AnyObject, _: Sel, _: NSRange, _: *mut NSRan
 
 /// Keys the text system turns into editing commands rather than text.
 extern "C" fn do_command(_: *mut AnyObject, _: Sel, cmd: Sel) {
+    ANSWERED.with(|a| a.set(true));
     let to = TYPED_TO.with(|t| t.get());
     let u = if cmd == sel!(deleteBackward:) {
         0x08
@@ -281,7 +293,7 @@ extern "C" fn do_command(_: *mut AnyObject, _: Sel, cmd: Sel) {
 }
 
 /// Hands a key event to the input methods through the content view of window `to`, which
-/// types the result into it; false when that window has no such view.
+/// types the result into it; false when that window has no such view or nothing answered.
 fn type_through_input_method(e: Id, to: usize) -> bool {
     unsafe {
         let w = to as Id;
@@ -296,10 +308,13 @@ fn type_through_input_method(e: Id, to: usize) -> bool {
         if TYPED_TO.with(|t| t.replace(to)) != to {
             MARKED.with(|m| m.set(0));
         }
+        let composing = MARKED.with(|m| m.get()) > 0;
+        ANSWERED.with(|a| a.set(false));
         let events: Id = msg_send![class!(NSArray), arrayWithObject: e];
         let _: () = msg_send![view, interpretKeyEvents: events];
+        let repeat: Bool = msg_send![e, isARepeat];
+        composing || repeat.as_bool() || ANSWERED.with(|a| a.get())
     }
-    true
 }
 
 /// Receives the status item's clicks and the native menu's picks.
@@ -668,6 +683,37 @@ impl Waiter {
     }
 }
 
+/// Window levels. Bubbles share the pets' level and app windows sit over both, so a pet never
+/// covers their buttons.
+const PET_LEVEL: isize = 25;
+const DIALOG_LEVEL: isize = 26;
+const UNDER_PANELS: isize = 3;
+
+fn level_of(kind: WinKind) -> isize {
+    if kind == WinKind::Dialog { DIALOG_LEVEL } else { PET_LEVEL }
+}
+
+fn beneath_panel<T>(run: impl FnOnce() -> T) -> T {
+    let lowered: Vec<(usize, isize)> = WINDOWS.with(|w| {
+        let w = w.borrow();
+        let all = w.iter().map(|&p| unsafe { &*p });
+        all.filter(|i| i.kind == WinKind::Menu || i.level.get() == DIALOG_LEVEL).map(|i| (i.hwnd, i.level.get())).collect()
+    });
+    let set = |hwnd: usize, level: isize| {
+        if let Some(p) = ours(hwnd) {
+            let _: () = unsafe { msg_send![(*p).win, setLevel: level] };
+        }
+    };
+    for &(hwnd, _) in &lowered {
+        set(hwnd, UNDER_PANELS);
+    }
+    let out = run();
+    for &(hwnd, level) in &lowered {
+        set(hwnd, level);
+    }
+    out
+}
+
 /// What a window needs on the heap, where the event pump can find it.
 struct Inner {
     /// The window's handle: the NSWindow, or the Inner itself without one.
@@ -681,11 +727,62 @@ struct Inner {
     x: Cell<i32>,
     y: Cell<i32>,
     kind: WinKind,
+    level: Cell<isize>,
+    shown: Cell<bool>,
     click_through: bool,
     ignoring: bool,
 }
 
 impl Inner {
+    /// Puts the window in front of the others on its level. `WINDOWS` is kept bottom to top.
+    fn raise(&self) {
+        WINDOWS.with(|w| {
+            let mut w = w.borrow_mut();
+            if let Some(i) = w.iter().position(|&p| unsafe { (*p).hwnd } == self.hwnd) {
+                let p = w.remove(i);
+                w.push(p);
+            }
+        });
+        let _: () = unsafe { msg_send![self.win, orderFrontRegardless] };
+    }
+
+    /// Shows the window at its own place in the stack. macOS would put it in front of
+    /// everything, but the app counts on a window created later staying above.
+    fn show(&self) {
+        self.shown.set(true);
+        let _: () = unsafe { msg_send![self.win, orderFrontRegardless] };
+        let above: Vec<Id> = WINDOWS.with(|w| {
+            let w = w.borrow();
+            let over = w.iter().map(|&p| unsafe { &*p }).skip_while(|i| i.hwnd != self.hwnd).skip(1);
+            over.filter(|i| i.shown.get() && i.level.get() == self.level.get()).map(|i| i.win).collect()
+        });
+        for win in above {
+            let _: () = unsafe { msg_send![win, orderFrontRegardless] };
+        }
+    }
+
+    fn hide(&self) {
+        self.shown.set(false);
+        let _: () = unsafe { msg_send![self.win, orderOut: null_mut::<AnyObject>()] };
+    }
+
+    /// The buffer as an image owning a copy of the pixels. `CGBitmapContextCreateImage` may
+    /// share them with the context, and the app writes to and frees the buffer behind its back.
+    fn image(&self) -> CGImageRef {
+        let (w, h) = (self.w as usize, self.h as usize);
+        unsafe {
+            let data = CFDataCreate(std::ptr::null(), self.buf.as_ptr() as *const u8, (w * h * 4) as CFIndex);
+            let provider = CGDataProviderCreateWithCFData(data);
+            let cs = CGColorSpaceCreateDeviceRGB();
+            let info = kCGImageAlphaPremultipliedFirst | kCGBitmapByteOrder32Little;
+            let img = CGImageCreate(w, h, 8, 32, w * 4, cs, info, provider, std::ptr::null(), false, 0);
+            CGColorSpaceRelease(cs);
+            CGDataProviderRelease(provider);
+            CFRelease(data);
+            img
+        }
+    }
+
     fn alpha_at(&self, x: i32, y: i32) -> u32 {
         if x < 0 || y < 0 || x >= self.w || y >= self.h {
             return 0;
@@ -718,7 +815,6 @@ pub struct PetWindow {
     pub w: i32,
     pub h: i32,
     inner: Box<Inner>,
-    shown: bool,
 }
 
 /// A borderless window of `kind` with a layer-hosting content view.
@@ -738,19 +834,16 @@ fn make_window(kind: WinKind, frame: CGRect) -> (Id, Id) {
         let clear: Id = msg_send![class!(NSColor), clearColor];
         let _: () = msg_send![w, setBackgroundColor: clear];
         let _: () = msg_send![w, setHasShadow: Bool::NO];
-        // Bubbles sit one level under the app's own windows (shop, settings), over other apps.
-        let level: isize = match kind {
-            WinKind::Dialog => 3,
-            WinKind::Menu => 2,
-            WinKind::Pet | WinKind::Overlay => 25,
-        };
-        let _: () = msg_send![w, setLevel: level];
+        let _: () = msg_send![w, setLevel: level_of(kind)];
         // All spaces, stationary in Mission Control, out of the window cycle, over full-screen apps.
         let behavior: usize = if kind == WinKind::Dialog { 1 | 1 << 8 } else { 1 | 1 << 4 | 1 << 6 | 1 << 8 };
         let _: () = msg_send![w, setCollectionBehavior: behavior];
         if kind == WinKind::Overlay {
             let _: () = msg_send![w, setIgnoresMouseEvents: Bool::YES];
             let _: () = msg_send![w, setSharingType: 0usize];
+        } else {
+            // Until this is set, macOS guesses from the drawn pixels which clicks a window gets.
+            let _: () = msg_send![w, setIgnoresMouseEvents: Bool::NO];
         }
         if matches!(kind, WinKind::Pet | WinKind::Overlay) {
             let _: () = msg_send![w, setHidesOnDeactivate: Bool::NO];
@@ -763,6 +856,7 @@ fn make_window(kind: WinKind, frame: CGRect) -> (Id, Id) {
         let _: () = msg_send![view, setLayer: layer];
         let _: () = msg_send![view, setWantsLayer: Bool::YES];
         let _: () = msg_send![w, setContentView: view];
+        let _: Bool = msg_send![w, makeFirstResponder: view];
         let _: () = msg_send![view, release];
         (w, layer)
     }
@@ -782,6 +876,8 @@ impl PetWindow {
             x: Cell::new(0),
             y: Cell::new(0),
             kind,
+            level: Cell::new(level_of(kind)),
+            shown: Cell::new(false),
             click_through: kind == WinKind::Overlay,
             ignoring: kind == WinKind::Overlay,
         });
@@ -790,7 +886,7 @@ impl PetWindow {
             inner.hwnd = p as usize;
         }
         WINDOWS.with(|w| w.borrow_mut().push(p));
-        PetWindow { hwnd: inner.hwnd as HWND, w: 0, h: 0, inner, shown: false }
+        PetWindow { hwnd: inner.hwnd as HWND, w: 0, h: 0, inner }
     }
 
     pub fn resize(&mut self, w: i32, h: i32) {
@@ -818,19 +914,22 @@ impl PetWindow {
             return;
         }
         autoreleasepool(|_| unsafe {
-            let img = CGBitmapContextCreateImage(i.ctx);
+            let img = i.image();
+            let frame = to_cocoa(x, y, i.w, i.h);
+            // The layer is sized here, in one step with the window: left to itself it may ease
+            // towards the new size or keep the 1x1 the window was made with.
             let _: () = msg_send![class!(CATransaction), begin];
             let _: () = msg_send![class!(CATransaction), setDisableActions: Bool::YES];
+            let _: () = msg_send![i.win, setFrame: frame, display: Bool::NO];
+            let _: () = msg_send![i.layer, setFrame: CGRect::new(0.0, 0.0, frame.size.width, frame.size.height)];
             let _: () = msg_send![i.layer, setContents: img as Id];
             let _: () = msg_send![class!(CATransaction), commit];
             CGImageRelease(img);
-            let _: () = msg_send![i.win, setFrame: to_cocoa(x, y, i.w, i.h), display: Bool::NO];
         });
         i.x.set(x);
         i.y.set(y);
-        if !self.shown {
-            let _: () = unsafe { msg_send![i.win, orderFrontRegardless] };
-            self.shown = true;
+        if !i.shown.get() {
+            i.show();
         }
     }
 
@@ -843,20 +942,17 @@ impl PetWindow {
     }
 
     pub fn keep_on_top(&self) {
-        if self.shown {
-            let _: () = unsafe { msg_send![self.inner.win, orderFrontRegardless] };
+        if self.inner.shown.get() {
+            self.inner.raise();
         }
     }
 
     pub fn set_visible(&mut self, v: bool) {
-        unsafe {
-            if v {
-                let _: () = msg_send![self.inner.win, orderFrontRegardless];
-            } else {
-                let _: () = msg_send![self.inner.win, orderOut: null_mut::<AnyObject>()];
-            }
+        if v {
+            self.inner.show();
+        } else {
+            self.inner.hide();
         }
-        self.shown = v;
     }
 
     pub fn set_title(&self, title: &str) {
@@ -866,6 +962,8 @@ impl PetWindow {
     }
 
     pub fn activate(&self) {
+        self.inner.shown.set(true);
+        self.inner.raise();
         unsafe {
             let _: () = msg_send![app(), activateIgnoringOtherApps: Bool::YES];
             let _: () = msg_send![self.inner.win, makeKeyAndOrderFront: null_mut::<AnyObject>()];
@@ -879,7 +977,7 @@ impl PetWindow {
 
     pub fn under_cursor(&self) -> bool {
         let c = cursor();
-        self.shown && self.inner.alpha_at(c.0 as i32 - self.inner.x.get(), c.1 as i32 - self.inner.y.get()) > 0
+        self.inner.shown.get() && self.inner.alpha_at(c.0 as i32 - self.inner.x.get(), c.1 as i32 - self.inner.y.get()) > 0
     }
 
     /// The bitmap context of the window's buffer (for drawing text into it).
@@ -1000,12 +1098,11 @@ impl Drop for DimWindow {
 /// Shows (without taking focus) or hides one of our windows.
 pub fn show_window(hwnd: usize, show: bool) {
     if let Some(p) = ours(hwnd) {
-        unsafe {
-            if show {
-                let _: () = msg_send![(*p).win, orderFrontRegardless];
-            } else {
-                let _: () = msg_send![(*p).win, orderOut: null_mut::<AnyObject>()];
-            }
+        let i = unsafe { &*p };
+        if show {
+            i.show();
+        } else {
+            i.hide();
         }
     } else {
         super::desktop::show_foreign(hwnd, show);
@@ -1015,7 +1112,12 @@ pub fn show_window(hwnd: usize, show: bool) {
 /// Keeps `hwnd` above `owner`; it also moves and closes with it.
 pub fn set_owner(hwnd: usize, owner: usize) {
     if let (Some(c), Some(o)) = (ours(hwnd), ours(owner)) {
-        let _: () = unsafe { msg_send![(*o).win, addChildWindow: (*c).win, ordered: 1isize] };
+        unsafe {
+            let level = (*o).level.get();
+            (*c).level.set(level);
+            let _: () = msg_send![(*c).win, setLevel: level];
+            let _: () = msg_send![(*o).win, addChildWindow: (*c).win, ordered: 1isize];
+        }
     }
 }
 
@@ -1190,7 +1292,7 @@ fn alert(text: &str, buttons: &[&str]) -> isize {
             let _: Id = msg_send![a, addButtonWithTitle: nsstring(b)];
         }
         let _: () = msg_send![app(), activateIgnoringOtherApps: Bool::YES];
-        let r: isize = msg_send![a, runModal];
+        let r: isize = beneath_panel(|| msg_send![a, runModal]);
         let _: () = msg_send![a, release];
         r
     })
@@ -1218,7 +1320,7 @@ fn open_dialog(title: &str, types: &[&str]) -> Option<std::path::PathBuf> {
         let arr: Id = msg_send![class!(NSArray), arrayWithObjects: names.as_ptr(), count: names.len()];
         let _: () = msg_send![panel, setAllowedFileTypes: arr];
         let _: () = msg_send![app(), activateIgnoringOtherApps: Bool::YES];
-        let r: isize = msg_send![panel, runModal];
+        let r: isize = beneath_panel(|| msg_send![panel, runModal]);
         if r != 1 {
             return None;
         }

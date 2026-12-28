@@ -273,6 +273,41 @@ pub fn open_url(url: &str) {
     let _ = std::process::Command::new("open").arg(url).spawn();
 }
 
+/// Where an app really is when macOS runs it from a read-only copy: a downloaded app that was not
+/// moved in Finder is started from a random `AppTranslocation` folder.
+pub fn original_path(path: &Path) -> PathBuf {
+    use std::os::unix::ffi::{OsStrExt, OsStringExt};
+    if !path.to_string_lossy().contains("/AppTranslocation/") {
+        return path.to_path_buf();
+    }
+    let bytes = path.as_os_str().as_bytes();
+    unsafe {
+        // Not in Apple's public headers, so it is looked up by name.
+        let f = dlsym(RTLD_DEFAULT, c"SecTranslocateCreateOriginalPathForURL".as_ptr());
+        if f.is_null() {
+            return path.to_path_buf();
+        }
+        let original: unsafe extern "C" fn(CFTypeRef, *mut CFErrorRef) -> CFTypeRef = std::mem::transmute(f);
+        let url = CFURLCreateFromFileSystemRepresentation(std::ptr::null(), bytes.as_ptr(), bytes.len() as CFIndex, 0);
+        if url.is_null() {
+            return path.to_path_buf();
+        }
+        let real = original(url, null_mut());
+        CFRelease(url);
+        if real.is_null() {
+            return path.to_path_buf();
+        }
+        let mut buf = vec![0u8; 4096];
+        let ok = CFURLGetFileSystemRepresentation(real, 1, buf.as_mut_ptr(), buf.len() as CFIndex) != 0;
+        CFRelease(real);
+        if !ok {
+            return path.to_path_buf();
+        }
+        buf.truncate(buf.iter().position(|&b| b == 0).unwrap_or(0));
+        PathBuf::from(std::ffi::OsString::from_vec(buf))
+    }
+}
+
 fn launch_agent() -> Option<PathBuf> {
     std::env::var_os("HOME").map(|h| PathBuf::from(h).join("Library").join("LaunchAgents").join("vn.mpets.app.plist"))
 }

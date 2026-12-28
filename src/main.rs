@@ -482,8 +482,9 @@ struct App {
     /// The photo being imported is for the friend (a woman when true), not the pet itself.
     import_friend: Option<bool>,
     updater: update::Updater,
-    /// Seconds until the next automatic update check.
-    update_t: f32,
+    /// Unix time of the next automatic update check.
+    update_at: u64,
+    update_failed: bool,
     /// The user started this check or install, so "already up to date" and errors are reported too.
     update_manual: bool,
     /// A version found by itself waits until the user is done playing or leaves the room.
@@ -653,7 +654,9 @@ fn stunt_shoulder(ch: &Character, human: bool, st: pet::Stunt, p: (f32, f32), to
 }
 
 /// Seconds between two automatic looks for a new version while the app stays open.
-const UPDATE_EVERY: f32 = 24.0 * 3600.0;
+const UPDATE_EVERY: u64 = 6 * 3600;
+/// Seconds before a check that failed (no network yet, say) is tried again.
+const UPDATE_RETRY: u64 = 600;
 
 /// Seconds two pets stand side by side before they fight or kiss.
 const CLOSE_TIME: f32 = 1.0;
@@ -1033,7 +1036,8 @@ impl App {
             updater: update::Updater::new(),
             // Once at every start, but not right after an update: a release that still calls
             // itself old would be installed over and over.
-            update_t: if std::env::args().any(|a| a == update::UPDATED_FLAG) { UPDATE_EVERY } else { 5.0 },
+            update_at: config::now_secs() + if std::env::args().any(|a| a == update::UPDATED_FLAG) { UPDATE_EVERY } else { 5 },
+            update_failed: false,
             update_manual: false,
             update_waits: false,
             quit: false,
@@ -1094,7 +1098,9 @@ impl App {
         // Furniture is drawn for a pet about 22 dots tall: sized for the grown-up pet, so a
         // baby is small among full-size things.
         self.props.s = (self.ch.grown_height() / 22.0).round().clamp(1.0, 9.0);
-        self.pet.set_short((self.ch.grown_height() - bh) / self.props.s);
+        if let Some(sc) = &mut self.props.scene {
+            sc.fit(bh);
+        }
         self.props.cursor_ps = self.win.dpi_scale().round().max(1.0);
         self.prop_views.clear();
         self.last_content = None;
@@ -2734,7 +2740,7 @@ impl App {
     }
 
     fn tick(&mut self, dt: f32) {
-        self.update_tick(dt);
+        self.update_tick();
         self.tick_ear(dt);
         self.lan_tick(dt);
         self.sync_tick(dt);
@@ -4680,16 +4686,17 @@ impl App {
         self.net.lan.is_some() || self.game.is_some() || self.calm.is_some() || self.editor.is_some() || self.importing.is_some() || self.importing_sheet.is_some()
     }
 
-    fn update_tick(&mut self, dt: f32) {
+    fn update_tick(&mut self) {
         if self.update_waits && self.cfg.update_check && !self.in_the_middle() && !self.updater.busy() {
             self.update_waits = false;
             self.updater.install(self.win.hwnd as usize);
         }
-        self.update_t -= dt;
-        if self.update_t > 0.0 {
+        // By the clock: tick time is capped, so on an idle or sleeping computer it falls far behind.
+        let now = config::now_secs();
+        if now < self.update_at {
             return;
         }
-        self.update_t = UPDATE_EVERY;
+        self.update_at = now + UPDATE_EVERY;
         if self.cfg.update_check && self.updater.found.is_none() && !second_copy() {
             self.update_manual = false;
             self.updater.check(self.win.hwnd as usize);
@@ -4716,7 +4723,7 @@ impl App {
                 self.update_waits = true;
             }
             update::Msg::Latest if manual => {
-                self.tray.notify("MPets", &format!("Bạn đang dùng bản mới nhất (v{}).", env!("CARGO_PKG_VERSION")));
+                self.update_answer(&format!("Bạn đang dùng bản mới nhất (v{}).", env!("CARGO_PKG_VERSION")));
             }
             update::Msg::Latest => {}
             update::Msg::Installed if !manual && self.in_the_middle() => {
@@ -4727,15 +4734,30 @@ impl App {
                 self.quit = true;
             }
             update::Msg::Failed(e) if installing && !manual => {
-                let page = self.updater.found.as_ref().map(|r| r.page.clone()).unwrap_or_default();
-                self.tray.notify("MPets chưa tự cập nhật được", &format!("{e}\n{page}"));
+                // Forgotten, so the next check tries again.
+                let page = self.updater.found.take().map(|r| r.page).unwrap_or_default();
+                if !std::mem::replace(&mut self.update_failed, true) {
+                    self.tray.notify("MPets chưa tự cập nhật được", &format!("{e}\n{page}"));
+                    if cfg!(target_os = "macos") {
+                        self.pet_says(format!("Mình chưa tự cập nhật được. {e}"));
+                    }
+                }
             }
             update::Msg::Failed(e) if installing => {
                 let page = self.updater.found.as_ref().map(|r| r.page.clone()).unwrap_or_default();
                 win::message(self.win.hwnd, &format!("Cập nhật không thành công: {e}\n\nBạn có thể tải bản mới tại:\n{page}"));
             }
-            update::Msg::Failed(e) if manual => self.tray.notify("MPets", &e),
-            update::Msg::Failed(_) => {}
+            update::Msg::Failed(e) if manual => self.update_answer(&e),
+            update::Msg::Failed(_) => self.update_at = config::now_secs() + UPDATE_RETRY,
+        }
+    }
+
+    fn update_answer(&self, text: &str) {
+        // macOS often hides the notifications of an app that is not notarized.
+        if cfg!(target_os = "macos") {
+            win::message(self.win.hwnd, text);
+        } else {
+            self.tray.notify("MPets", text);
         }
     }
 

@@ -950,6 +950,8 @@ pub struct Scene {
     /// Basin foam from scrubbing, 0..1.
     pub foam: f32,
     clock: f32,
+    /// Screen px per dot of the furniture; 0 = the props' size.
+    ps: f32,
 }
 
 /// Overlay slots used by scenes (see `Props::views` for the others).
@@ -976,6 +978,7 @@ impl Scene {
             result: None,
             foam: 0.0,
             clock: 0.0,
+            ps: 0.0,
         }
     }
 
@@ -1005,11 +1008,9 @@ impl Scene {
         }
     }
 
-    /// Dots the pet is drawn below (+) or above (-) its spot: sitting behind a desk, in a tub, on a bed.
+    /// Dots the pet is drawn below (+) or above (-) its spot: in a basin, on a bed.
     pub fn sink(&self) -> f32 {
         match self.kind {
-            SceneKind::Desk | SceneKind::Dining | SceneKind::Vanity => 2.0,
-            SceneKind::Tub => 4.0,
             SceneKind::Bed => -6.0,
             SceneKind::PetBed => 2.0,
             SceneKind::Basin => 3.0,
@@ -1018,15 +1019,19 @@ impl Scene {
         }
     }
 
-    /// Dots a pet `short` dots shorter than a grown-up sits raised at a table (a taller chair),
-    /// so its head shows over the top as a grown-up's does. Its feet stay behind the table.
-    pub fn lift(&self, short: f32) -> f32 {
-        let top = match self.kind {
-            SceneKind::Desk | SceneKind::Vanity => 7.0,
-            SceneKind::Dining => 8.0,
+    pub fn fit(&mut self, h: f32) {
+        self.ps = Scene::fitted(self.kind, h);
+    }
+
+    /// Screen px per dot of furniture `kind` for a body `h` px tall; 0 = the props' size.
+    pub fn fitted(kind: SceneKind, h: f32) -> f32 {
+        // Body height in dots. A low desk top is made bigger, to hide the lap behind it.
+        let tall = match kind {
+            SceneKind::Desk | SceneKind::Vanity => 19.0,
+            SceneKind::Dining | SceneKind::Tub => 22.0,
             _ => return 0.0,
         };
-        short.clamp(0.0, top - 1.0 + self.sink())
+        (h / tall).round().clamp(1.0, 9.0)
     }
 
     /// Follows the window the scene stands on. Returns false when that window is gone.
@@ -1065,6 +1070,7 @@ impl Scene {
     }
 
     pub fn views(&self, s: f32) -> Vec<(u32, View)> {
+        let s = if self.ps > 0.0 { self.ps } else { s };
         let tick = (self.clock * 3.0) as u64;
         let mut back = Comp::new(1);
         let mut front = Comp::new(2);
@@ -1160,6 +1166,9 @@ impl Scene {
             v.x = self.x + 23.0 * s;
             v.y = self.y - 9.0 * s;
             out.push((SLOT_LAMP, v.clickable()));
+        }
+        for (_, v) in &mut out {
+            v.ps = self.ps;
         }
         out
     }
@@ -1290,13 +1299,62 @@ mod preview {
     }
 
     #[test]
-    fn little_pets_sit_raised_at_tables_only() {
-        let desk = Scene::new(SceneKind::Desk, 0.0, 0.0, 0);
-        assert_eq!(desk.lift(0.0), 0.0);
-        assert_eq!(desk.lift(4.0), 4.0);
-        assert_eq!(desk.lift(20.0), 8.0);
-        assert!(Scene::new(SceneKind::Dining, 0.0, 0.0, 0).lift(4.0) > 0.0);
-        assert_eq!(Scene::new(SceneKind::Bed, 0.0, 0.0, 0).lift(4.0), 0.0);
+    fn furniture_people_sit_in_fits_their_body() {
+        for kind in [SceneKind::Desk, SceneKind::Dining, SceneKind::Vanity, SceneKind::Tub] {
+            let mut sc = Scene::new(kind, 0.0, 0.0, 0);
+            assert_eq!(sc.sink(), 0.0, "{kind:?}: the pet stays level");
+            for h in [48.0, 54.0, 72.0, 81.0, 84.0, 108.0, 112.0, 140.0, 150.0] {
+                sc.fit(h);
+                assert!(sc.views(5.0).iter().all(|(_, v)| v.ps == Scene::fitted(kind, h)), "{kind:?} for {h} px");
+                if kind == SceneKind::Desk {
+                    let shown = (h - 7.0 * Scene::fitted(kind, h)) / h;
+                    assert!((0.55..0.68).contains(&shown), "{shown} of a {h} px body shows over the desk");
+                }
+            }
+        }
+        let mut bed = Scene::new(SceneKind::Bed, 0.0, 0.0, 0);
+        bed.fit(48.0);
+        assert_eq!(bed.views(5.0)[0].1.ps, 0.0, "the bed keeps its size");
+    }
+
+    /// Exports people of every age (across) and size (down) sat in their furniture:
+    /// `MPETS_PREVIEW=dir cargo test seat_preview -- --ignored`
+    #[test]
+    #[ignore]
+    fn seat_preview() {
+        use crate::life::Stage;
+        let dir = std::env::var("MPETS_PREVIEW").expect("MPETS_PREVIEW");
+        let (cw, ch_) = (330usize, 250usize);
+        let ground = 235.0;
+        let look = crate::look::Look::for_gender(false);
+        for (name, three_d) in [("2d", false), ("3d", true)] {
+            let mut sheet = image::RgbaImage::new((cw * 4) as u32, (ch_ * 9) as u32);
+            for (row, (size, (kind, key))) in (0..3).flat_map(|z| [(SceneKind::Desk, Key::Type0), (SceneKind::Dining, Key::Spoon), (SceneKind::Tub, Key::Scrub1)].map(|k| (z, k))).enumerate() {
+                for (col, stage) in [Stage::Baby, Stage::Child, Stage::Adult, Stage::Elder].into_iter().enumerate() {
+                    let chr = if three_d { Character::person_3d(size, &look) } else { Character::person(size, &look) }.for_stage(stage);
+                    let s = (chr.grown_height() / 22.0).round().clamp(1.0, 9.0);
+                    let mut canvas = vec![0xFFE8_ECF0u32; cw * ch_];
+                    let mut sc = Scene::new(kind, cw as f32 / 2.0, ground, 0);
+                    sc.fit(chr.body_px().1);
+                    let sink = (sc.sink() * s).round() as i32;
+                    let views = sc.views(s);
+                    for (_, v) in views.iter().filter(|(_, v)| v.layer == Layer::Back) {
+                        draw_view(&mut canvas, cw, ch_, v, v.ps as usize);
+                    }
+                    let (pw, ph) = chr.window_size();
+                    let mut buf = vec![0u32; pw * ph];
+                    chr.compose(&mut buf, pw, ph, key, chr.view_of(0.4), &[], 0);
+                    blend(&mut canvas, cw, ch_, &buf, pw, ph, (cw as i32 - pw as i32) / 2, ground as i32 - ph as i32 + sink, ph - sink.max(0) as usize);
+                    for (_, v) in views.iter().filter(|(_, v)| v.layer == Layer::Front) {
+                        draw_view(&mut canvas, cw, ch_, v, v.ps as usize);
+                    }
+                    for (j, c) in canvas.iter().enumerate() {
+                        sheet.put_pixel((col * cw + j % cw) as u32, (row * ch_ + j / cw) as u32, image::Rgba([(c >> 16) as u8, (c >> 8) as u8, *c as u8, 255]));
+                    }
+                }
+            }
+            sheet.save(format!("{dir}/seats_{name}.png")).unwrap();
+        }
     }
 
     /// Exports every scene with the pet in place: `MPETS_PREVIEW=dir cargo test scene_preview -- --ignored`

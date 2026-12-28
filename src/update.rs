@@ -234,6 +234,8 @@ fn installed_path() -> Result<PathBuf, String> {
     if cfg!(windows) {
         return Ok(exe);
     }
+    #[cfg(target_os = "macos")]
+    let exe = win::original_path(&exe);
     exe.ancestors()
         .nth(3)
         .filter(|a| a.extension().is_some_and(|e| e == "app"))
@@ -258,6 +260,14 @@ pub fn cleanup() {
     }
 }
 
+fn denied(e: std::io::Error) -> String {
+    if cfg!(target_os = "macos") {
+        format!("Không ghi được vào thư mục của app ({e}). Hãy kéo MPets vào thư mục Ứng dụng và bật MPets trong Cài đặt hệ thống > Quyền riêng tư & Bảo mật > Quản lý ứng dụng, hoặc tải bản mới thủ công.")
+    } else {
+        format!("Không ghi được vào thư mục của app ({e}). Hãy tải bản mới thủ công.")
+    }
+}
+
 /// Downloads the new release, checks it against the signed size and SHA-256 and swaps it in.
 /// A running program cannot be overwritten on Windows but it can be renamed, so the current one
 /// becomes `.old`.
@@ -273,7 +283,6 @@ fn install(rel: &Release) -> Result<(), String> {
     let target = installed_path()?;
     let new = target.with_extension("new");
     let old = old_path(&target);
-    let denied = |e: std::io::Error| format!("Không ghi được vào thư mục của app ({e}). Hãy tải bản mới thủ công.");
     remove_any(&new);
     if cfg!(windows) {
         std::fs::write(&new, &bytes).map_err(denied)?;
@@ -295,13 +304,13 @@ fn unpack_app(zip: &[u8], dest: &Path) -> Result<(), String> {
     let parent = dest.parent().ok_or_else(fail)?;
     let work = parent.join(".mpets-update");
     remove_any(&work);
-    std::fs::create_dir_all(&work).map_err(|_| fail())?;
+    std::fs::create_dir_all(&work).map_err(denied)?;
     let file = work.join("update.zip");
     std::fs::write(&file, zip).map_err(|_| fail())?;
     let ok = std::process::Command::new("ditto").arg("-x").arg("-k").arg(&file).arg(&work).status().is_ok_and(|s| s.success());
     let app = work.join("MPets.app");
     let result = if ok && app.join("Contents").join("MacOS").join("mpets").exists() {
-        std::fs::rename(&app, dest).map_err(|_| fail())
+        std::fs::rename(&app, dest).map_err(denied)
     } else {
         Err(fail())
     };
