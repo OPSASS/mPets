@@ -1,6 +1,6 @@
 use super::birds::Pose;
 use super::*;
-use crate::cells::ZED;
+use crate::cells::{HEART, ZED};
 
 /// Downward pull on a dropped or hopping bird, pixels per second squared.
 const GRAVITY: f32 = 1800.0;
@@ -46,6 +46,18 @@ pub(super) struct Out {
 impl Out {
     fn new(x: f32, y: f32, by_gate: bool) -> Out {
         Out { x, y, z: 0.0, vz: 0.0, path: None, curious: false, held: false, by_gate, win: None }
+    }
+
+    /// Stops where it is.
+    pub fn stop(&mut self) {
+        self.path = None;
+        self.curious = false;
+    }
+
+    /// Runs off to (`x`, `y`), which `roam` keeps on the screen.
+    pub fn run_to(&mut self, x: f32, y: f32) {
+        self.curious = false;
+        self.head_for(x, y, 0.2);
     }
 
     /// Sets off on a gently bent path to (`tx`, `ty`), the bend picked by `bend` in -1..1.
@@ -160,7 +172,7 @@ impl Farm {
             o.held = false;
             o.curious = false;
         }
-        self.sounds.push(if b.grown() { b.info().sound } else { Sfx::Peep });
+        self.sounds.push(b.voice());
     }
 
     /// Calls every bird outside back home, as the yard is put away.
@@ -181,6 +193,7 @@ impl Farm {
         let gate = self.gate_screen();
         let ps = self.ps as f32;
         let (night, open) = (self.night, self.door_open);
+        let dancing = self.dancing().is_some();
         let (roll, bend, wait) = (self.rng.range(0.0, 1.0), self.rng.range(-1.0, 1.0), self.rng.range(1.5, 5.0));
         let spot = (self.rng.range(-1.0, 1.0), self.rng.range(-1.0, 1.0));
         let b = &mut self.birds[i];
@@ -230,8 +243,9 @@ impl Farm {
             o.curious = false;
             let gap = (cursor.0 - o.x).hypot(cursor.1 - o.y);
             let wants_look = !groggy && gap < CURIOUS_REACH && gap > 60.0 && roll < 0.18;
-            b.doing = if groggy {
-                // Half asleep: stands about nodding.
+            let wants_look = wants_look && !dancing;
+            b.doing = if groggy || dancing && roll < 0.8 {
+                // Half asleep it stands about nodding; to music it mostly dances on the spot.
                 Doing::Rest
             } else if wants_look || roll < 0.5 {
                 Doing::Walk
@@ -271,7 +285,7 @@ impl Farm {
                     b.doing = Doing::Peck;
                     b.left = 2.0;
                     o.curious = false;
-                    self.sounds.push(if b.grown() { b.info().sound } else { Sfx::Peep });
+                    self.sounds.push(b.voice());
                     return;
                 }
                 if !home {
@@ -286,7 +300,7 @@ impl Farm {
             b.phase = (b.phase + dt * 5.0) % std::f32::consts::TAU;
         }
         if !night && self.rng.chance(dt / if running { 40.0 } else { 600.0 }) {
-            self.sounds.push(if b.grown() { b.info().sound } else { Sfx::Peep });
+            self.sounds.push(b.voice());
         }
     }
 
@@ -300,14 +314,16 @@ impl Farm {
         if let Some(o) = b.out.as_mut().filter(|o| !o.held && o.z == 0.0) {
             o.z = 0.1;
             o.vz = -380.0;
-            self.sounds.push(if b.grown() { b.info().sound } else { Sfx::Peep });
+            self.sounds.push(b.voice());
         }
     }
 
     /// Draws each bird outside on its own small window.
     pub(super) fn show_out(&mut self) {
         let ps = self.ps;
+        let dance = self.dancing().map(|d| (d, self.dance_strength()));
         for b in &mut self.birds {
+            let moves = b.dance_move(dance, Pose::walk(b.phase));
             let Some(o) = &mut b.out else { continue };
             let s = &b.sprite;
             let mut c = Cells::new(s.w + 6, s.h + 7);
@@ -321,11 +337,14 @@ impl Farm {
                     _ => Pose::Stand,
                 }
             };
-            if b.groggy > 0.0 {
+            let (pose, up) = moves.filter(|_| !o.held && o.z <= 0.0).unwrap_or((pose, 0.0));
+            if b.love > 0.0 {
+                c.rows(HEART, c.w / 2 - 2, 0, false);
+            } else if b.groggy > 0.0 {
                 c.rows(ZED, if b.face > 0.0 { c.w - 4 } else { 0 }, 0, false);
             }
             let (feet, cx) = ((c.h - 2) as f32, c.w as f32 / 2.0);
-            s.draw(&mut c, cx, feet, b.face, pose, s.h, b.dead, (0, 0.0));
+            s.draw(&mut c, cx, feet - up, b.face, pose, s.h, b.dead, (0, 0.0));
             let w = o.win.get_or_insert_with(|| PetWindow::create(WinKind::Pet));
             c.paint(w, ps);
             let (wx, wy) = (o.x as i32 - c.w * ps / 2, (o.y - o.z) as i32 - (c.h - 1) * ps);

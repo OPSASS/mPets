@@ -1,5 +1,5 @@
 use crate::scene::{Comp, Layer, Scene, View};
-use crate::world::{Surface, World};
+use crate::world::{Surface, World, PIN};
 
 const GRAVITY: f32 = 2400.0;
 
@@ -594,6 +594,19 @@ fn land(floor: Option<(f32, f32, f32)>, world: &World, x: f32, prev: f32, y: f32
     world.find_landing(x, prev, y)
 }
 
+/// Half the width of the ledge under a ball in mid-air, px.
+const BALL_PIN: f32 = 130.0;
+
+/// The unseen ledge under a thing at (`x`, `y`).
+pub fn pin(x: f32, y: f32, half: f32) -> Surface {
+    Surface { hwnd: PIN, left: (x - half) as i32, right: (x + half) as i32, y: y.round() as i32 }
+}
+
+/// `y`, or the floor of the screen at `x` when that is higher up.
+fn above_floor(world: &World, x: f32, y: f32) -> f32 {
+    world.floor_at(x).map_or(y, |f| y.min(f.y as f32))
+}
+
 /// Data and physics only; the app draws each prop on its own small click-through window.
 pub struct Props {
     pub bowl: Option<Bowl>,
@@ -818,7 +831,7 @@ impl Props {
                     b.spin += b.vx * dt / r;
                 }
                 // The cricket hops off now and then.
-                if b.kind == BallKind::Cricket && b.vx == 0.0 && (self.clock * 0.7).fract() < dt * 0.7 {
+                if b.kind == BallKind::Cricket && g.hwnd != PIN && b.vx == 0.0 && (self.clock * 0.7).fract() < dt * 0.7 {
                     let dir = if (self.clock * 3.1).sin() > 0.0 { 1.0 } else { -1.0 };
                     b.vx = dir * 160.0;
                     b.vy = -300.0;
@@ -902,8 +915,7 @@ impl Props {
         }
         if let Some(g) = &mut self.gift {
             g.life -= dt;
-            // Falls when whatever it lay on is gone (window moved or closed).
-            if !g.held && (g.vy != 0.0 || land(self_floor, world, g.x, g.y - 1.0, g.y + 1.0).is_none()) {
+            if !g.held && g.vy != 0.0 {
                 g.vy = (g.vy + GRAVITY * dt).min(2600.0);
                 let prev = g.y;
                 g.y += g.vy * dt;
@@ -931,11 +943,11 @@ impl Props {
         }
     }
 
-    /// Picks up / drops a poop (user drag). Dropped poop falls to the surface below.
+    /// Picks up / puts down a poop (user drag). It stays where it was put.
     pub fn hold_poop(&mut self, i: usize, held: bool) {
         if let Some(p) = self.poops.get_mut(i) {
             p.held = held;
-            p.grounded = false;
+            p.grounded = !held;
             p.vy = 0.0;
         }
     }
@@ -943,49 +955,82 @@ impl Props {
     /// Rechecks where things rest after the window list changes.
     pub fn revalidate(&mut self, world: &World) {
         let self_floor = self.floor;
-        // A bowl whose window went away drops to whatever is below.
-        if let Some(b) = &mut self.bowl {
-            if !b.held && !b.dragged && !b.falling() && land(self_floor, world, b.x, b.ground_y - 1.0, b.ground_y + 1.0).is_none() {
-                let v = world.virt;
-                b.ground_y = land(self_floor, world, b.x, b.ground_y, v.bottom as f32 + 1.0).map(|s| s.y as f32).unwrap_or(v.bottom as f32);
-            }
-        }
-        for p in &mut self.poops {
-            if p.grounded && !p.held && land(self_floor, world, p.x, p.y - 1.0, p.y + 1.0).is_none() {
-                p.grounded = false;
-            }
-        }
+        // Everything else stays where it is, even when the window it was on moves away.
         if let Some(b) = &mut self.ball {
-            if let Some(g) = b.ground {
-                b.ground = world.surface_at(b.x, g.y, g.hwnd);
+            if let Some(g) = b.ground.filter(|g| g.hwnd != PIN && self_floor.is_none()) {
+                b.ground = world.surface_at(b.x, g.y, g.hwnd).or((b.vx == 0.0).then(|| pin(b.x, b.y, BALL_PIN)));
             }
         }
     }
 
-    /// The user let go of the bowl: it drops onto whatever is below.
+    /// The user let go of the bowl: it stays right there.
     pub fn settle_bowl(&mut self, world: &World) {
-        let floor = self.floor;
         if let Some(b) = &mut self.bowl {
-            let bottom = world.virt.bottom as f32;
-            b.ground_y = land(floor, world, b.x, b.y, bottom + 1.0).map(|s| s.y as f32).unwrap_or(bottom);
+            b.y = above_floor(world, b.x, b.y);
+            b.ground_y = b.y;
             b.vy = 0.0;
         }
     }
 
-    /// The user let go of the furniture: it drops onto whatever is below and rides that window.
+    /// The user let go of the furniture: it stays right there.
     pub fn settle_scene(&mut self, world: &World) {
-        let floor = self.floor;
         if let Some(sc) = &mut self.scene {
-            let bottom = world.virt.bottom as f32;
-            let s = land(floor, world, sc.x, sc.y, bottom + 1.0);
-            sc.place_at(sc.x, s.map(|s| s.y as f32).unwrap_or(bottom), s.map(|s| s.hwnd).unwrap_or(0));
+            sc.place_at(sc.x, above_floor(world, sc.x, sc.y), 0);
         }
     }
 
-    /// The dangling yarn was let go: it drops and becomes a yarn ball on the ground.
+    /// The user let go of the broom: it tips over and lies where it is.
+    pub fn settle_broom(&mut self, world: &World) {
+        let Some(at) = self.broom.as_ref().map(|b| b.pos) else { return };
+        let lean = self.lean_side(at, BROOM.len() as f32 * self.s, world, SLOT_BROOM);
+        if let Some(b) = &mut self.broom {
+            (b.held, b.resting) = (false, true);
+            b.tilt.fall(lean, 1.0);
+        }
+    }
+
+    /// The user let go of the laser pen: it tips over and lies where it is.
+    pub fn settle_pen(&mut self, world: &World) {
+        let Some(at) = self.laser.as_ref().map(|l| l.pen) else { return };
+        let lean = self.lean_side(at, LASER_PEN_UP.len() as f32 * self.s, world, SLOT_PEN);
+        if let Some(l) = &mut self.laser {
+            (l.holder, l.dot, l.resting, l.vy) = (Holder::Nobody, None, true, 0.0);
+            l.tilt.fall(lean, 1.0);
+        }
+    }
+
+    /// Ledges under the things in mid-air, wide enough for a pet `half_w` to either side to use them.
+    pub fn pins(&self, world: &World, half_w: f32) -> Vec<Surface> {
+        let mut v = Vec::new();
+        let mut add = |x: f32, y: f32, half: f32| {
+            if !world.solid_at(x, y) {
+                v.push(pin(x, y, half + 2.0 * half_w));
+            }
+        };
+        if let Some(b) = self.bowl.as_ref().filter(|b| !b.held && !b.dragged && !b.falling()) {
+            add(b.x, b.ground_y, self.bowl_half());
+        }
+        if let Some(sc) = self.scene.as_ref().filter(|sc| sc.hwnd() == 0) {
+            let (l, r) = Scene::extent(sc.kind);
+            add(sc.x, sc.y, l.max(r) * self.s);
+        }
+        v.extend(self.ball.as_ref().and_then(|b| b.ground).filter(|g| g.hwnd == PIN));
+        v
+    }
+
+    /// The dangling yarn was let go: it becomes a yarn ball lying right there.
     pub fn drop_toy(&mut self) {
         if let Some(t) = self.toy.take() {
-            self.ball = Some(Ball::new(t.x, t.y, t.vx * 0.5, 0.0, BallKind::Yarn));
+            self.ball = Some(Ball::new(t.x, t.y, 0.0, 0.0, BallKind::Yarn));
+            self.rest_ball();
+        }
+    }
+
+    /// Leaves the ball lying where it is, in mid-air too.
+    pub fn rest_ball(&mut self) {
+        if let Some(b) = &mut self.ball {
+            (b.held, b.vx, b.vy) = (false, 0.0, 0.0);
+            b.ground = Some(pin(b.x, b.y, BALL_PIN));
         }
     }
 
@@ -1044,9 +1089,10 @@ impl Props {
         self.broom_away = !self.marks.is_empty();
     }
 
-    /// Puts the laser pointer down near `at`; it falls to the floor.
-    pub fn spawn_laser(&mut self, at: (f32, f32)) {
+    /// Puts the laser pointer down at `at`.
+    pub fn spawn_laser(&mut self, at: (f32, f32), world: &World) {
         self.laser = Some(Laser { pen: at, vy: 0.0, resting: false, dot: None, holder: Holder::Nobody, tilt: Tilt::default() });
+        self.settle_pen(world);
     }
 
     pub fn interval(&self) -> f32 {

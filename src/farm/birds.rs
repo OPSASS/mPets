@@ -1,20 +1,47 @@
+mod cattle;
+
 use crate::cells::{dim, mix, Cells};
 use crate::sound::Sfx;
 
-/// A kind of poultry. Art faces right and stands on its last row: `A`/`a` body and its shade,
-/// `W`/`w` wing or tail, `C` comb, head or neck, `B` beak and feet, `E` eye, `H` white.
+/// What an animal gives now and then, left on the ground to be picked up and sold.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Goods {
+    Egg,
+    Milk,
+    Wool,
+    /// Dug up by a pig.
+    Truffle,
+}
+
+impl Goods {
+    pub fn name(self) -> &'static str {
+        match self {
+            Goods::Egg => "trứng",
+            Goods::Milk => "sữa",
+            Goods::Wool => "len",
+            Goods::Truffle => "nấm cục",
+        }
+    }
+}
+
+/// A kind of poultry or livestock. Art faces right and stands on its last row: `A`/`a` body and its shade,
+/// `W`/`w` wing or tail, `C` comb, head or neck, `B` beak and feet, `E` eye, `H` white,
+/// `h` horn.
 pub struct Kind {
     pub id: &'static str,
     pub name: &'static str,
+    /// Four-legged livestock, kept in the yard of its own.
+    pub herd: bool,
     pub price: u32,
     /// Walking speed in cells per second.
     pub speed: f32,
-    /// Goes into the pond to swim.
+    /// Goes into the pond to swim, or the mud to wallow.
     pub swims: bool,
-    /// Seconds between two eggs of a well kept grown bird; 0 lays none.
+    /// Seconds between two eggs (or pails of milk...) of a well kept grown animal; 0 gives none.
     pub lay: f32,
+    pub goods: Goods,
     pub egg_price: u32,
-    /// Egg shell color and width in cells.
+    /// Egg shell (or pail, wool...) color and width in cells.
     pub egg: (u32, i32),
     pub sound: Sfx,
     stand: &'static [&'static str],
@@ -22,7 +49,8 @@ pub struct Kind {
     peck: &'static [&'static str],
     /// Body, wing, comb and beak colors of each variety.
     colors: &'static [[u32; 4]],
-    /// Colors of its young.
+    /// Stand, step and peck pictures of its young, and their colors.
+    young: [&'static [&'static str]; 3],
     chick: [u32; 4],
 }
 
@@ -30,14 +58,18 @@ const CHICK_STAND: &[&str] = &["..AAA..", ".AAAEB.", ".AAAA..", "AAWWA..", ".AAA
 const CHICK_STEP: &[&str] = &["..AAA..", ".AAAEB.", ".AAAA..", "AAWWA..", ".AAAA..", "..BB...", ".B..B.."];
 const CHICK_PECK: &[&str] = &[".......", ".......", "..AAA..", "AAWWAA.", ".AAAAEB", "..B.B..", ".BB.BB."];
 
+const CHICK: [&[&str]; 3] = [CHICK_STAND, CHICK_STEP, CHICK_PECK];
+
 pub const KINDS: &[Kind] = &[
     Kind {
         id: "hen",
         name: "Gà mái",
+        herd: false,
         price: 15,
         speed: 7.0,
         swims: false,
         lay: 40.0 * 60.0,
+        goods: Goods::Egg,
         egg_price: 4,
         egg: (0xF2_E2C4, 3),
         sound: Sfx::Cluck,
@@ -81,15 +113,18 @@ pub const KINDS: &[Kind] = &[
             "....BB.BB.C.",
         ],
         colors: &[[0xB8_6A3A, 0x8A_4A28, 0xE8_3A3A, 0xF2_B34A], [0xF4_F0E6, 0xDC_D6C8, 0xE8_3A3A, 0xF2_B34A], [0x3A_3640, 0x26_2430, 0xE8_3A3A, 0xD8_A040]],
+        young: CHICK,
         chick: [0xFF_E066, 0xF2_C94C, 0xFF_E066, 0xF4_A259],
     },
     Kind {
         id: "rooster",
         name: "Gà trống",
+        herd: false,
         price: 18,
         speed: 7.5,
         swims: false,
         lay: 0.0,
+        goods: Goods::Egg,
         egg_price: 0,
         egg: (0, 0),
         sound: Sfx::Crow,
@@ -139,15 +174,18 @@ pub const KINDS: &[Kind] = &[
             ".....BB.BB...",
         ],
         colors: &[[0xD8_6A2A, 0x1E_5A4A, 0xE8_2A2A, 0xF2_C04A], [0xF4_F0E6, 0x3A_3A48, 0xE8_2A2A, 0xF2_C04A]],
+        young: CHICK,
         chick: [0xFF_E066, 0xF2_C94C, 0xFF_E066, 0xF4_A259],
     },
     Kind {
         id: "duck",
         name: "Vịt",
+        herd: false,
         price: 14,
         speed: 5.5,
         swims: true,
         lay: 50.0 * 60.0,
+        goods: Goods::Egg,
         egg_price: 5,
         egg: (0xE6_F0EC, 3),
         sound: Sfx::Quack,
@@ -194,15 +232,18 @@ pub const KINDS: &[Kind] = &[
             "...BBB.BBB....",
         ],
         colors: &[[0xF6_F4EC, 0xDC_DAD0, 0xF6_F4EC, 0xF2_9A30], [0x9A_8268, 0x5A_6AA8, 0x2E_8A4A, 0xE8_C040]],
+        young: CHICK,
         chick: [0xFF_E066, 0xF2_C94C, 0xFF_E066, 0xF0_8A30],
     },
     Kind {
         id: "goose",
         name: "Ngỗng",
+        herd: false,
         price: 25,
         speed: 5.0,
         swims: true,
         lay: 90.0 * 60.0,
+        goods: Goods::Egg,
         egg_price: 10,
         egg: (0xFA_F8F2, 4),
         sound: Sfx::Honk,
@@ -258,15 +299,18 @@ pub const KINDS: &[Kind] = &[
             "....BBB.BBB....",
         ],
         colors: &[[0xF6_F6F0, 0xD8_D8D0, 0xF6_F6F0, 0xF2_8A2A], [0xA8_9A88, 0x7A_6E60, 0x6A_5E52, 0x2A_2630]],
+        young: CHICK,
         chick: [0xD8_D49A, 0xB8_B47A, 0xD8_D49A, 0x5A_5A50],
     },
     Kind {
         id: "quail",
         name: "Chim cút",
+        herd: false,
         price: 8,
         speed: 6.5,
         swims: false,
         lay: 25.0 * 60.0,
+        goods: Goods::Egg,
         egg_price: 2,
         egg: (0xE8_DCC0, 2),
         sound: Sfx::Peep,
@@ -274,8 +318,14 @@ pub const KINDS: &[Kind] = &[
         step: &["....CCC...", "...CAAEB..", "A..AAAAA..", "AAAAWAWA..", ".AAWAWAA..", "..aaaaa...", "...BB.....", "..B..B...."],
         peck: &["..........", "..........", "A.........", "AAAAAAA...", ".AWAWAACC.", "..aaaaaCEB", "...B.B....", "..BB.BB..."],
         colors: &[[0xB0_8A5A, 0x5A_4430, 0x6A_4E34, 0xE0_A890], [0xE8_D8B8, 0x9A_8466, 0xA8_9070, 0xE0_A890]],
+        young: CHICK,
         chick: [0xC8_A070, 0x8A_6A48, 0xC8_A070, 0xE0_A890],
     },
+    cattle::PIG,
+    cattle::COW,
+    cattle::GOAT,
+    cattle::SHEEP,
+    cattle::HORSE,
 ];
 
 pub fn kind_index(id: &str) -> Option<usize> {
@@ -461,7 +511,7 @@ impl Sprite {
     /// Pictures of a bird of `kind`, a chick when `young`, with a dark outline.
     pub fn new(kind: &Kind, variety: usize, young: bool, shades: bool) -> Sprite {
         let [a, w, c, b] = if young { kind.chick } else { kind.colors[variety % kind.colors.len()] };
-        let arts = if young { [CHICK_STAND, CHICK_STEP, CHICK_PECK] } else { [kind.stand, kind.step, kind.peck] };
+        let arts = if young { kind.young } else { [kind.stand, kind.step, kind.peck] };
         let color = |ch: u8| match ch {
             b'A' => Some(a),
             b'a' => Some(dim(a, 0.84)),
@@ -470,6 +520,7 @@ impl Sprite {
             b'C' => Some(c),
             b'B' => Some(b),
             b'H' => Some(0xFFFFFF),
+            b'h' => Some(0xE4_D6B8),
             b'E' => Some(EYE & 0xFF_FFFF),
             _ => None,
         };
@@ -490,12 +541,18 @@ impl Sprite {
         let wing = [w.max(1), dim(w, 0.8).max(1)];
         let stand = grid(arts[0]);
         let mut frames = [stand.px.clone(), grid(arts[1]).px, grid(arts[2]).px, Vec::new(), Vec::new(), Vec::new(), Vec::new()];
-        for (i, front) in [(Pose::LiftBack, false), (Pose::LiftFront, true)] {
+        if kind.herd {
+            // Four legs walk and gallop by switching between standing and mid stride.
+            for (i, from) in [(Pose::LiftBack, 0), (Pose::LiftFront, 0), (Pose::WingUp, 1), (Pose::WingDown, 1)] {
+                frames[i as usize] = frames[from].clone();
+            }
+        }
+        for (i, front) in [(Pose::LiftBack, false), (Pose::LiftFront, true)].into_iter().filter(|_| !kind.herd) {
             let mut g = Grid { px: stand.px.clone(), ..stand };
             g.lift_leg(b.max(1), front);
             frames[i as usize] = g.px;
         }
-        for (i, up) in [(Pose::WingUp, true), (Pose::WingDown, false)] {
+        for (i, up) in [(Pose::WingUp, true), (Pose::WingDown, false)].into_iter().filter(|_| !kind.herd) {
             let mut g = Grid { px: stand.px.clone(), ..stand };
             g.beat_wing(&wing, a.max(1), up);
             frames[i as usize] = g.px;

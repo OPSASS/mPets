@@ -82,6 +82,9 @@ pub const ZZZ: &[&str] = &["KKKKKK", "KHHHHK", "KKKHKK", ".KHKK.", "KHKKKK", "KH
 /// Drowsy: a smaller one.
 pub const ZED: &[&str] = &["HHHH", "..H.", ".H..", "HHHH"];
 
+/// Fondness: a small heart.
+pub const HEART: &[&str] = &[".R.R.", "RHRRR", "RRRRR", ".RRR.", "..R.."];
+
 /// Color `rgb` at opacity `a` over premultiplied pixel `d`.
 pub fn over(d: u32, rgb: u32, a: f32) -> u32 {
     let a = (a.min(1.0) * 255.0) as u32;

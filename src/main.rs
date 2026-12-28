@@ -53,6 +53,7 @@ mod music;
 mod disco;
 mod party;
 mod farm;
+mod visit;
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -344,6 +345,8 @@ mod cmd {
     pub const TANK: u32 = 177;
     /// The poultry yard: set up, or its menu opened.
     pub const FARM: u32 = 239;
+    /// The livestock yard: set up, or its menu opened.
+    pub const RANCH: u32 = 240;
     pub const MORTAL: u32 = 178;
     /// Opens the bubbles of the dead pet's grave.
     pub const GRAVE: u32 = 185;
@@ -522,7 +525,11 @@ struct App {
     emote_next: f64,
     net: net::Net,
     tank: aquarium::Tank,
-    farm: farm::Farm,
+    /// The poultry yard and the livestock yard.
+    farms: [farm::Farm; 2],
+    /// What the pet is up to with the animals of a yard, and seconds until it thinks of it again.
+    visit: Option<visit::Visit>,
+    visit_cd: f32,
     /// The tank has taken the pet's place (follows `cfg.tank_pet`).
     tank_main: bool,
     graves: grave::Graves,
@@ -540,6 +547,9 @@ fn in_bedtime(cfg: &Config, hour: u32) -> bool {
         Some(s) => hour >= s || hour < cfg.wake_hour,
     }
 }
+
+/// Speed of the hand, px per second, from which letting go of a ball throws it.
+const THROW_SPEED: f32 = 350.0;
 
 /// Whose voice the sounds use.
 fn who_of(cfg: &Config) -> sound::Who {
@@ -1062,7 +1072,9 @@ impl App {
             emote_next: 20.0,
             net: net::Net::default(),
             tank: aquarium::Tank::load(offline),
-            farm: farm::Farm::load(offline),
+            farms: [false, true].map(|herd| farm::Farm::load(herd, offline)),
+            visit: None,
+            visit_cd: 60.0,
             tank_main: false,
             graves: grave::Graves::load(),
             music: music::Music::new(),
@@ -1261,6 +1273,16 @@ impl App {
         self.pet.gym = self.furniture.iter().filter(still).find(|f| f.piece == home::Piece::Gym).map(home::spots).unwrap_or_default();
     }
 
+    /// Gives everything put down in mid-air a ledge the pets can stand on.
+    fn pin_things(&mut self) {
+        let mut pins = self.props.pins(&self.world, self.pet.half_w);
+        if let Some(f) = &self.friend {
+            pins.extend(f.props.pins(&self.world, f.pet.half_w));
+        }
+        pins.extend(self.furniture.iter().filter_map(|f| f.base(&self.world)));
+        self.world.set_pins(pins);
+    }
+
     /// Mouse on the home or tower: dragged about; a click sends the pet to bed or up the tower.
     fn furniture_event(&mut self, i: usize, kind: EvKind, c: (f32, f32)) {
         let (down, up) = (kind == EvKind::LDown, matches!(kind, EvKind::LUp | EvKind::CaptureLost));
@@ -1357,7 +1379,8 @@ impl App {
         let (toy_a, toy_b) = (dot.or(toy_of(&self.props)), toy_of(&f.props));
         // A pet busy with a pet of the room keeps that one as its buddy (see `greet_tick` and
         // `meet_tick`).
-        if a.social() != Some(Social::Wave) && self.net.sync.meet.is_none() {
+        // The same goes for an animal of a yard (see `visit_tick`).
+        if !matches!(a.social(), Some(Social::Wave | Social::Visit(_))) && self.net.sync.meet.is_none() {
             a.buddy = Some(pet::Buddy::of(b, toy_b));
         }
         b.buddy = Some(pet::Buddy::of(a, toy_a));
@@ -1933,7 +1956,7 @@ impl App {
         self.cfg.temper = Some(self.pet.brain.temper);
         self.cfg.save();
         self.tank.save();
-        self.farm.save();
+        self.farms.iter().for_each(|f| f.save());
         self.graves.save();
     }
 
@@ -1977,7 +2000,7 @@ impl App {
         let own = if self.cfg.no_pet() { 0.5 } else { self.pet.interval() };
         let mut iv = own.min(self.props.interval()).min(self.mis.interval());
         let idle = win::input_idle_secs();
-        iv = iv.min(self.tank.interval(idle)).min(self.farm.interval(idle)).min(self.graves.interval()).min(self.disco.interval());
+        iv = iv.min(self.tank.interval(idle)).min(self.farms[0].interval(idle)).min(self.farms[1].interval(idle)).min(self.graves.interval()).min(self.disco.interval());
         // The second pet runs on the same loop: it must not be held to the main pet's pace.
         if let Some(f) = &self.friend {
             iv = iv.min(f.pet.interval()).min(f.props.interval());
@@ -2475,7 +2498,7 @@ impl App {
     }
 
     /// Bowl, furniture and laser pen: press to pick up, drag, let go to drop it where it is
-    /// (it falls onto whatever is below), or drop it on the bin to put it away.
+    /// (it stays there), or drop it on the bin to put it away.
     fn item_event(&mut self, slot: u32, kind: EvKind, c: (f32, f32)) {
         match kind {
             EvKind::LDown => {
@@ -2518,19 +2541,8 @@ impl App {
                     (0, false) => props.settle_bowl(&self.world),
                     (props::SLOT_PEN, true) => props.laser = None,
                     (props::SLOT_BROOM, true) => props.put_broom_away(),
-                    (props::SLOT_BROOM, false) => {
-                        if let Some(b) = &mut props.broom {
-                            b.held = false;
-                            b.resting = false;
-                            b.vy = 0.0;
-                        }
-                    }
-                    (props::SLOT_PEN, false) => {
-                        if let Some(l) = &mut props.laser {
-                            l.holder = props::Holder::Nobody;
-                            l.dot = None;
-                        }
-                    }
+                    (props::SLOT_BROOM, false) => props.settle_broom(&self.world),
+                    (props::SLOT_PEN, false) => props.settle_pen(&self.world),
                     (_, true) => self.pet.end_activity(props, mis),
                     (_, false) => {
                         props.settle_scene(&self.world);
@@ -2687,6 +2699,10 @@ impl App {
                     self.sound.play(Sfx::Drop);
                     return;
                 }
+                // Thrown it flies; put down gently it stays there.
+                if vx.hypot(vy) < THROW_SPEED {
+                    self.props.rest_ball();
+                }
                 self.pet.ball_thrown(&mut self.props, &mut self.mis);
             }
             _ => {}
@@ -2720,7 +2736,9 @@ impl App {
             self.lit = false;
         }
         self.tank.set_night(night);
-        self.farm.bedtime = self.cfg.sleep_hour.map(|_| night);
+        for f in &mut self.farms {
+            f.bedtime = self.cfg.sleep_hour.map(|_| night);
+        }
     }
 
     /// The pets should be in bed: it is night and the user has not put the light on.
@@ -2765,7 +2783,7 @@ impl App {
                 let alive = self.pet.visible() && !self.cfg.no_pet();
                 self.win.set_visible(!fs && alive);
                 self.tank.set_hidden(fs);
-                self.farm.set_hidden(fs);
+                self.farms.iter_mut().for_each(|f| f.set_hidden(fs));
                 self.graves.set_hidden(fs);
                 if let Some(f) = &mut self.friend {
                     f.win.set_visible(!fs);
@@ -2863,7 +2881,7 @@ impl App {
         let area = [area.left as f32, area.top as f32, area.right as f32, area.bottom as f32];
         // Steered by hand the pet moves over the whole screen, up and down too.
         let was_roam = self.pet.roam;
-        self.pet.roam = self.cfg.roam || self.pet.manual;
+        self.pet.roam = self.cfg.roam || self.pet.manual || self.visit.as_ref().is_some_and(|v| v.climbs);
         if was_roam && !self.pet.roam {
             self.pet.let_go();
         }
@@ -2890,6 +2908,8 @@ impl App {
             }
         }
         self.tick_calm(dt);
+        self.pin_things();
+        self.visit_tick(dt);
         self.pet.update(dt, &inp, &self.world, &mut self.props, &mut self.mis, &mut self.rng);
         self.props.update(dt, &self.world, cursor);
         let own = if self.mis.active() { self.own_rects() } else { Vec::new() };
@@ -3342,7 +3362,7 @@ impl App {
             d.win.keep_on_top();
         }
         self.graves.raise();
-        self.farm.raise();
+        self.farms.iter().for_each(|f| f.raise());
         self.tank.raise();
         for o in self.prop_views.values().filter(|o| o.layer == Layer::Back) {
             o.win.keep_on_top();
@@ -3914,6 +3934,7 @@ impl App {
                 } else {
                     let c = win::cursor();
                     props.broom = Some(props::Broom { pos: (c.0 + 40.0, c.1), vy: 0.0, resting: false, held: false, tilt: props::Tilt::default(), auto: false });
+                    props.settle_broom(&self.world);
                 }
             }
             cmd::LASER => {
@@ -3923,7 +3944,7 @@ impl App {
                     self.laser_game = None;
                 } else {
                     let c = win::cursor();
-                    props.spawn_laser((c.0 + 40.0, c.1));
+                    props.spawn_laser((c.0 + 40.0, c.1), &self.world);
                 }
             }
             cmd::TOY => {
@@ -4076,7 +4097,8 @@ impl App {
             if !self.cfg.tank_pet {
                 v.push(Item::Cmd(aquarium::TOGGLE, "Bể cá", self.tank.on));
             }
-            v.push(Item::Cmd(farm::TOGGLE, "Chuồng gà vịt", self.farm.on));
+            v.push(Item::Cmd(farm::TOGGLE, self.farms[0].title(), self.farms[0].on));
+            v.push(Item::Cmd(farm::HERD_TOGGLE, self.farms[1].title(), self.farms[1].on));
             v
         };
         let habits = vec![
@@ -4173,7 +4195,8 @@ impl App {
                 Item::Info(format!("{} đã mất", self.cfg.name)),
                 Item::Cmd(cmd::GRAVE, "Chăm sóc mộ", false),
                 Item::Cmd(cmd::TANK, "Bể cá", self.tank.on),
-                Item::Cmd(cmd::FARM, "Chuồng gà vịt", self.farm.on),
+                Item::Cmd(cmd::FARM, self.farms[0].title(), self.farms[0].on),
+                Item::Cmd(cmd::RANCH, self.farms[1].title(), self.farms[1].on),
                 Item::Sub("Cập nhật", self.update_items()),
                 Item::Cmd(cmd::SOUND_TOGGLE, "Bật âm thanh", self.cfg.sound),
                 Item::Cmd(cmd::EXIT, "Thoát", false),
@@ -4184,8 +4207,11 @@ impl App {
         }
         if self.cfg.tank_pet {
             let mut items = vec![Item::Info(format!("{} - bể cá", self.cfg.name)), Item::Cmd(cmd::TANK, "Chăm sóc bể cá", false)];
-            if self.farm.on {
+            if self.farms[0].on {
                 items.push(Item::Cmd(cmd::FARM, "Chăm sóc chuồng gà vịt", false));
+            }
+            if self.farms[1].on {
+                items.push(Item::Cmd(cmd::RANCH, "Chăm sóc chuồng gia súc", false));
             }
             items.extend(self.settings_items());
             let id = win::popup_menu(self.win.hwnd, &items);
@@ -4248,10 +4274,14 @@ impl App {
                 self.save();
             }
             cmd::TANK => self.tank_bubble(aquarium::LEVEL0),
-            cmd::FARM if !self.farm.on => {
-                self.place_command(farm::TOGGLE);
+            cmd::FARM | cmd::RANCH => {
+                let i = (id == cmd::RANCH) as usize;
+                if self.farms[i].on {
+                    self.farm_bubble(self.farms[i].level0());
+                } else {
+                    self.place_command([farm::TOGGLE, farm::HERD_TOGGLE][i]);
+                }
             }
-            cmd::FARM => self.farm_bubble(farm::LEVEL0),
             cmd::GRAVE => {
                 self.graves.select_ours();
                 self.grave_bubble();

@@ -272,7 +272,6 @@ impl Pad {
                 self.grab = None;
                 if std::mem::take(&mut self.dragging) {
                     self.vy = 0.0;
-                    self.falling = true;
                     return PadOut::Drop(c.0, c.1);
                 }
                 if let Some(key) = self.pressed {
@@ -427,6 +426,13 @@ mod tests {
         }
         assert!(!p.busy());
         assert_eq!((p.y + H) as i32, 500);
+        // Dragged into the air it stays there.
+        p.event(EvKind::LDown, (p.x + 75.0, p.y + 70.0));
+        p.event(EvKind::Move, (100.0, 270.0));
+        p.event(EvKind::LUp, (100.0, 270.0));
+        let y = p.y;
+        p.step(1.0, |_, _, _| None, 500.0);
+        assert!(!p.busy() && p.y == y && y < 300.0, "{y}");
     }
 
     #[test]

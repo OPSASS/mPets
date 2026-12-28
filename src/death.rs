@@ -92,23 +92,25 @@ impl App {
         let world = &self.world;
         let area_at = |x: f32, y: f32| world.monitor_at(x as i32, y as i32).map_or_else(win::work_area, |m| m.work);
         self.tank.tick(dt, cursor, &area_at, idle);
-        self.farm.tick(dt, cursor, &area_at, idle);
+        for f in &mut self.farms {
+            f.tick(dt, cursor, &area_at, idle);
+        }
         self.graves.tick(dt, cursor, &area_at);
         // Droppings of the birds outside join the pets' on the screen, a few at most.
-        for (x, y) in self.farm.screen_poop.drain(..) {
+        for (x, y) in self.farms.iter_mut().flat_map(|f| f.screen_poop.drain(..)) {
             if self.props.poops.len() < 12 {
                 self.props.poops.push(crate::props::Poop::new(x, y));
             }
         }
-        let coins = std::mem::take(&mut self.tank.pearls) + std::mem::take(&mut self.farm.coins);
+        let coins = std::mem::take(&mut self.tank.pearls) + self.farms.iter_mut().map(|f| std::mem::take(&mut f.coins)).sum::<u32>();
         if coins > 0 {
             self.pet.needs.coins += coins;
             self.sound.play(Sfx::Coin);
         }
-        for s in self.tank.sounds.drain(..).chain(self.farm.sounds.drain(..)).chain(self.graves.sounds.drain(..)) {
+        for s in self.tank.sounds.drain(..).chain(self.farms.iter_mut().flat_map(|f| f.sounds.drain(..))).chain(self.graves.sounds.drain(..)) {
             self.sound.play_other(sound::Who::Animal(Species::Cat), s, None);
         }
-        for n in self.tank.notes.drain(..).chain(self.farm.notes.drain(..)).chain(self.graves.notes.drain(..)) {
+        for n in self.tank.notes.drain(..).chain(self.farms.iter_mut().flat_map(|f| f.notes.drain(..))).chain(self.graves.notes.drain(..)) {
             self.tray.notify("MPets", &n);
         }
         if let Some(at) = self.graves.risen.take() {
@@ -116,7 +118,7 @@ impl App {
                 self.rise(at);
             }
         }
-        if std::mem::take(&mut self.tank.restack) | std::mem::take(&mut self.farm.restack) | std::mem::take(&mut self.graves.restack) {
+        if std::mem::take(&mut self.tank.restack) | self.farms.iter_mut().fold(false, |r, f| r | std::mem::take(&mut f.restack)) | std::mem::take(&mut self.graves.restack) {
             self.restack();
         }
         if std::mem::take(&mut self.tank.changed) {
@@ -125,8 +127,10 @@ impl App {
         if std::mem::take(&mut self.graves.changed) {
             self.graves.save();
         }
-        if std::mem::take(&mut self.farm.changed) {
-            self.farm.save();
+        for f in &mut self.farms {
+            if std::mem::take(&mut f.changed) {
+                f.save();
+            }
         }
     }
 
@@ -138,8 +142,8 @@ impl App {
             }
             return true;
         }
-        if self.farm.owns(ev.hwnd) {
-            if let farm::Ui::Open(level) = self.farm.event(ev.hwnd, ev.kind, c) {
+        if let Some(f) = self.farms.iter_mut().find(|f| f.owns(ev.hwnd)) {
+            if let farm::Ui::Open(level) = f.event(ev.hwnd, ev.kind, c) {
                 self.farm_bubble(level);
             }
             return true;
@@ -167,18 +171,21 @@ impl App {
         self.bubble = Some(BubbleMenu::open_dock(self.tank.panel(level, self.pet.needs.coins), thing, area, self.win.dpi_scale()));
     }
 
-    /// Opens one level of the poultry yard's buttons, along its edges.
+    /// Opens one level of a yard's buttons, along its edges.
     pub(crate) fn farm_bubble(&mut self, level: u32) {
         self.bubble = None;
-        let thing = self.farm.anchor();
+        self.sync_keeper();
+        let Some(f) = self.farms.iter().find(|f| f.is_level(level)) else { return };
+        let thing = f.anchor();
         let area = self.world.monitor_at((thing.left + thing.right) / 2, (thing.top + thing.bottom) / 2).map_or_else(win::work_area, |m| m.work);
-        self.bubble = Some(BubbleMenu::open_dock(self.farm.panel(level, self.pet.needs.coins), thing, area, self.win.dpi_scale()));
+        self.bubble = Some(BubbleMenu::open_dock(f.panel(level, self.pet.needs.coins), thing, area, self.win.dpi_scale()));
     }
 
     /// Asks for a name for the fish or bird just bought, with a suggested one filled in.
     fn name_bubble(&mut self) {
-        let (thing, name) = match (&self.farm.bought, &self.tank.bought) {
-            (Some(n), _) => (self.farm.anchor(), n.clone()),
+        let new = self.farms.iter().find_map(|f| f.bought.as_ref().map(|n| (f.anchor(), n.clone())));
+        let (thing, name) = match (new, &self.tank.bought) {
+            (Some(new), _) => new,
             (None, Some(n)) => (self.tank.anchor(aquarium::LEVEL0), n.clone()),
             _ => return,
         };
@@ -196,9 +203,9 @@ impl App {
     /// Gives the animal being named the typed name; an empty field keeps the suggested one.
     pub(crate) fn keep_name(&mut self, typed: &str) {
         let typed = typed.trim();
-        if let Some(old) = self.farm.bought.take() {
+        if let Some((f, old)) = self.farms.iter_mut().find_map(|f| f.bought.take().map(|n| (f, n))) {
             if !typed.is_empty() {
-                self.farm.rename(&old, typed);
+                f.rename(&old, typed);
             }
         } else if let Some(old) = self.tank.bought.take() {
             if !typed.is_empty() {
@@ -210,10 +217,10 @@ impl App {
 
     /// Renames the animal being named to another suggestion and asks again.
     pub(crate) fn roll_name(&mut self) {
-        if let Some(old) = self.farm.bought.clone() {
-            let new = self.farm.suggest_name(&old);
-            self.farm.rename(&old, &new);
-            self.farm.bought = Some(new);
+        if let Some((f, old)) = self.farms.iter_mut().find_map(|f| f.bought.clone().map(|n| (f, n))) {
+            let new = f.suggest_name(&old);
+            f.rename(&old, &new);
+            f.bought = Some(new);
         } else if let Some(old) = self.tank.bought.clone() {
             let new = self.tank.suggest_name(&old);
             self.tank.rename(&old, &new);
@@ -237,20 +244,26 @@ impl App {
                 return true;
             }
             aquarium::TOGGLE if self.cfg.tank_pet => return true,
-            farm::LEVEL0..=farm::LEVEL_LAST => {
+            _ if self.farms.iter().any(|f| f.is_level(id)) => {
                 self.farm_bubble(id);
                 return true;
             }
-            farm::FIRST..=farm::LAST => {
-                self.farm.bought = None;
-                self.farm.command(id, &mut self.pet.needs.coins);
-                if id == farm::CLEAN {
+            _ if self.farms.iter().any(|f| f.is_command(id)) => {
+                let i = self.farms.iter().position(|f| f.is_command(id)).unwrap_or(0);
+                if let Some(errand) = self.farms[i].errand(id) {
+                    self.start_visit(i, errand, true);
+                    return true;
+                }
+                self.farms.iter_mut().for_each(|f| f.bought = None);
+                let f = &mut self.farms[i];
+                f.command(id, &mut self.pet.needs.coins);
+                if f.is_clean(id) {
                     self.props.poops.clear();
                 }
-                if self.farm.bought.is_some() {
+                if f.bought.is_some() {
                     self.tank.bought = None;
                     self.name_bubble();
-                } else if let Some(level) = farm::Farm::level_after(id) {
+                } else if let Some(level) = f.level_after(id) {
                     self.farm_bubble(level);
                 }
             }
@@ -258,7 +271,7 @@ impl App {
                 self.tank.bought = None;
                 self.tank.command(id, &mut self.pet.needs.coins);
                 if self.tank.bought.is_some() {
-                    self.farm.bought = None;
+                    self.farms.iter_mut().for_each(|f| f.bought = None);
                     self.name_bubble();
                 } else if let Some(level) = aquarium::Tank::level_after(id) {
                     self.tank_bubble(level);
@@ -323,6 +336,7 @@ impl App {
         self.prop_views.clear();
         self.bubble = None;
         self.giant = None;
+        self.visit = None;
         self.emote = None;
         self.night.clear();
         self.speech = Speech::new(win::system_scale());
@@ -360,8 +374,8 @@ impl App {
         let area = self.world.monitor_at(self.pet.x as i32, self.pet.y as i32 - 1).map_or_else(win::work_area, |m| m.work);
         let mut x = self.pet.x as i32;
         let room = (80.0 * self.win.dpi_scale()) as i32;
-        for r in self.tank.rects().into_iter().chain(self.farm.rects()) {
-            // Not in front of the fish tank.
+        for r in self.tank.rects().into_iter().chain(self.farms.iter().flat_map(|f| f.rects())) {
+            // Not in front of the fish tank or a yard.
             if x > r.left - room && x < r.right + room {
                 x = if (r.left + r.right) / 2 > (area.left + area.right) / 2 { r.left - room } else { r.right + room };
             }
