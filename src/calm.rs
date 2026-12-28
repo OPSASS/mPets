@@ -107,8 +107,13 @@ struct Seat {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Btn {
     Hint,
-    Side,
     End,
+}
+
+struct Drag {
+    from: f32,
+    grab: f32,
+    moved: bool,
 }
 
 pub enum CalmUi {
@@ -120,6 +125,9 @@ pub enum CalmUi {
 const BEAT: f32 = 3.0;
 const GONE: f32 = 9.5;
 const FPS: f32 = 15.0;
+const SLIDE_FPS: f32 = 60.0;
+/// How far (px at 100 %) the mouse goes before a press is a drag.
+const DRAG_MIN: f32 = 6.0;
 /// Corner scene height, its narrowest width, the cut of its inner top corner and the soft edge
 /// (px at 100 %), and the pet picture size.
 const STRIP_H: f32 = 150.0;
@@ -157,6 +165,8 @@ pub struct Calm {
     k: f32,
     /// Size of a scene cell in px; the scene is drawn in cells, then scaled up.
     ps: i32,
+    drag: Option<Drag>,
+    slide_x: Option<f32>,
     /// Screen position of the scene window's top left corner.
     origin: (i32, i32),
     cw: i32,
@@ -201,6 +211,8 @@ impl Calm {
             area,
             k,
             ps,
+            drag: None,
+            slide_x: None,
             origin: (0, 0),
             cw,
             ch,
@@ -216,8 +228,8 @@ impl Calm {
         };
         c.join(me);
         c.seat(me, own);
-        c.draw_panel();
         c.render();
+        c.draw_panel();
         c
     }
 
@@ -253,7 +265,7 @@ impl Calm {
     }
 
     pub fn interval(&self) -> f32 {
-        1.0 / FPS
+        1.0 / if self.drag.is_some() || self.slide_x.is_some() { SLIDE_FPS } else { FPS }
     }
 
     /// We leave: the others drop our pet from their scene.
@@ -333,28 +345,72 @@ impl Calm {
     }
 
     pub fn event(&mut self, hwnd: usize, kind: EvKind, c: (f32, f32)) -> CalmUi {
-        if hwnd == self.win.hwnd as usize {
-            if kind == EvKind::LDown {
-                self.act(Some((c.0 - self.origin.0 as f32, c.1 - self.origin.1 as f32)));
+        match kind {
+            EvKind::LDown if !self.on_end(hwnd, c) => {
+                self.slide_x = None;
+                self.drag = Some(Drag { from: c.0, grab: c.0 - self.origin.0 as f32, moved: false });
             }
-            return CalmUi::None;
+            EvKind::Move => {
+                let Some(d) = &mut self.drag else { return CalmUi::None };
+                d.moved |= (c.0 - d.from).abs() >= DRAG_MIN * self.k;
+                if d.moved {
+                    let x = c.0 - d.grab;
+                    self.drag_to(x);
+                }
+            }
+            EvKind::LUp => match self.drag.take() {
+                Some(d) if d.moved => self.slide_x = Some(self.origin.0 as f32),
+                Some(_) if hwnd == self.win.hwnd as usize => {
+                    self.act(Some((c.0 - self.origin.0 as f32, c.1 - self.origin.1 as f32)));
+                }
+                Some(_) => {}
+                None if self.on_end(hwnd, c) => return CalmUi::End,
+                None => {}
+            },
+            EvKind::CaptureLost => {
+                if self.drag.take().is_some_and(|d| d.moved) {
+                    self.slide_x = Some(self.origin.0 as f32);
+                }
+            }
+            _ => {}
         }
-        if kind != EvKind::LUp {
-            return CalmUi::None;
+        CalmUi::None
+    }
+
+    fn on_end(&self, hwnd: usize, c: (f32, f32)) -> bool {
+        if hwnd != self.panel.hwnd as usize {
+            return false;
         }
         let r = self.panel.rect();
         let (x, y) = (c.0 as i32 - r.left, c.1 as i32 - r.top);
-        let hit = self.buttons.iter().find(|(_, b)| x >= b.left && x < b.right && y >= b.top && y < b.bottom).map(|(b, _)| *b);
-        match hit {
-            Some(Btn::End) => CalmUi::End,
-            Some(Btn::Side) => {
-                self.left = !self.left;
-                self.draw_panel();
-                self.render();
-                CalmUi::None
-            }
-            Some(Btn::Hint) | None => CalmUi::None,
+        self.buttons.iter().any(|(b, r)| *b == Btn::End && x >= r.left && x < r.right && y >= r.top && y < r.bottom)
+    }
+
+    fn drag_to(&mut self, x: f32) {
+        let (lo, hi) = (self.area.left, self.area.right - self.win.w);
+        self.origin.0 = (x.round() as i32).clamp(lo, hi.max(lo));
+        let left = self.origin.0 - lo < hi - self.origin.0;
+        if left != self.left {
+            self.left = left;
+            self.render();
         }
+        self.win.move_to(self.origin.0, self.origin.1);
+        self.place_panel();
+    }
+
+    fn rest_x(&self) -> i32 {
+        if self.left { self.area.left } else { self.area.right - self.win.w }
+    }
+
+    fn panel_at(&self) -> (i32, i32) {
+        let m = (10.0 * self.k) as i32;
+        let x = if self.left { self.origin.0 + m } else { self.origin.0 + self.win.w - self.panel.w - m };
+        (x, self.origin.1 + (6.0 * self.k) as i32)
+    }
+
+    fn place_panel(&self) {
+        let (x, y) = self.panel_at();
+        self.panel.move_to(x, y);
     }
 
     pub fn update(&mut self, dt: f32) {
@@ -389,6 +445,15 @@ impl Calm {
             }
             _ => {}
         }
+        if let Some(x) = self.slide_x {
+            let to = self.rest_x() as f32;
+            let x = x + (to - x) * (dt * 14.0).min(1.0);
+            let there = (to - x).abs() < 1.0;
+            self.slide_x = (!there).then_some(x);
+            self.origin.0 = if there { to } else { x }.round() as i32;
+            self.win.move_to(self.origin.0, self.origin.1);
+            self.place_panel();
+        }
         self.frame_t -= dt;
         if self.frame_t <= 0.0 {
             self.frame_t = 1.0 / FPS;
@@ -396,19 +461,16 @@ impl Calm {
         }
     }
 
-    /// The small panel of buttons over the top right of the strip.
+    /// The small panel over the strip: what a click does, if anything, and the close button.
     fn draw_panel(&mut self) {
         let k = self.k;
-        let labels: Vec<(Btn, &str)> = self.kind.hint().map(|a| (Btn::Hint, a)).into_iter().chain([(Btn::Side, "Đổi góc"), (Btn::End, "Kết thúc")]).collect();
         let (pad, gap, bh) = ((12.0 * k) as i32, (6.0 * k) as i32, (26.0 * k) as i32);
         let mut x = gap;
         self.buttons.clear();
-        let mut sizes = Vec::new();
-        for (b, l) in &labels {
-            let (tw, _) = win::measure_text(self.win.dc(), self.font, l, 1000);
-            let w = tw + 2 * pad;
-            self.buttons.push((*b, RECT { left: x, top: gap, right: x + w, bottom: gap + bh }));
-            sizes.push(tw);
+        let hint = self.kind.hint();
+        let hint_w = hint.map(|l| win::measure_text(self.win.dc(), self.font, l, 1000).0 + 2 * pad);
+        for (b, w) in hint_w.map(|w| (Btn::Hint, w)).into_iter().chain([(Btn::End, bh)]) {
+            self.buttons.push((b, RECT { left: x, top: gap, right: x + w, bottom: gap + bh }));
             x += w + gap;
         }
         let (w, h) = (x, bh + 2 * gap);
@@ -418,13 +480,15 @@ impl Calm {
         for (b, r) in &self.buttons {
             let color = match b {
                 Btn::End => 0xFF6B_6377,
-                Btn::Side => 0xFF2E_8B7A,
                 Btn::Hint => 0xCC2B_2233,
             };
             round_rect(buf, w, h, *r, color);
+            if *b == Btn::End {
+                cross(buf, w, h, *r, k);
+            }
         }
         let font = self.font;
-        for ((_, r), (_, l)) in self.buttons.clone().iter().zip(&labels) {
+        if let (Some(l), Some(&(_, r))) = (hint, self.buttons.first()) {
             let (_, th) = win::measure_text(self.panel.dc(), font, l, 1000);
             let tr = RECT { left: r.left + pad, top: r.top + (bh - th) / 2, right: r.right - pad + 1, bottom: r.top + (bh + th) / 2 + 1 };
             win::draw_text(self.panel.dc(), font, l, tr, 0xFFFFFF);
@@ -436,9 +500,8 @@ impl Calm {
                 }
             }
         }
-        let top = self.area.bottom - self.win.h + (6.0 * k) as i32;
-        let x = if self.left { self.area.left + (10.0 * k) as i32 } else { self.area.right - w - (10.0 * k) as i32 };
-        self.panel.present(x, top);
+        let (x, y) = self.panel_at();
+        self.panel.present(x, y);
     }
 
     /// Width (px) the scene needs for the pets sitting in it.
@@ -526,9 +589,11 @@ impl Calm {
         }
         self.cells = cells;
         self.draw_pets();
-        let x = if self.left { self.area.left } else { self.area.right - w };
-        self.origin = (x, self.area.bottom - h);
-        self.win.present(x, self.area.bottom - h);
+        if self.drag.is_none() && self.slide_x.is_none() {
+            self.origin.0 = self.rest_x();
+        }
+        self.origin.1 = self.area.bottom - h;
+        self.win.present(self.origin.0, self.origin.1);
     }
 
     /// Ground line (cell row) the pets sit on, and their centers in px.
@@ -1311,6 +1376,22 @@ fn round_rect(buf: &mut [u32], w: i32, h: i32, r: RECT, color: u32) {
     }
 }
 
+fn cross(buf: &mut [u32], w: i32, h: i32, r: RECT, k: f32) {
+    let (cx, cy) = ((r.left + r.right) as f32 / 2.0, (r.top + r.bottom) as f32 / 2.0);
+    let (arm, thick) = (5.0 * k, 1.1 * k);
+    for y in r.top.max(0)..r.bottom.min(h) {
+        for x in r.left.max(0)..r.right.min(w) {
+            let (dx, dy) = ((x as f32 + 0.5 - cx).abs(), (y as f32 + 0.5 - cy).abs());
+            let along = ((dx + dy) / 2.0).min(arm);
+            let cov = (thick - (dx - along).hypot(dy - along) + 0.5).clamp(0.0, 1.0);
+            if cov > 0.0 {
+                let d = &mut buf[(y * w + x) as usize];
+                *d = mix(*d, 0xFF_FFFF, cov) | 0xFF00_0000;
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1363,9 +1444,45 @@ mod tests {
         assert!(c.sounds.is_empty(), "a member who left knocks no more");
         let hwnd = c.win.hwnd as usize;
         c.event(hwnd, EvKind::LDown, (10.0, 10.0));
+        assert!(c.sounds.is_empty(), "a press may still become a drag");
+        c.event(hwnd, EvKind::LUp, (10.0, 10.0));
         assert_eq!(c.sounds, vec![Sfx::Knock], "a click on the scene knocks our wooden fish");
         assert!(c.out.iter().any(|m| m == "calm_k|7"));
         assert!(c.out.iter().any(|m| m == "calm_in|7"));
+    }
+
+    #[test]
+    fn the_scene_is_dragged_from_side_to_side_and_closed_with_the_cross() {
+        let area = RECT { left: 0, top: 0, right: 1600, bottom: 600 };
+        let mut c = Calm::new(CalmKind::Knock, area, 1.0, 7, 1, vec![(2, 2, vec![0xFFFF_FFFF; 4]); 2], false);
+        c.sounds.clear();
+        let hwnd = c.win.hwnd as usize;
+        let settle = |c: &mut Calm| (0..60).for_each(|_| c.update(1.0 / 60.0));
+        let right = c.origin.0;
+        assert_eq!(right, 1600 - c.win.w);
+        let y = c.origin.1 as f32 + 60.0;
+        let x = right as f32 + 50.0;
+
+        c.event(hwnd, EvKind::LDown, (x, y));
+        c.event(hwnd, EvKind::Move, (x - 100.0, y));
+        assert_eq!(c.origin.0, right - 100, "it follows the mouse");
+        c.event(hwnd, EvKind::LUp, (x - 100.0, y));
+        settle(&mut c);
+        assert_eq!((c.left, c.origin.0), (false, right), "a short drag goes back");
+
+        c.event(hwnd, EvKind::LDown, (x, y));
+        c.event(hwnd, EvKind::Move, (100.0, y));
+        c.event(hwnd, EvKind::LUp, (100.0, y));
+        settle(&mut c);
+        assert_eq!((c.left, c.origin.0), (true, 0), "a long one takes it to the other side");
+        assert!(c.sounds.is_empty(), "dragging knocks nothing");
+
+        let end = c.buttons.last().map(|b| b.1).unwrap();
+        let p = c.panel.rect();
+        let at = ((p.left + (end.left + end.right) / 2) as f32, (p.top + (end.top + end.bottom) / 2) as f32);
+        let panel = c.panel.hwnd as usize;
+        assert!(matches!(c.event(panel, EvKind::LDown, at), CalmUi::None));
+        assert!(matches!(c.event(panel, EvKind::LUp, at), CalmUi::End));
     }
 
     #[test]
@@ -1390,7 +1507,10 @@ mod tests {
                 c.update(0.1);
             }
             let (w, h) = (c.win.w as u32, c.win.h as u32);
-            let px = c.win.buffer().to_vec();
+            let mut px = c.win.buffer().to_vec();
+            let (r, (pw, ph)) = (c.panel.rect(), (c.panel.w as usize, c.panel.h as usize));
+            let panel = c.panel.buffer().to_vec();
+            blit(&mut px, w as usize, h as usize, &panel, pw, ph, r.left - c.origin.0, r.top - c.origin.1);
             let img = image::RgbaImage::from_fn(w, h, |x, y| {
                 let p = px[(y * w + x) as usize];
                 image::Rgba([(p >> 16) as u8, (p >> 8) as u8, p as u8, 255])
