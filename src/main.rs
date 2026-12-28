@@ -1094,7 +1094,9 @@ impl App {
         // Furniture is drawn for a pet about 22 dots tall: sized for the grown-up pet, so a
         // baby is small among full-size things.
         self.props.s = (self.ch.grown_height() / 22.0).round().clamp(1.0, 9.0);
-        self.pet.set_short((self.ch.grown_height() - bh) / self.props.s);
+        if let Some(sc) = &mut self.props.scene {
+            sc.fit(bh);
+        }
         self.props.cursor_ps = self.win.dpi_scale().round().max(1.0);
         self.prop_views.clear();
         self.last_content = None;

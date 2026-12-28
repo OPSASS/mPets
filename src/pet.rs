@@ -676,8 +676,6 @@ pub struct Pet {
     /// Dots drawn below the feet (sitting in furniture); animated toward `sink_to`.
     sink: f32,
     sink_to: f32,
-    /// Furniture dots the pet is shorter than its grown-up self, so it sits raised at a table.
-    short: f32,
     phase: u8,
     phase_t: f32,
     /// Activity-specific sub-action.
@@ -892,7 +890,6 @@ impl Pet {
             after_act: AfterAct::Idle,
             sink: 0.0,
             sink_to: 0.0,
-            short: 0.0,
             phase: PH_GO,
             phase_t: 0.0,
             sub: 0,
@@ -966,10 +963,6 @@ impl Pet {
     pub fn set_body(&mut self, w: f32, h: f32) {
         self.half_w = w / 2.0;
         self.body_h = h;
-    }
-
-    pub fn set_short(&mut self, dots: f32) {
-        self.short = dots.max(0.0);
     }
 
     /// Particle units (screen px per glyph dot), the same rule the character uses.
@@ -1620,7 +1613,7 @@ impl Pet {
         match self.key() {
             Key::Type0 | Key::Type1 if self.human && self.activity == Activity::Work => Some(Sfx::Type),
             Key::Pad0 | Key::Pad1 if self.human && self.activity == Activity::Gaming => Some(Sfx::Type),
-            _ if self.human && self.activity == Activity::Bath && self.sink_to != 0.0 => Some(Sfx::Shower),
+            _ if self.human && self.activity == Activity::Bath && !matches!(self.phase, PH_GO | PH_EXIT) => Some(Sfx::Shower),
             _ if self.human && self.activity == Activity::Exercise && self.phase == PH_MAIN && !matches!(self.ex, Exercise::Stretch | Exercise::Yoga) => Some(Sfx::Pant),
             Key::Eat0 | Key::Eat1 | Key::Spoon => Some(Sfx::Munch),
             Key::Sleep | Key::Curl | Key::CurlBreath => Some(Sfx::Snore),
@@ -4544,7 +4537,7 @@ impl Pet {
     /// Puts the scene for `kind` on the pet's ground (or on the floor below if that is too narrow).
     fn place_scene(&mut self, kind: SceneKind, world: &World, props: &mut Props) -> bool {
         let Some(g) = self.ground else { return false };
-        let s = props.s;
+        let s = props.s.max(Scene::fitted(kind, self.body_h));
         let (el, er) = Scene::extent(kind);
         let (l, r) = (el * s + 6.0, er * s + 6.0);
         // Best spot: the ledge the pet stands on; otherwise the closest ledge wide enough that the
@@ -4569,7 +4562,9 @@ impl Pet {
         };
         let want = self.x + self.facing * 50.0;
         let x = want.clamp(best.left as f32 + l, (best.right as f32 - r).max(best.left as f32 + l));
-        props.scene = Some(Scene::new(kind, x, best.y as f32, best.hwnd));
+        let mut scene = Scene::new(kind, x, best.y as f32, best.hwnd);
+        scene.fit(self.body_h);
+        props.scene = Some(scene);
         self.brain.feel(Feel::Novelty);
         true
     }
@@ -4640,7 +4635,9 @@ impl Pet {
             self.act_t = 0.0;
             let keep = self.ground;
             if let Some(g) = keep {
-                props.scene = Some(Scene::new(kind, self.x.clamp(g.left as f32, g.right as f32), g.y as f32, g.hwnd));
+                let mut scene = Scene::new(kind, self.x.clamp(g.left as f32, g.right as f32), g.y as f32, g.hwnd);
+                scene.fit(self.body_h);
+                props.scene = Some(scene);
             }
             return false;
         }
