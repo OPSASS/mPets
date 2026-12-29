@@ -30,6 +30,9 @@ const SIZE_ART: [&[&str]; 3] = [
 const STAT_HEALTH: &[&str] = &["..KKK..", "..KRK..", "KKKRKKK", "KRRRRRK", "KKKRKKK", "..KRK..", "..KKK.."];
 const STAT_GROW: &[&str] = &["...K...", "..KLK..", ".KLLLK.", "KLLLLLK", "KKKLKKK", "..KLK..", "..KKK.."];
 
+const ICON_SADDLE: &[&str] = &["...KKK.....", "...KFK.....", "..KRRRK.KK.", "..KRRRKKwwK", ".KKKRKKwwwK", "KwwwRwwwwKK", "KwwwwwwwK..", "KwKKKKwwK..", "KwK..KwK...", "KK...KKK..."];
+const ICON_LEAD: &[&str] = &[".RRR.......", "R...R......", "R...R......", ".RRR.......", "..R........", "..R....KKK.", "...R..KYYYK", "....RRKYKYK", "......KYYYK", ".......KKK."];
+
 const BLUE: u32 = 0xFF5A_A9E6;
 const GREEN: u32 = 0xFF7C_E38B;
 const ORANGE: u32 = 0xFFF4_A259;
@@ -60,7 +63,7 @@ fn kind_line(k: &Kind) -> String {
     let mut s = k.name.to_string();
     if k.herd {
         s += &match k.goods {
-            _ if k.lay <= 0.0 => ", chạy nhanh, nuôi để chơi cùng".to_string(),
+            _ if k.lay <= 0.0 => ", chạy nhanh, cưỡi được, biết đâu lại là kỳ lân".to_string(),
             g => format!(", cho {} {} phút một lần, bán {} xu", g.name(), (k.lay / 60.0) as u32, k.egg_price),
         };
     } else if k.lay > 0.0 {
@@ -124,7 +127,7 @@ impl Farm {
     }
 
     fn feed_item(&self) -> PanelItem {
-        if self.herd { item(FEED, Icon::Rows(ICON_HAY), GREEN, "Cho ăn cỏ") } else { item(FEED, Icon::Rows(ICON_GRAIN), ORANGE, "Rải thóc") }
+        if self.herd { item(FEED, Icon::Rows(ICON_HAY), GREEN, "Đổ cỏ vào máng") } else { item(FEED, Icon::Rows(ICON_GRAIN), ORANGE, "Rải thóc") }
     }
 
     fn yard_icon(&self) -> &'static [&'static str] {
@@ -145,9 +148,7 @@ impl Farm {
             },
         ];
         items.extend(self.tend_item());
-        if self.late {
-            items.push(item(LAMP, rows(crate::aquarium::ICON_LAMP), if self.lamp { GOLD } else { GRAY }, if self.lamp { "Tắt đèn cho cả đàn đi ngủ" } else { "Bật đèn gọi cả đàn dậy" }));
-        }
+        items.push(item(LAMP, rows(crate::aquarium::ICON_LAMP), if self.lamp { GOLD } else { GRAY }, if self.lamp { "Tắt đèn cho cả đàn đi ngủ" } else { "Bật đèn gọi cả đàn dậy" }));
         if self.birds.iter().any(|b| b.dead) {
             items.push(item(BURY, rows(ICON_SKULL), GRAY, "Dọn con đã chết"));
         }
@@ -182,7 +183,7 @@ impl Farm {
             card.push("Giữ chuột kéo một con ra khỏi chuồng để nó đi dạo trên màn hình.".into());
         }
         if self.night {
-            card.push("Trời tối rồi, cả đàn đã vào chuồng ngủ. Bật đèn để gọi dậy.".into());
+            card.push(if self.late { "Trời tối rồi, cả đàn đã vào chuồng ngủ. Bật đèn để gọi dậy." } else { "Đèn đang tắt, cả đàn đã vào chuồng ngủ. Bật đèn để gọi dậy." }.into());
         }
         card.extend(self.birds.iter().filter(|b| b.dead).map(|b| b.state()));
         Panel { items, stats, card, split }
@@ -193,7 +194,7 @@ impl Farm {
         let mut items: Vec<PanelItem> = KINDS
             .iter()
             .enumerate()
-            .filter(|(_, k)| k.herd == self.herd)
+            .filter(|(_, k)| k.herd == self.herd && !k.rare())
             .map(|(i, k)| PanelItem {
                 id: BUY0 + i as u32,
                 icon: bird_icon(&Sprite::new(k, 0, false, false), false),
@@ -243,7 +244,16 @@ impl Farm {
         } else {
             let mut v = Vec::new();
             if let Some((pet, human)) = &self.keeper {
-                let (pat, chase) = if *human { ("vuốt ve", "đuổi bắt") } else { ("làm quen", "rượt") };
+                let name = &b.name;
+                if self.rideable(name) {
+                    v.push(item(RIDE0 + i, Icon::Rows(ICON_SADDLE), GOLD, &format!("Cho {pet} cưỡi {name}")));
+                    v.push(item(WALK0 + i, Icon::Rows(ICON_LEAD), GREEN, &format!("Bảo {pet} dắt {name} đi dạo")));
+                } else {
+                    let id = if self.herd { RIDE0 } else { CATCH0 };
+                    let how = if *human { "bắt rồi bế" } else { "bắt rồi ngậm" };
+                    v.push(item(id + i, Icon::Rows(bubble::ICON_REACH), GOLD, &format!("Bảo {pet} đuổi {how} {name}")));
+                }
+                let (pat, chase) = if *human { ("vuốt ve", "đuổi theo") } else { ("làm quen", "rượt") };
                 v.push(item(PAT0 + i, Icon::Rows(if *human { bubble::ICON_HAND } else { bubble::ICON_PAW }), PINK, &format!("Bảo {pet} tới {pat} {}", b.name)));
                 v.push(item(CHASE0 + i, Icon::Rows(crate::props::BALL), BLUE, &format!("Bảo {pet} {chase} {} chơi", b.name)));
             }
@@ -262,5 +272,27 @@ impl Farm {
         ];
         let card = vec![format!("{}, {}", b.name, b.info().name.to_lowercase()), format!("No {:.0}%, khỏe {:.0}%, lớn {:.0}%", 100.0 - b.hunger, b.health, b.growth * 100.0), b.state()];
         Panel { items, stats, card, split: 0 }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Draws the bubbles over an animal's head: `MPETS_PREVIEW=dir cargo test animal_bubbles -- --ignored`
+    #[test]
+    #[ignore]
+    fn animal_bubbles() {
+        let dir = std::env::var("MPETS_PREVIEW").unwrap_or_else(|_| ".".into());
+        for (herd, id) in [(true, "horse"), (false, "hen")] {
+            let mut f = Farm::empty(herd);
+            f.on = true;
+            f.pos = Some((700, 700));
+            f.keeper = Some(("Bống".into(), true));
+            f.add_bird(crate::farm::birds::kind_index(id).unwrap(), 1.0);
+            let level = f.level_of(&f.birds[0].name).unwrap();
+            let area = RECT { left: 0, top: 0, right: 1920, bottom: 1040 };
+            bubble::BubbleMenu::open_dock(f.panel(level, 100), f.animal_rect(level).unwrap(), area, 1.25).shot(&format!("{dir}/bubbles_{id}.png"));
+        }
     }
 }

@@ -274,7 +274,9 @@ impl Tank {
         if f.dead {
             card.push("Đã chết".into());
         } else if let Some(o) = &f.out {
-            card.push(if f.info().amphibious() { "Đang dạo chơi bên ngoài, kéo vào bể lúc nào cũng được.".into() } else { format!("Đang ở ngoài nước, còn {}:{:02}. Kéo vào bể ngay!", o.left as u32 / 60, o.left as u32 % 60) });
+            card.push(if o.home.is_some() && !f.info().amphibious() {
+                "Sống khỏe trong bong bóng nước. Kéo đi đâu cũng được, thả vào bể để về nhà.".into()
+            } else if f.info().amphibious() { "Đang dạo chơi bên ngoài, kéo vào bể lúc nào cũng được.".into() } else { format!("Đang ở ngoài nước, còn {}:{:02}. Kéo vào bể ngay!", o.left as u32 / 60, o.left as u32 % 60) });
         }
         Panel { items, stats, card, split: 0 }
     }

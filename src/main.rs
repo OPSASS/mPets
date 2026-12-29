@@ -530,6 +530,10 @@ struct App {
     /// What the pet is up to with the animals of a yard, and seconds until it thinks of it again.
     visit: Option<visit::Visit>,
     visit_cd: f32,
+    /// Both ends of the lead the pet has an animal of a yard on.
+    lead: Option<((f32, f32), (f32, f32))>,
+    /// The animal the open bubbles are about, as their level.
+    told: Option<u32>,
     /// The tank has taken the pet's place (follows `cfg.tank_pet`).
     tank_main: bool,
     graves: grave::Graves,
@@ -900,6 +904,17 @@ fn build_character(cfg: &Config) -> Character {
     if cfg.three_d { Character::animal_3d(cfg.species, cfg.size, cfg.wear) } else { Character::animal_2d(cfg.species, cfg.size, cfg.wear) }
 }
 
+/// The lead hanging from the hand at `from` to the collar at `to`, `s` pixels a dot.
+fn lead_view(from: (f32, f32), to: (f32, f32), s: f32) -> scene::View {
+    let (dx, dy) = (((to.0 - from.0) / s).round() as i32, ((to.1 - from.1) / s).round() as i32);
+    let (art, ox, oy) = scene::lead(dx, dy);
+    let (w, h) = (art.first().map_or(0, |r| r.len()) as f32, art.len() as f32);
+    let (left, top) = (from.0 - ox as f32 * s, from.1 - oy as f32 * s);
+    let mut v = scene::View::single(art, 0, left + w * s / 2.0, top + h * s);
+    v.layer = Layer::Front;
+    v
+}
+
 impl App {
     fn new() -> Self {
         let mut cfg = Config::load();
@@ -1075,6 +1090,8 @@ impl App {
             farms: [false, true].map(|herd| farm::Farm::load(herd, offline)),
             visit: None,
             visit_cd: 60.0,
+            lead: None,
+            told: None,
             tank_main: false,
             graves: grave::Graves::load(),
             music: music::Music::new(),
@@ -2206,7 +2223,11 @@ impl App {
                 self.pet.drag_move(c, now, area);
             }
             EvKind::LUp | EvKind::CaptureLost if on_pet => {
+                let carried = self.pet.mode == Mode::Drag;
                 self.pet.release(c, now, &self.world, &mut self.props, &mut self.mis, &mut self.rng);
+                if carried && !self.pet.flung() && self.drop_on_animal() {
+                    return;
+                }
                 if self.pet.mode == Mode::Air {
                     self.world.refresh();
                 }
@@ -3150,20 +3171,17 @@ impl App {
             let side = self.pet.facing * (self.ch.body_px().0 * 0.35);
             views.push((SLOT_EMOTE, scene::emote_view(e, self.pet.x + side, top, EMOTE_PS)));
         }
+        if let Some((from, to)) = self.lead {
+            views.push((SLOT_LEAD, lead_view(from, to, s)));
+        }
         if let Some(f) = &self.friend {
             views.extend(f.props.views().into_iter().filter(|(slot, _)| *slot < POOP_SLOT).map(|(slot, v)| (FRIEND_SLOT + slot, v)));
             if let Some(v) = f.pet.gear(s) {
                 views.push((FRIEND_SLOT + SLOT_GEAR, v));
             }
-            if self.pet.dog_walk() && f.pet.dog_walk() {
+            if self.lead.is_none() && self.pet.dog_walk() && f.pet.dog_walk() {
                 let (from, to) = if self.pet.human { (self.pet.lead_point(), f.pet.lead_point()) } else { (f.pet.lead_point(), self.pet.lead_point()) };
-                let (dx, dy) = (((to.0 - from.0) / s).round() as i32, ((to.1 - from.1) / s).round() as i32);
-                let (art, ox, oy) = scene::lead(dx, dy);
-                let (w, h) = (art.first().map_or(0, |r| r.len()) as f32, art.len() as f32);
-                let (left, top) = (from.0 - ox as f32 * s, from.1 - oy as f32 * s);
-                let mut v = scene::View::single(art, 0, left + w * s / 2.0, top + h * s);
-                v.layer = Layer::Front;
-                views.push((SLOT_LEAD, v));
+                views.push((SLOT_LEAD, lead_view(from, to, s)));
             }
         }
         if self.grab_real.is_some() {
@@ -3377,6 +3395,7 @@ impl App {
             f.win.keep_on_top();
         }
         self.win.keep_on_top();
+        self.farms.iter().for_each(|f| f.raise_carried());
         if let Some(g) = &self.game {
             g.raise();
         }

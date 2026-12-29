@@ -26,7 +26,7 @@ impl Goods {
 
 /// A kind of poultry or livestock. Art faces right and stands on its last row: `A`/`a` body and its shade,
 /// `W`/`w` wing or tail, `C` comb, head or neck, `B` beak and feet, `E` eye, `H` white,
-/// `h` horn.
+/// `h` horn, `1`-`3` rainbow, `4` gold.
 pub struct Kind {
     pub id: &'static str,
     pub name: &'static str,
@@ -326,6 +326,7 @@ pub const KINDS: &[Kind] = &[
     cattle::GOAT,
     cattle::SHEEP,
     cattle::HORSE,
+    cattle::UNICORN,
 ];
 
 pub fn kind_index(id: &str) -> Option<usize> {
@@ -342,6 +343,19 @@ impl Kind {
         (self.id == "hen").then(|| kind_index("rooster")).flatten()
     }
 
+    /// The kind this one now and then turns out to be; it cannot be bought.
+    pub fn wonder(&self) -> Option<usize> {
+        (self.id == "horse").then(|| kind_index("unicorn")).flatten()
+    }
+
+    pub fn rare(&self) -> bool {
+        self.id == "unicorn"
+    }
+
+    /// The kind it has young with, itself included: a unicorn is still a horse.
+    pub fn family(&self) -> &'static str {
+        if self.rare() { "horse" } else { self.id }
+    }
 }
 
 /// The poses a bird is drawn in.
@@ -520,6 +534,10 @@ impl Sprite {
             b'C' => Some(c),
             b'B' => Some(b),
             b'H' => Some(0xFFFFFF),
+            b'1' => Some(0xF4_8AC0),
+            b'2' => Some(0xA8_8AF0),
+            b'3' => Some(0x74_C4F4),
+            b'4' => Some(0xFF_CF48),
             b'h' => Some(0xE4_D6B8),
             b'E' => Some(EYE & 0xFF_FFFF),
             _ => None,
@@ -593,6 +611,14 @@ impl Sprite {
                 }
             }
         }
+    }
+
+    /// Rows from the feet up to the back in the middle of the body, where a rider sits.
+    pub fn back(&self) -> i32 {
+        let px = &self.px[0];
+        let full = self.h + TOP;
+        let mid = self.w * 2 / 5;
+        full - (0..full).find(|&y| px[(y * self.w + mid) as usize] != 0).unwrap_or(full)
     }
 
     /// Row of the bottom of the body, above the legs: where the water line is while it swims.

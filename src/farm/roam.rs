@@ -9,6 +9,19 @@ const GO_EAT: f32 = 75.0;
 /// How near the mouse pointer has to be for a bird outside to come and look at it, pixels.
 const CURIOUS_REACH: f32 = 700.0;
 
+/// Seconds an animal stays with the pet after it was last told to: nobody has to let it go.
+const HOLD: f32 = 0.5;
+
+/// What the pet has an animal outside do.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(super) enum Tame {
+    /// Carries the pet about; a pet this tall sits on it.
+    Ridden(f32),
+    /// Follows to this spot on a lead.
+    Led(f32, f32),
+    Carried,
+}
+
 /// A curved walk from `a` to `b` bending through `c`, `t` from 0 to 1 over `len` pixels.
 #[derive(Clone, Copy)]
 struct Path {
@@ -41,11 +54,16 @@ pub(super) struct Out {
     /// Went out through the open gate: it comes back when the gate shuts.
     pub by_gate: bool,
     pub win: Option<PetWindow>,
+    /// Under the pet's hand, and for how many more seconds unless told again.
+    pub tame: Option<(Tame, f32)>,
+    /// Screen pixels per cell on top of the yard's, so that it is big enough for its rider.
+    pub big: i32,
+    big_t: f32,
 }
 
 impl Out {
     fn new(x: f32, y: f32, by_gate: bool) -> Out {
-        Out { x, y, z: 0.0, vz: 0.0, path: None, curious: false, held: false, by_gate, win: None }
+        Out { x, y, z: 0.0, vz: 0.0, path: None, curious: false, held: false, by_gate, win: None, tame: None, big: 0, big_t: 0.0 }
     }
 
     /// Stops where it is.
@@ -136,6 +154,7 @@ impl Farm {
         }
         if let Some(o) = &mut b.out {
             o.held = true;
+            o.tame = None;
             o.by_gate = by_gate;
         }
         b.doing = Doing::Flap;
@@ -160,6 +179,7 @@ impl Farm {
 
     /// Lets go of a held bird: back into the yard when over it, else it drops to the floor.
     pub(super) fn let_go(&mut self, i: usize, c: (f32, f32)) {
+        self.dropped = Some((self.birds[i].name.clone(), c));
         if self.over_yard(c) {
             let at = self.to_cell(c);
             self.enter(i, at);
@@ -173,6 +193,114 @@ impl Farm {
             o.curious = false;
         }
         self.sounds.push(b.voice());
+    }
+
+    /// Puts animal `i` under the pet's hand, out of the yard if it was in it, for a moment.
+    pub(super) fn tame(&mut self, i: usize, tame: Tame) {
+        if self.birds[i].out.is_none() {
+            let (o, ps) = (self.origin(), self.ps as f32);
+            let b = &mut self.birds[i];
+            // It belongs in the yard and goes back there when the pet is done with it.
+            b.out = Some(Out::new(o.0 + b.x * ps, o.1 + b.y * ps, true));
+            (b.leaving, b.z, b.vz) = (false, 0.0, 0.0);
+            self.restack = true;
+        }
+        let Some(o) = &mut self.birds[i].out else { return };
+        if o.tame.map(|t| std::mem::discriminant(&t.0)) != Some(std::mem::discriminant(&tame)) {
+            o.stop();
+            self.restack = true;
+        }
+        o.tame = Some((tame, HOLD));
+        self.frame_t = self.frame_t.min(0.05);
+    }
+
+    pub(super) fn any_tame(&self) -> bool {
+        self.birds.iter().any(|b| b.out.as_ref().is_some_and(|o| o.tame.is_some()))
+    }
+
+    /// Animal `i` does what the pet has it do; false once it is free again.
+    fn obey(&mut self, i: usize, dt: f32, area: RECT) -> bool {
+        let base = self.ps;
+        let spot = (self.rng.range(0.0, 1.0), self.rng.range(0.0, 1.0), self.rng.range(-1.0, 1.0));
+        let b = &mut self.birds[i];
+        let speed = b.info().speed * base as f32 * 2.4;
+        let (w, h) = (b.sprite.w as f32, b.sprite.h as f32);
+        let Some(o) = &mut b.out else { return false };
+        // Grows to carry its rider and shrinks back after, a pixel at a time.
+        let want = match o.tame {
+            Some((Tame::Ridden(rider), _)) => ((rider * 0.8 / h).ceil() as i32 - base).clamp(0, 4),
+            _ => 0,
+        };
+        o.big_t -= dt;
+        if o.big != want && o.big_t <= 0.0 {
+            o.big += (want - o.big).signum();
+            o.big_t = 0.08;
+        }
+        let Some((tame, left)) = &mut o.tame else { return false };
+        *left -= dt;
+        if *left <= 0.0 {
+            let carried = *tame == Tame::Carried;
+            o.tame = None;
+            o.path = None;
+            // Put down, it flutters to the floor.
+            b.doing = if carried { Doing::Flap } else { Doing::Rest };
+            b.left = 1.5;
+            self.restack = true;
+            return false;
+        }
+        let tame = *tame;
+        let ps = (base + o.big) as f32;
+        let (sw, sh) = (w * ps, h * ps);
+        let mut go = |o: &mut Out, to: (f32, f32), speed: f32| {
+            let (dx, dy) = (to.0 - o.x, to.1 - o.y);
+            let d = dx.hypot(dy);
+            if d < 2.0 {
+                return false;
+            }
+            let k = (speed * dt / d).min(1.0);
+            (o.x, o.y) = (o.x + dx * k, o.y + dy * k);
+            if dx.abs() > 2.0 {
+                b.face = dx.signum();
+            }
+            b.phase = (b.phase + dt * speed / ps * 0.9) % std::f32::consts::TAU;
+            true
+        };
+        match tame {
+            Tame::Carried => {
+                b.phase = (b.phase + dt * 3.0) % std::f32::consts::TAU;
+                b.doing = Doing::Rest;
+            }
+            Tame::Led(x, y) => {
+                // It keeps up however fast it is led.
+                let gap = (x - o.x).hypot(y - o.y);
+                b.doing = if go(o, (x, y), speed.max(gap * 2.5)) { Doing::Walk } else { Doing::Rest };
+            }
+            Tame::Ridden(rider) => {
+                let half = sw * 0.5;
+                let (l, r) = (area.left as f32 + half, (area.right as f32 - half).max(area.left as f32 + half));
+                let (t, btm) = (area.top as f32 + sh + rider, area.bottom as f32);
+                let t = t.min(btm);
+                let arrived = o.path.is_none_or(|p| (p.b.0 - o.x).hypot(p.b.1 - o.y) < 3.0);
+                if arrived {
+                    // Mostly across the screen, a little up or down.
+                    let to = (l + spot.0 * (r - l), (o.y + (spot.1 - 0.5) * 500.0).clamp(t, btm));
+                    o.head_for(to.0, to.1, spot.2);
+                }
+                if let Some(mut p) = o.path {
+                    let speed = speed * 1.5;
+                    p.t = (p.t + speed * dt / p.len).min(1.0);
+                    let (nx, ny) = p.at(p.t);
+                    if (nx - o.x).abs() > 0.05 {
+                        b.face = (nx - o.x).signum();
+                    }
+                    (o.x, o.y) = (nx.clamp(l, r), ny.clamp(area.top as f32 + sh, btm));
+                    b.phase = (b.phase + dt * speed / ps * 0.9) % std::f32::consts::TAU;
+                    o.path = (p.t < 1.0).then_some(p);
+                }
+                b.doing = Doing::Walk;
+            }
+        }
+        true
     }
 
     /// Calls every bird outside back home, as the yard is put away.
@@ -190,6 +318,10 @@ impl Farm {
     /// at a flapping run, pecks, rests, comes to look at the mouse pointer now and then, and
     /// walks back to the gate at night, when hungry, or when the gate it left by is shut.
     pub(super) fn roam(&mut self, i: usize, dt: f32, cursor: (f32, f32), area_at: &dyn Fn(f32, f32) -> RECT) {
+        let at = self.birds[i].out.as_ref().map_or((0.0, 0.0), |o| (o.x, o.y - 1.0));
+        if self.obey(i, dt, area_at(at.0, at.1)) {
+            return;
+        }
         let gate = self.gate_screen();
         let ps = self.ps as f32;
         let (night, open) = (self.night, self.door_open);
@@ -318,16 +450,25 @@ impl Farm {
         }
     }
 
-    /// Draws each bird outside on its own small window.
-    pub(super) fn show_out(&mut self) {
-        let ps = self.ps;
+    /// Draws each bird outside on its own small window, or only those with the pet.
+    pub(super) fn show_out(&mut self, only_tame: bool) {
+        let t = self.t;
+        let base = self.ps;
         let dance = self.dancing().map(|d| (d, self.dance_strength()));
         for b in &mut self.birds {
             let moves = b.dance_move(dance, Pose::walk(b.phase));
+            let rare = b.info().rare() && !b.dead;
             let Some(o) = &mut b.out else { continue };
+            if only_tame && o.tame.is_none() {
+                continue;
+            }
+            let ps = base + o.big;
             let s = &b.sprite;
             let mut c = Cells::new(s.w + 6, s.h + 7);
-            let pose = if o.held || o.z > 0.0 {
+            let pose = if o.tame.is_some_and(|t| t.0 == Tame::Carried) {
+                // Held gently: a flutter now and then.
+                if b.phase < 1.0 { Pose::flap(b.phase * 12.0) } else { Pose::Stand }
+            } else if o.held || o.z > 0.0 {
                 Pose::flap(b.phase)
             } else {
                 match b.doing {
@@ -337,7 +478,7 @@ impl Farm {
                     _ => Pose::Stand,
                 }
             };
-            let (pose, up) = moves.filter(|_| !o.held && o.z <= 0.0).unwrap_or((pose, 0.0));
+            let (pose, up) = moves.filter(|_| !o.held && o.z <= 0.0 && o.tame.is_none()).unwrap_or((pose, 0.0));
             if b.love > 0.0 {
                 c.rows(HEART, c.w / 2 - 2, 0, false);
             } else if b.groggy > 0.0 {
@@ -345,6 +486,9 @@ impl Farm {
             }
             let (feet, cx) = ((c.h - 2) as f32, c.w as f32 / 2.0);
             s.draw(&mut c, cx, feet - up, b.face, pose, s.h, b.dead, (0, 0.0));
+            if rare {
+                super::view::twinkle(&mut c, cx, feet - s.h as f32 * 0.55, s.w as f32 * 0.5, t);
+            }
             let w = o.win.get_or_insert_with(|| PetWindow::create(WinKind::Pet));
             c.paint(w, ps);
             let (wx, wy) = (o.x as i32 - c.w * ps / 2, (o.y - o.z) as i32 - (c.h - 1) * ps);

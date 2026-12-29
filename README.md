@@ -118,7 +118,8 @@ Bể có sẵn 3 con cá nhỏ, nuôi được tối đa 10 con. Bấm chuột p
 
 - **Mua cá** bằng xu: 27 loài từ nhỏ như cá bảy màu, neon, tép tới to như koi, cá mập cảnh, cá heo, cá sấu, cá rồng, giá 5 tới 120 xu. Có cả lươn, rùa, cua, sứa, bạch tuộc, cá đuối, kỳ giông Mexico. Cá lớn dần, nuôi tốt thì sinh cá con, bán lại được. Cá cũng già đi: cá nhỏ già sau khoảng 48 giờ, màu phai, bơi chậm, không đẻ nữa, rồi chết già ở khoảng 64 giờ. Cá càng to sống càng lâu, cá rất to sống gấp đôi.
 - **Cho ăn, thay nước, cọ rêu**: thức ăn thừa và cá to làm nước nhanh bẩn. Cá bị bỏ đói lâu sẽ yếu dần rồi chết.
-- **Nước quá bẩn thì cá nhảy ra ngoài**. Dùng chuột kéo cá về bể trong 5 phút, để lâu hơn là cá chết. Cầm **vợt** để tự vớt cá ra.
+- **Kéo cá ra ngoài**: giữ chuột trái kéo một con cá ra khỏi bể rồi thả ở bất kỳ đâu trên màn hình. Cá ở lại đúng chỗ đó, bơi trong một bong bóng nước nên không chết. Rùa, cua, cá sấu thì đi dạo ngay tại chỗ bạn thả. Khi cho ăn, cá ở ngoài cũng có phần. Kéo thả vào bể để đưa cá về. Muốn chuyển cả bể thì kéo ở chỗ không có cá.
+- **Nước quá bẩn thì cá nhảy ra ngoài**. Kéo cá về bể hoặc đặt sang chỗ khác trong 5 phút, để lâu hơn là cá chết. Cầm **vợt** để tự vớt cá ra.
 - **Rùa, cua, cá sấu** lên cạn thoải mái, không chết khi ra ngoài. **Cá sấu** bị bỏ đói quá lâu sẽ đớp cá nhỏ trong bể.
 - **Tiểu cảnh**: rừng thủy sinh, núi đá, thành cổ, tàu đắm, vườn Nhật, rạn san hô. Có thêm đồ trang trí (rong, san hô, lâu đài, rương báu, thợ lặn) và thiết bị (máy lọc, sục khí, ốc dọn rêu, trai cho ngọc, mỗi viên bán được 20 xu).
 - Chọn 3 cỡ bể, bật tắt đèn. Gõ vào kính thì cá giật mình, cá nóc phồng lên.
@@ -130,11 +131,16 @@ Bấm chuột phải vào pet, mở nhóm bạn đồng hành rồi chọn **Chu
 | Chuồng | Con vật | Cho gì |
 |---|---|---|
 | Gà vịt | Gà mái, gà trống, vịt, ngỗng, chim cút | Trứng |
-| Gia súc | Lợn, bò, dê, cừu, ngựa | Nấm cục, sữa, len (ngựa nuôi để chơi cùng) |
+| Gia súc | Lợn, bò, dê, cừu, ngựa, kỳ lân | Nấm cục, sữa, len (ngựa và kỳ lân nuôi để cưỡi) |
 
+- **Công tắc đèn** trong bong bóng của chuồng: tắt đèn thì cả đàn vào chuồng ngủ, bật đèn thì dậy, ban ngày hay ban đêm đều được. Đèn tự tắt khi đêm xuống và tự bật khi trời sáng.
 - Cho ăn, dọn phân, nhặt trứng, sữa, len hay nấm để đổi xu. Bấm chuột phải vào từng con để xem tình trạng hoặc bán.
+- Chuồng gia súc có máng: bấm cho ăn thì cỏ được đổ vào máng, con nào đói tự tới máng ăn.
 - Chuồng gia súc chứa tối đa 8 con. Nuôi hai con trưởng thành cùng loại và cho ăn no thì chúng sinh con.
-- **Pet chơi với vật nuôi**: bấm chuột phải vào một con rồi bảo pet tới vuốt ve (thú cưng thì làm quen) hoặc đuổi bắt. Pet người còn chăm giúp cả chuồng: cho ăn, nhặt đồ, dọn dẹp. Lúc rảnh pet cũng tự ra chơi với chúng.
+- **Kỳ lân** không bán. Khi mua ngựa có 8% gặp kỳ lân, ngựa con mới sinh có 12%, nếu bố hoặc mẹ là kỳ lân thì 35%.
+- **Cưỡi và dắt đi dạo**: kéo pet thả lên lưng gia súc đã lớn để cưỡi đi khắp màn hình, nhấc pet ra để xuống. Kéo gia súc thả vào pet thì pet dắt nó đi dạo.
+- **Bắt gà vịt**: pet đuổi theo một con tới khi nó mệt, bắt lấy rồi bế (thú cưng thì ngậm) đi một vòng mới thả. Kéo pet thả lên con vật, hoặc kéo con vật thả vào pet, thì pet bế ngay. Gia súc còn bé cũng bế được.
+- **Pet chơi với vật nuôi**: bấm chuột phải vào một con, bong bóng hiện ngay trên đầu nó để bảo pet cưỡi, dắt đi dạo, bắt, vuốt ve (thú cưng thì làm quen) hoặc rượt chơi. Pet người còn chăm giúp cả chuồng: cho ăn, nhặt đồ, dọn dẹp. Lúc rảnh pet cũng tự ra chơi với chúng. Con vật đang ở ngoài chuồng cũng chơi được như vậy.
 
 ## Chết đói và ngôi mộ
 

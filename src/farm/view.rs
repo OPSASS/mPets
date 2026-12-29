@@ -128,6 +128,24 @@ fn barn(c: &mut Cells, (cl, cr): (i32, i32), g: i32, dx: i32, night: bool) {
     }
 }
 
+/// Little stars coming and going around (`x`, `y`), `r` cells to either side.
+pub(super) fn twinkle(c: &mut Cells, x: f32, y: f32, r: f32, t: f32) {
+    for i in 0..3 {
+        let turn = t * 0.9 + i as f32 / 3.0;
+        let (n, age) = (turn.floor() as i32, turn.fract());
+        let (px, py) = ((x + (noise(n, i * 7 + 1) * 2.0 - 1.0) * r) as i32, (y + (noise(n, i * 7 + 2) * 2.0 - 1.0) * r * 0.6) as i32);
+        let col = [0xFFF0_A0, 0xFFC0_E8, 0xB8E8_FF][i as usize];
+        if (0.1..0.7).contains(&age) {
+            c.set(px, py, 0xFF_FFFF);
+            if (0.25..0.55).contains(&age) {
+                for (dx, dy) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
+                    c.set(px + dx, py + dy, col);
+                }
+            }
+        }
+    }
+}
+
 impl super::Bird {
     /// Its pose and its height off the ground while it dances at beat and strength `dance`,
     /// `pose` being what it does otherwise. None when it does not dance.
@@ -141,6 +159,58 @@ impl super::Bird {
 }
 
 impl Farm {
+    /// What the animals gave: the things before the trough (`front`), or all the others.
+    fn draw_goods(&self, c: &mut Cells, front: bool) {
+        let line = if self.herd { self.trough().2 as f32 } else { f32::MAX };
+        for e in self.eggs.iter().filter(|e| (e.y > line) == front) {
+            let k = &KINDS[e.kind];
+            let (shell, ew) = k.egg;
+            let (x, y) = (e.x.round() as i32 - ew / 2, e.y.round() as i32);
+            if k.goods == Goods::Milk {
+                // A pail with milk in it.
+                c.fill(x - 1, y - ew, ew + 2, ew + 1, LINE, 1.0);
+                c.fill(x, y - ew + 1, ew, ew - 1, shell, 1.0);
+                c.fill(x, y - ew, ew, 1, 0xFFFFFF, 1.0);
+                continue;
+            }
+            let eh = if k.goods == Goods::Egg { ew + 1 } else { ew };
+            for j in 0..eh {
+                let inset = if j == 0 { 1 } else { 0 };
+                for i in inset..ew - inset {
+                    let col = if i == 0 && j == 1 { 0xFFFFFF } else if k.id == "quail" && noise(x + i, j) > 0.6 { 0x6A_5040 } else { shell };
+                    c.set(x + i, y - eh + 1 + j, col);
+                }
+            }
+            if e.fertile && e.age > super::HATCH_TIME * 0.8 {
+                c.set(x + ew / 2, y - eh / 2, LINE);
+            }
+        }
+    }
+
+    /// The wooden trough standing on row `y` from `l` to `r`, heaped with the hay left in it.
+    fn draw_trough(&self, c: &mut Cells, (l, r, y): (i32, i32, i32)) {
+        let full = self.grain.len() as f32 / super::TROUGH as f32;
+        for x in l + 2..r - 2 {
+            // Heaped in the middle, thinner toward the ends.
+            let mid = 1.0 - ((x - (l + r) / 2) as f32 / ((r - l) as f32 / 2.0)).abs().powi(2);
+            let heap = (full * 4.0 * mid + noise(x, 5) * full * 1.6).ceil() as i32;
+            for i in 0..heap {
+                let n = noise(x, i + 20);
+                c.set(x, y - 6 - i, if n < 0.3 { 0xB8_9A3A } else if n > 0.75 { 0xF2_DC78 } else { 0xDC_BC52 });
+            }
+        }
+        c.fill(l, y - 6, r - l, 5, LINE, 1.0);
+        c.fill(l + 1, y - 5, r - l - 2, 3, WOOD, 1.0);
+        c.fill(l + 1, y - 5, r - l - 2, 1, 0xD8_A468, 1.0);
+        c.fill(l + 1, y - 3, r - l - 2, 1, dim(WOOD, 0.82), 1.0);
+        for x in [l + 3, r - 6] {
+            c.fill(x, y - 2, 3, 3, WOOD_DARK, 1.0);
+        }
+        for x in (l + 9..r - 6).step_by(10) {
+            c.fill(x, y - 5, 1, 3, WOOD_DARK, 1.0);
+        }
+    }
+
     /// Fence, coop or barn, ground and pond or mud.
     fn backdrop(&self, w: i32, h: i32, night: bool) -> Cells {
         let mut c = Cells::new(w, h);
@@ -257,45 +327,23 @@ impl Farm {
             c.set(x + 1, y, 0x7A_6A3A);
             c.set(x, y - 1, 0xF0_F0E8);
         }
-        for &(x, y) in &self.grain {
+        for &(x, y) in self.grain.iter().filter(|_| !self.herd) {
             let (x, y) = (x as i32, y as i32);
-            if self.herd {
-                // A tuft of cut grass.
-                for (dx, dy, col) in [(-1, 0, 0x3F_8A3A), (0, 0, 0x56_A848), (1, 0, 0x3F_8A3A), (-1, -1, 0x7C_C85A), (1, -1, 0x9A_D870), (0, -2, 0x7C_C85A)] {
-                    c.set(x + dx, y + dy, col);
-                }
-            } else {
-                c.set(x, y, if noise(x, y) > 0.5 { 0xF2_C94C } else { 0xE0_A23D });
-            }
+            c.set(x, y, if noise(x, y) > 0.5 { 0xF2_C94C } else { 0xE0_A23D });
         }
-        for e in &self.eggs {
-            let k = &KINDS[e.kind];
-            let (shell, ew) = k.egg;
-            let (x, y) = (e.x.round() as i32 - ew / 2, e.y.round() as i32);
-            if k.goods == Goods::Milk {
-                // A pail with milk in it.
-                c.fill(x - 1, y - ew, ew + 2, ew + 1, LINE, 1.0);
-                c.fill(x, y - ew + 1, ew, ew - 1, shell, 1.0);
-                c.fill(x, y - ew, ew, 1, 0xFFFFFF, 1.0);
-                continue;
-            }
-            let eh = if k.goods == Goods::Egg { ew + 1 } else { ew };
-            for j in 0..eh {
-                let inset = if j == 0 { 1 } else { 0 };
-                for i in inset..ew - inset {
-                    let col = if i == 0 && j == 1 { 0xFFFFFF } else if k.id == "quail" && noise(x + i, j) > 0.6 { 0x6A_5040 } else { shell };
-                    c.set(x + i, y - eh + 1 + j, col);
-                }
-            }
-            if e.fertile && e.age > super::HATCH_TIME * 0.8 {
-                c.set(x + ew / 2, y - eh / 2, LINE);
-            }
-        }
+        self.draw_goods(&mut c, false);
         let dance = self.dancing().map(|d| (d, self.dance_strength()));
         let mut order: Vec<usize> = (0..self.birds.len()).filter(|&i| self.birds[i].doing != Doing::Sleep && self.birds[i].out.is_none()).collect();
         order.sort_by(|&a, &b| self.birds[a].y.total_cmp(&self.birds[b].y));
+        let trough = self.herd.then(|| self.trough());
+        let mut trough_left = trough;
         for i in order {
             let b = &self.birds[i];
+            // Those behind the trough are hidden by it, those before it are not.
+            if let Some(t) = trough_left.filter(|t| b.y >= t.2 as f32 - 1.0) {
+                self.draw_trough(&mut c, t);
+                trough_left = None;
+            }
             let s = &b.sprite;
             let swim = self.in_pond(b.x, b.y) && !b.dead;
             let mut pose = match b.doing {
@@ -322,6 +370,13 @@ impl Farm {
             } else {
                 s.draw(&mut c, b.x, b.y - lift, b.face, pose, s.h, b.dead, tint);
             }
+        }
+        if let Some(t) = trough_left {
+            self.draw_trough(&mut c, t);
+        }
+        self.draw_goods(&mut c, true);
+        for b in self.birds.iter().filter(|b| b.info().rare() && b.out.is_none() && b.doing != Doing::Sleep && !b.dead) {
+            twinkle(&mut c, b.x, b.y - b.z - b.sprite.h as f32 * 0.6, b.sprite.w as f32 * 0.5, self.t);
         }
         if self.night && self.birds.iter().any(|b| b.doing == Doing::Sleep) {
             let (_, right, _) = self.coop();

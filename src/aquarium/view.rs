@@ -296,3 +296,28 @@ impl Tank {
         self.cells = c;
     }
 }
+
+/// A round drop of water filling the whole of `c`, see-through, with a shine.
+pub(super) fn water_bubble(c: &mut Cells) {
+    let r = c.w as f32 / 2.0;
+    for y in 0..c.h {
+        for x in 0..c.w {
+            let (dx, dy) = (x as f32 + 0.5 - r, y as f32 + 0.5 - r);
+            let d = dx.hypot(dy);
+            if d > r {
+                continue;
+            }
+            if d > r - 1.2 {
+                c.blend(x, y, 0xDFF6FF, 0.85);
+            } else if d > r - 2.6 {
+                c.blend(x, y, 0x8FD4F2, 0.6);
+            } else {
+                c.blend(x, y, 0x6CC0EA, 0.34);
+            }
+            // The light falls on it from the top left.
+            if (r * 0.68..r * 0.8).contains(&d) && dx < -r * 0.2 && dy < -r * 0.2 {
+                c.blend(x, y, 0xFFFFFF, 0.8);
+            }
+        }
+    }
+}

@@ -91,7 +91,12 @@ const NAMES: [&str; 28] = [
 /// Seconds a fish woken in the dark stays up.
 const GROGGY: f32 = 15.0;
 
-/// A fish lying on the desktop.
+/// Cells across the bubble of water a fish lives in outside the tank.
+fn bubble_cells(s: &Sprite) -> i32 {
+    (s.w as f32).hypot(s.h as f32).ceil() as i32 + 6
+}
+
+/// A fish out of the tank, on the desktop.
 struct Out {
     /// Seconds of life left out of the water.
     left: f32,
@@ -106,6 +111,8 @@ struct Out {
     win: Option<PetWindow>,
     /// Being carried by the cursor.
     grab: Option<(f32, f32)>,
+    /// Where the user put it. It stays there, in a bubble of water unless it breathes air.
+    home: Option<(f32, f32)>,
     /// What its window shows now.
     shown: u64,
 }
@@ -211,6 +218,9 @@ impl Fish {
             return format!("{who}, đã chết");
         }
         if let Some(o) = &self.out {
+            if o.home.is_some() && !self.info().amphibious() {
+                return format!("{who}, đang bơi trong bong bóng nước ngoài bể");
+            }
             if self.info().amphibious() {
                 return format!("{who}, đang dạo bên ngoài");
             }
@@ -258,6 +268,8 @@ enum Drag {
     /// Sweeping with the net; the index of the fish in it once caught.
     Net(Option<usize>),
     Sponge,
+    /// A press on fish `i` in the water, which lifts it out once the mouse moves.
+    Fish { i: usize, from: (f32, f32), moved: bool },
 }
 
 #[derive(PartialEq, Eq, Debug)]
@@ -461,7 +473,7 @@ impl Tank {
                 f.hunger,
                 f.health,
                 f.dead as u8,
-                f.out.as_ref().map(|o| format!("{:.0}", o.left)).unwrap_or_default(),
+                f.out.as_ref().map(|o| format!("{:.0}{}", o.left, o.home.map_or(String::new(), |h| format!("@{:.0}@{:.0}", h.0, h.1)))).unwrap_or_default(),
                 f.age
             );
         }
@@ -512,7 +524,11 @@ impl Tank {
                     if let Some(a) = p.get(8).and_then(|a| a.parse::<f32>().ok()).filter(|a| a.is_finite()) {
                         f.age = a.max(0.0);
                     }
-                    f.out = (!p[7].is_empty()).then(|| Out { left: number(p[7], OUT_LIFE, OUT_LIFE), x: None, y: 0.0, vx: 0.0, vy: 0.0, hop: 1.0, landed: false, win: None, grab: None, shown: 0 });
+                    let mut out = p[7].split('@');
+                    let left = number(out.next().unwrap_or(""), OUT_LIFE, OUT_LIFE);
+                    let mut at = || out.next()?.parse::<f32>().ok().filter(|v| v.is_finite());
+                    let home = at().zip(at());
+                    f.out = (!p[7].is_empty()).then(|| Out { left, x: home.map(|h| h.0), y: home.map_or(0.0, |h| h.1), vx: 0.0, vy: 0.0, hop: 1.0, landed: home.is_some(), win: None, grab: None, home, shown: 0 });
                     t.fish.push(f);
                     t.scatter(t.fish.len() - 1);
                 }
@@ -768,7 +784,7 @@ impl Tank {
     }
 
     fn take_out(&mut self, i: usize, at: (f32, f32), v: (f32, f32)) {
-        self.fish[i].out = Some(Out { left: OUT_LIFE, x: Some(at.0), y: at.1, vx: v.0, vy: v.1, hop: 0.6, landed: false, win: None, grab: None, shown: 0 });
+        self.fish[i].out = Some(Out { left: OUT_LIFE, x: Some(at.0), y: at.1, vx: v.0, vy: v.1, hop: 0.6, landed: false, win: None, grab: None, home: None, shown: 0 });
     }
 
     /// Puts fish `i` back in the water under screen point `at`.
@@ -1002,6 +1018,10 @@ impl Tank {
         }
         self.food.truncate(80);
         self.sounds.push(Sfx::Drop);
+        // Those put outside get their share where they are.
+        for f in self.fish.iter_mut().filter(|f| !f.dead && f.out.as_ref().is_some_and(|o| o.home.is_some())) {
+            f.hunger = (f.hunger - 35.0).max(0.0);
+        }
     }
 
     /// A knock on the glass at cell (`x`, `y`): fish nearby dart away, a puffer blows itself up.
@@ -1155,12 +1175,16 @@ impl Tank {
         if self.fish.iter().any(|f| f.out.as_ref().is_some_and(|o| o.vx != 0.0)) {
             return 1.0 / 30.0;
         }
+        if away < 120.0 && self.fish.iter().any(|f| !f.dead && f.out.as_ref().is_some_and(|o| o.home.is_some())) {
+            return 1.0 / 20.0;
+        }
         1.0 / self.fps(away)
     }
 
     /// Fish on the desktop: falling, flopping about, carried, running out of time.
     fn move_out(&mut self, dt: f32, cursor: (f32, f32), area_at: &dyn Fn(f32, f32) -> RECT) {
-        let (k, ps) = (self.k, self.ps);
+        let (k, ps, t) = (self.k, self.ps, self.t);
+        let hop = self.dancing().map_or(0.0, |d| (d * std::f32::consts::PI).sin().abs() * 5.0 * self.dance_strength());
         let beside = self.to_screen(self.cells.w as f32 * if self.right_side { -0.15 } else { 1.15 }, self.cells.h as f32 * 0.5);
         for f in &mut self.fish {
             let old = f.old();
@@ -1175,10 +1199,27 @@ impl Tank {
             let area = area_at(x, o.y);
             let half = f.sprite.h as f32 * ps as f32 / 2.0;
             let floor = area.bottom as f32 - half + ps as f32;
+            let bubble = o.home.is_some() && !f.dead && !KINDS[f.kind].amphibious();
+            // It stands where it was put, on the floor or in mid-screen.
+            let floor = match o.home {
+                Some(h) if !f.dead => h.1.clamp(area.top as f32 + half, floor.max(area.top as f32 + half)),
+                _ => floor,
+            };
             if let Some(g) = o.grab {
                 x = cursor.0 + g.0;
                 o.y = cursor.1 + g.1;
                 o.landed = false;
+            } else if let (true, Some(h)) = (bubble, o.home) {
+                // Swims round lazily in its bubble, which drifts a little and hops to music.
+                let r = bubble_cells(&f.sprite) as f32 * ps as f32 / 2.0;
+                let fit = |v: f32, lo: i32, hi: i32| v.clamp(lo as f32 + r, (hi as f32 - r).max(lo as f32 + r));
+                let i = h.0 * 0.01;
+                x = fit(h.0 + (t * 0.5 + i).sin() * 5.0 * ps as f32, area.left, area.right);
+                o.y = fit(h.1 + ((t * 0.8 + i).sin() * 2.5 - hop) * ps as f32, area.top, area.bottom);
+                o.landed = true;
+                f.phase = (f.phase + dt * 4.0) % std::f32::consts::TAU;
+                f.face = if (t * 0.5 + i).cos() >= 0.0 { 1.0 } else { -1.0 };
+                f.turn = f.face;
             } else if !o.landed {
                 o.vy += 1500.0 * k * dt;
                 x += o.vx * dt;
@@ -1227,7 +1268,9 @@ impl Tank {
                 }
             }
             o.x = Some(x);
-            let dry = !f.dead && !KINDS[f.kind].amphibious();
+            // Carried, it waits in its bubble too.
+            let bubble = !f.dead && !KINDS[f.kind].amphibious() && (bubble || o.grab.is_some());
+            let dry = !f.dead && !bubble && !KINDS[f.kind].amphibious();
             let walking = !f.dead && !dry && o.landed && o.vx != 0.0;
             if walking {
                 f.phase = (f.phase + dt * 9.0) % std::f32::consts::TAU;
@@ -1242,20 +1285,25 @@ impl Tank {
                     f.phase = (f.phase + dt * 16.0) % std::f32::consts::TAU;
                 }
             }
-            let beat = if f.dead || (!dry && !walking) { 0 } else { (f.phase * 1.3) as u64 };
-            let shown = 1 + beat + 10 * o.left.max(0.0) as u64 + 10_000 * (f.face > 0.0) as u64 + 100_000 * f.dead as u64;
+            let beat = if f.dead || (!dry && !walking && !bubble) { 0 } else { (f.phase * 1.3) as u64 };
+            let shown = 1 + beat + 10 * o.left.max(0.0) as u64 + 10_000 * (f.face > 0.0) as u64 + 100_000 * f.dead as u64 + 1_000_000 * bubble as u64;
             if o.win.is_none() {
                 o.win = Some(PetWindow::create(WinKind::Pet));
                 o.shown = 0;
                 self.restack = true;
             }
             let Some(win) = &mut o.win else { continue };
-            let (w, h) = (f.sprite.w + 4, f.sprite.h + 8);
+            let round = bubble_cells(&f.sprite);
+            let (w, h) = if bubble { (round, round) } else { (f.sprite.w + 4, f.sprite.h + 8) };
+            let mid = if bubble { round as f32 / 2.0 } else { 6.0 + f.sprite.h as f32 / 2.0 };
             if o.shown != shown {
                 o.shown = shown;
                 let mut c = Cells::new(w, h);
-                let (wag, gray) = if f.dead { (0.0, 0.6) } else { (if dry { 2.5 } else { 0.4 }, if old { 0.3 } else { 0.0 }) };
-                let cy = 6.0 + f.sprite.h as f32 / 2.0;
+                let (wag, gray) = if f.dead { (0.0, 0.6) } else { (if dry { 2.5 } else if bubble { 1.0 } else { 0.4 }, if old { 0.3 } else { 0.0 }) };
+                let cy = mid;
+                if bubble {
+                    view::water_bubble(&mut c);
+                }
                 if walking {
                     f.sprite.draw_walking(&mut c, w as f32 / 2.0, cy, f.face, f.phase, wag, (0x8A8F98, gray));
                 } else {
@@ -1270,7 +1318,7 @@ impl Tank {
                 }
                 c.paint(win, ps);
             }
-            win.present((x - (w * ps) as f32 / 2.0) as i32, (o.y - half - (6 * ps) as f32) as i32);
+            win.present((x - (w * ps) as f32 / 2.0) as i32, (o.y - mid * ps as f32) as i32);
         }
     }
 
@@ -1365,11 +1413,13 @@ impl Tank {
         if let Some(i) = self.out_fish(hwnd) {
             match kind {
                 EvKind::LDown => {
-                    if let Some(o) = &mut self.fish[i].out {
-                        o.grab = Some((o.x.unwrap_or(c.0) - c.0, o.y - c.1));
-                    }
+                    self.drag = Drag::Fish { i, from: c, moved: false };
                 }
-                EvKind::LUp | EvKind::CaptureLost => self.let_go(i),
+                EvKind::Move => self.pull(c),
+                EvKind::LUp | EvKind::CaptureLost => {
+                    self.drag = Drag::None;
+                    self.let_go();
+                }
                 EvKind::RUp => return Ui::Open(Tank::fish_level(i)),
                 _ => {}
             }
@@ -1381,14 +1431,16 @@ impl Tank {
                 return Ui::Open(self.fish_at(x, y).map_or(LEVEL0, Tank::fish_level));
             }
             EvKind::LDown => {
-                let o = self.pos.unwrap_or((0, 0));
+                let (o, at) = (self.pos.unwrap_or((0, 0)), self.to_cell(c));
                 self.drag = match self.tool {
                     Tool::Net => Drag::Net(None),
                     Tool::Sponge => Drag::Sponge,
+                    Tool::None if self.fish_at(at.0, at.1).is_some() => Drag::Fish { i: self.fish_at(at.0, at.1).unwrap_or(0), from: c, moved: false },
                     Tool::None => Drag::Tank { off: (c.0 as i32 - o.0, c.1 as i32 - o.1), from: c, moved: false },
                 };
             }
             EvKind::Move => {
+                self.pull(c);
                 if let Drag::Tank { off, from, moved } = &mut self.drag {
                     *moved |= (c.0 - from.0).abs() + (c.1 - from.1).abs() > 8.0;
                     if *moved {
@@ -1405,13 +1457,13 @@ impl Tank {
                     self.frame_t = 0.0;
                     self.changed = true;
                 }
-                Drag::Tank { .. } if kind == EvKind::LUp => {
+                Drag::Tank { .. } | Drag::Fish { moved: false, .. } if kind == EvKind::LUp => {
                     let (x, y) = self.to_cell(c);
                     if !self.take_pearl(x, y) {
                         self.tap(x, y);
                     }
                 }
-                Drag::Net(Some(i)) => self.let_go(i),
+                Drag::Net(Some(_)) | Drag::Fish { moved: true, .. } => self.let_go(),
                 _ => {}
             },
             _ => {}
@@ -1419,19 +1471,41 @@ impl Tank {
         Ui::None
     }
 
-    /// A carried fish is let go: back in the tank, or dropped where it is. A dead one let go
-    /// outside is taken away.
-    fn let_go(&mut self, i: usize) {
-        let Some(o) = self.fish.get_mut(i).and_then(|f| f.out.as_mut()) else { return };
-        if o.grab.take().is_none() {
+    /// The mouse moved to `c` with a fish pressed: past a few pixels the fish comes along.
+    fn pull(&mut self, c: (f32, f32)) {
+        let Drag::Fish { i, from, moved: false } = self.drag else { return };
+        if (c.0 - from.0).abs() + (c.1 - from.1).abs() <= 8.0 || i >= self.fish.len() {
             return;
         }
+        self.drag = Drag::Fish { i, from, moved: true };
+        if self.fish[i].out.is_none() {
+            let (x, y) = (self.fish[i].x, self.fish[i].y);
+            let at = self.to_screen(x, y);
+            self.take_out(i, at, (0.0, 0.0));
+            self.sounds.push(Sfx::Splash);
+            self.splash(x, 6);
+        }
+        if let Some(o) = &mut self.fish[i].out {
+            o.grab = Some((o.x.unwrap_or(from.0) - from.0, o.y - from.1));
+        }
+    }
+
+    /// The carried fish is let go: back in the tank, or it stays where it was put. A dead one let
+    /// go outside is taken away.
+    fn let_go(&mut self) {
+        let Some(i) = self.fish.iter().position(|f| f.out.as_ref().is_some_and(|o| o.grab.is_some())) else { return };
+        let Some(o) = &mut self.fish[i].out else { return };
+        o.grab = None;
         (o.vx, o.vy) = (0.0, 0.0);
         let at = (o.x.unwrap_or(0.0), o.y);
         if self.over(at) {
             self.put_in(i, at);
         } else if self.fish[i].dead {
             self.fish.remove(i);
+        } else if let Some(o) = &mut self.fish[i].out {
+            o.home = Some(at);
+            o.landed = true;
+            o.left = OUT_LIFE;
         }
         self.changed = true;
     }
@@ -1441,13 +1515,20 @@ impl Tank {
         self.fish.iter().rposition(|f| f.out.is_none() && (f.x - x).abs() < f.sprite.w as f32 / 2.0 && (f.y - y).abs() < f.sprite.h as f32 / 2.0)
     }
 
-    /// What the strips of `level` lie around: a fish on the desktop, else the tank.
+    /// What the strips of `level` lie around: the fish it is about, else the tank.
     pub fn anchor(&self, level: u32) -> RECT {
-        let out = self.fish.get(level.wrapping_sub(Tank::fish_level(0)) as usize).and_then(|f| f.out.as_ref()?.win.as_ref());
-        match out {
-            Some(w) => w.rect(),
-            None => {
-                let (x, y) = self.pos.unwrap_or_default();
+        let fish = self.fish.get(level.wrapping_sub(Tank::fish_level(0)) as usize);
+        let (x, y) = self.pos.unwrap_or_default();
+        match fish {
+            Some(f) if f.out.is_none() => {
+                let ps = self.ps as f32;
+                let (cx, cy, w, h) = (x as f32 + f.x * ps, y as f32 + f.y * ps, f.sprite.w as f32 * ps / 2.0, f.sprite.h as f32 * ps / 2.0);
+                RECT { left: (cx - w) as i32, top: (cy - h) as i32, right: (cx + w) as i32, bottom: (cy + h) as i32 }
+            }
+            _ => {
+                if let Some(w) = fish.and_then(|f| f.out.as_ref()?.win.as_ref()) {
+                    return w.rect();
+                }
                 RECT { left: x, top: y, right: x + self.cells.w * self.ps, bottom: y + self.cells.h * self.ps }
             }
         }
@@ -1720,13 +1801,75 @@ mod tests {
         let at = t.to_screen(60.0, 40.0);
         t.fish[0].out.as_mut().unwrap().x = Some(at.0);
         t.fish[0].out.as_mut().unwrap().y = at.1;
-        t.let_go(0);
+        t.let_go();
         assert!(t.fish[0].out.is_none());
         t.fish[1].out.as_mut().unwrap().left = 0.0001;
         t.move_out(0.1, (0.0, 0.0), &|_, _| AREA);
         assert!(t.fish[1].dead && !t.fish[0].dead);
         t.command(BURY, &mut 0);
         assert_eq!(t.fish.len(), 1);
+    }
+
+    #[test]
+    fn a_fish_dragged_out_lives_where_it_is_put() {
+        let mut t = tank(&["goldfish", "turtle"]);
+        t.pos = Some(t.inside((AREA.right, AREA.bottom), AREA));
+        for (i, put) in [(0, (500.0, 300.0)), (1, (800.0, 400.0))] {
+            let from = t.to_screen(t.fish[i].x, t.fish[i].y);
+            t.drag = Drag::Fish { i, from, moved: false };
+            t.pull((from.0 + 3.0, from.1));
+            assert!(t.fish[i].out.is_none(), "a click takes nothing out");
+            t.pull((from.0 + 30.0, from.1));
+            let o = t.fish[i].out.as_mut().unwrap();
+            assert!(o.grab.is_some());
+            (o.x, o.y) = (Some(put.0), put.1);
+            t.drag = Drag::None;
+            t.let_go();
+        }
+        t.fish[0].hunger = 80.0;
+        for _ in 0..8000 {
+            t.t += 0.05;
+            t.move_out(0.05, (0.0, 0.0), &|_, _| AREA);
+        }
+        let o = t.fish[0].out.as_ref().unwrap();
+        assert!(!t.fish[0].dead && (o.x.unwrap() - 500.0).abs() < 30.0 && (o.y - 300.0).abs() < 30.0, "lives on in its bubble");
+        assert_eq!(t.fish[1].out.as_ref().unwrap().y, 400.0, "walks where it was put, does not fall");
+        t.feed();
+        assert!(t.fish[0].hunger < 50.0);
+        let back = Tank::parse(&t.to_text());
+        assert_eq!(back.fish[0].out.as_ref().unwrap().home, Some((500.0, 300.0)));
+        assert_eq!(back.fish[1].out.as_ref().unwrap().y, 400.0);
+    }
+
+    /// Draws fish in their bubbles: `MPETS_PREVIEW=dir cargo test bubble_fish -- --ignored`
+    #[test]
+    #[ignore]
+    fn bubble_fish() {
+        let dir = std::env::var("MPETS_PREVIEW").expect("MPETS_PREVIEW");
+        let mut x = 0;
+        let mut img = image::RgbaImage::from_pixel(1200, 330, image::Rgba([120, 150, 130, 255]));
+        for id in ["guppy", "goldfish", "betta", "koi", "jellyfish"] {
+            let Some(k) = fish::kind_index(id) else { continue };
+            let s = Fish::new(k, 0, String::new(), 1.0).sprite;
+            let n = bubble_cells(&s);
+            let mut c = Cells::new(n, n);
+            view::water_bubble(&mut c);
+            s.draw(&mut c, n as f32 / 2.0, n as f32 / 2.0, 1.0, 1.0, 1.0, false, (0, 0.0));
+            for py in 0..(n * 4).min(330) {
+                for px in 0..n * 4 {
+                    let p = c.get(px / 4, py / 4);
+                    let a = p >> 24;
+                    if x + px < 1200 {
+                        let d = img.get_pixel_mut((x + px) as u32, py as u32);
+                        for (j, sh) in [16, 8, 0].into_iter().enumerate() {
+                            d[j] = (((p >> sh) & 0xFF) + d[j] as u32 * (255 - a) / 255).min(255) as u8;
+                        }
+                    }
+                }
+            }
+            x += n * 4 + 10;
+        }
+        img.save(format!("{dir}/bubble_fish.png")).unwrap();
     }
 
     #[test]

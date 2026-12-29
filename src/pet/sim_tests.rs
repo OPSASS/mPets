@@ -1706,6 +1706,47 @@ fn a_pet_goes_to_see_the_animals_and_comes_back_to_itself() {
 }
 
 #[test]
+fn a_pet_rides_leads_and_carries_an_animal_for_a_while() {
+    for human in [false, true] {
+        for roam in [false, true] {
+            for what in [Visiting::Ride, Visiting::Walk, Visiting::Catch] {
+                for put in [false, true] {
+                    let mut s = Sim::new(human);
+                    s.pet.roam = roam;
+                    let (x, y) = (s.pet.x + 300.0, s.pet.y);
+                    s.pet.buddy = Some(yard_animal(x, y));
+                    if put {
+                        s.pet.begin_there(what, what == Visiting::Ride, &mut s.props, &mut s.mis);
+                    } else {
+                        s.pet.start_social(Social::Visit(what), &mut s.props, &mut s.mis);
+                    }
+                    let (mut busy, mut t, mut path) = (0.0, 0.0, 0.0);
+                    while t < 90.0 && s.pet.social().is_some() {
+                        s.pet.buddy = Some(yard_animal(x, y));
+                        let from = s.pet.x;
+                        if s.pet.astride() {
+                            s.pet.sit_on(x, y - 60.0, 1.0);
+                            assert!(matches!(s.pet.key(), Key::Dangle0 | Key::Dangle1));
+                        }
+                        s.pet.update(0.05, &s.inp, &s.world, &mut s.props, &mut s.mis, &mut s.rng);
+                        let with_it = if what == Visiting::Catch { s.pet.carrying_animal() } else { s.pet.visit_there() };
+                        if with_it {
+                            busy += 0.05;
+                            path += (s.pet.x - from).abs();
+                        }
+                        t += 0.05;
+                    }
+                    let case = format!("{what:?} human {human} roam {roam} put {put}");
+                    assert!(s.pet.social().is_none(), "{case}: comes to an end");
+                    assert!(busy > 12.0, "{case}: {busy}");
+                    assert!(what == Visiting::Ride || path > 100.0, "{case}: walks about with it, {path}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn stroked_a_lot_the_pet_falls_down_laughing() {
     for human in [false, true] {
         let mut s = Sim::new(human);

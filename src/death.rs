@@ -92,7 +92,13 @@ impl App {
         let world = &self.world;
         let area_at = |x: f32, y: f32| world.monitor_at(x as i32, y as i32).map_or_else(win::work_area, |m| m.work);
         self.tank.tick(dt, cursor, &area_at, idle);
+        if self.bubble.is_none() {
+            self.told = None;
+        }
         for f in &mut self.farms {
+            if let Some(level) = self.told {
+                f.stay(level);
+            }
             f.tick(dt, cursor, &area_at, idle);
         }
         self.graves.tick(dt, cursor, &area_at);
@@ -176,14 +182,17 @@ impl App {
         self.bubble = None;
         self.sync_keeper();
         let Some(f) = self.farms.iter().find(|f| f.is_level(level)) else { return };
-        let thing = f.anchor();
+        // About one animal they lie over its head, wherever it is; it stands still meanwhile.
+        let about = f.animal_rect(level);
+        let thing = about.unwrap_or_else(|| f.anchor());
         let area = self.world.monitor_at((thing.left + thing.right) / 2, (thing.top + thing.bottom) / 2).map_or_else(win::work_area, |m| m.work);
         self.bubble = Some(BubbleMenu::open_dock(f.panel(level, self.pet.needs.coins), thing, area, self.win.dpi_scale()));
+        self.told = about.map(|_| level);
     }
 
     /// Asks for a name for the fish or bird just bought, with a suggested one filled in.
     fn name_bubble(&mut self) {
-        let new = self.farms.iter().find_map(|f| f.bought.as_ref().map(|n| (f.anchor(), n.clone())));
+        let new = self.farms.iter().find_map(|f| f.bought.as_ref().map(|n| (f.level_of(n).and_then(|l| f.animal_rect(l)).unwrap_or_else(|| f.anchor()), n.clone())));
         let (thing, name) = match (new, &self.tank.bought) {
             (Some(new), _) => new,
             (None, Some(n)) => (self.tank.anchor(aquarium::LEVEL0), n.clone()),

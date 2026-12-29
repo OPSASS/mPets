@@ -214,7 +214,20 @@ pub enum Visiting {
     Chase,
     /// Feeds them all and cleans up.
     Tend,
+    /// Climbs on its back and is carried about.
+    Ride,
+    /// Leads it about on a lead.
+    Walk,
+    /// Runs it down and carries it about for a while.
+    Catch,
 }
+
+/// Seconds of a ride or a walk, of running after an animal to catch it (it tires and stops for the
+/// last `VISIT_TIRED`), and of carrying it.
+const VISIT_LONG: f32 = 35.0;
+const VISIT_RUN: f32 = 11.0;
+const VISIT_TIRED: f32 = 7.5;
+const VISIT_CARRY: f32 = 16.0;
 
 /// Seconds a pet runs after an animal.
 const VISIT_CHASE: f32 = 6.0;
@@ -584,6 +597,8 @@ pub struct Pet {
     corner_hunt: bool,
     /// How it sits in `Mode::Sit` (one of `SIT_STYLES`): upright, or a relaxed sit.
     sit_style: Key,
+    /// Seconds it stands still during a stroll with an animal.
+    pause_t: f32,
     steal_cd: f32,
     hunt_after_alert: bool,
     swat_moving: bool,
@@ -845,6 +860,7 @@ impl Pet {
             corner_chill: false,
             corner_hunt: false,
             sit_style: Key::Sit,
+            pause_t: 0.0,
             steal_cd: 30.0,
             hunt_after_alert: false,
             swat_moving: false,
@@ -1667,6 +1683,9 @@ impl Pet {
         if let (Activity::Dance, Mode::Act, Some(k)) = (self.activity, self.mode, self.dance_key) {
             return k;
         }
+        if self.astride() {
+            return DANGLE[(self.anim * 2.2) as usize % 2];
+        }
         let blink = self.blink < 0.15;
         let walk = WALK[(self.anim * 7.0 * self.pace.min(1.4)) as usize % 4];
         let run = RUN[(self.anim * 9.0) as usize % 2];
@@ -2061,6 +2080,11 @@ impl Pet {
         if self.mode != m {
             self.set_mode(m, 0.0);
         }
+    }
+
+    /// Thrown rather than put down.
+    pub fn flung(&self) -> bool {
+        self.mode == Mode::Air && self.vx.hypot(self.vy) > 400.0
     }
 
     fn fall(&mut self, vx: f32, vy: f32) {
@@ -4180,6 +4204,74 @@ impl Pet {
         matches!(self.social(), Some(Social::Visit(_))) && self.phase > 0
     }
 
+    fn visiting(&self) -> Option<Visiting> {
+        match self.social() {
+            Some(Social::Visit(v)) => Some(v),
+            _ => None,
+        }
+    }
+
+    /// Sitting on an animal's back.
+    pub fn astride(&self) -> bool {
+        self.visiting() == Some(Visiting::Ride) && self.phase > 0 && !matches!(self.mode, Mode::Drag | Mode::Air)
+    }
+
+    /// Has the animal it ran after in its hands or mouth.
+    pub fn carrying_animal(&self) -> bool {
+        self.visiting() == Some(Visiting::Catch) && self.phase > 1
+    }
+
+    /// The animal it runs after is worn out and lets itself be caught.
+    pub fn catching(&self) -> bool {
+        self.visiting() == Some(Visiting::Catch) && self.phase == 1 && self.phase_t < VISIT_TIRED
+    }
+
+    /// Where it holds an animal: in a person's arms, else in the mouth.
+    pub fn arms(&self) -> (f32, f32) {
+        if self.human { (self.x + self.facing * self.half_w * 0.6, self.y - self.body_h * 0.4) } else { self.mouth() }
+    }
+
+    /// Put on an animal by the mouse: starts right with it, on its ledge or, when it `climbs`,
+    /// wherever that is on the screen.
+    pub fn begin_there(&mut self, what: Visiting, climbs: bool, props: &mut Props, mis: &mut Mischief) {
+        if climbs {
+            self.roam = true;
+            self.roam_ground();
+        }
+        self.set_mode(Mode::Idle, 0.0);
+        self.start_social(Social::Visit(what), props, mis);
+        (self.phase, self.phase_t) = if what == Visiting::Catch { (2, VISIT_CARRY) } else { (1, VISIT_LONG) };
+        self.stroll_to = (self.x, self.y);
+        self.sfx(Sfx::Happy);
+    }
+
+    /// Carried by an animal: sits at (`x`, `y`) facing `face`.
+    pub fn sit_on(&mut self, x: f32, y: f32, face: f32) {
+        (self.x, self.y, self.facing) = (x, y, face);
+        self.path = None;
+        self.roam_yaw = None;
+    }
+
+    /// Strolls about, standing still for a while between two walks.
+    fn amble(&mut self, dt: f32, world: &World, rng: &mut Rng) {
+        if self.sub == 0 {
+            let (x, y) = self.stroll_to;
+            if self.step_to(x, y, self.walk_speed() * 0.9, dt, world, rng) {
+                self.sub = 1;
+                self.pause_t = rng.range(1.0, 2.5);
+                self.hearts(1, rng);
+            }
+        } else {
+            self.roam_yaw = None;
+            self.ensure(Mode::Idle);
+            self.pause_t -= dt;
+            if self.pause_t <= 0.0 {
+                self.sub = 0;
+                self.stroll_to = self.stroll_target(rng);
+            }
+        }
+    }
+
     /// Goes up to the animal (or the front of its yard) and strokes it, runs after it or feeds
     /// everyone; the app moves the animals along.
     #[allow(clippy::too_many_arguments)]
@@ -4204,9 +4296,10 @@ impl Pet {
             let to = (b.x + side * gap).clamp(l, r.max(l));
             let ty = if self.roam { b.y.max(self.roam_area[1] + self.body_h) } else { self.y };
             let far = (to - self.x).abs() > 260.0;
-            let speed = if what == Visiting::Chase || far { self.run_speed() * 0.6 } else { self.walk_speed() * 1.2 };
+            let runs = matches!(what, Visiting::Chase | Visiting::Catch);
+            let speed = if runs || far { self.run_speed() * 0.6 } else { self.walk_speed() * 1.2 };
             let near = (to - self.x).hypot(ty - self.y);
-            if near > 8.0 && !(what == Visiting::Chase && near < 60.0) {
+            if near > 8.0 && !(runs && near < 60.0) {
                 let _ = self.step_to(to, ty, speed, dt, world, rng);
                 return;
             }
@@ -4215,19 +4308,27 @@ impl Pet {
                 self.facing = dx.signum();
             }
             self.phase = 1;
-            self.phase_t = VISIT_CHASE;
+            self.phase_t = match what {
+                Visiting::Ride | Visiting::Walk => VISIT_LONG,
+                Visiting::Catch => VISIT_RUN,
+                _ => VISIT_CHASE,
+            };
             match what {
                 Visiting::Pat => {
                     self.play(if self.human { STROKE } else { SNIFF }, false, 0.0);
                     self.sfx(if self.human { Sfx::Happy } else { Sfx::Meow });
                     self.hearts(1, rng);
                 }
-                Visiting::Chase => self.sfx(Sfx::Play),
+                Visiting::Chase | Visiting::Catch => self.sfx(Sfx::Play),
+                Visiting::Ride | Visiting::Walk => {
+                    self.sfx(Sfx::Happy);
+                    self.stroll_to = self.stroll_target(rng);
+                }
                 Visiting::Tend => self.play(SCATTER, false, 0.0),
             }
             return;
         }
-        let over = if what == Visiting::Chase { self.phase_t <= 0.0 } else { self.act_over() };
+        let over = if !matches!(what, Visiting::Pat | Visiting::Tend) { self.phase_t <= 0.0 } else { self.act_over() };
         if over {
             self.roam_yaw = None;
             self.brain.feel(Feel::Novelty);
@@ -4236,7 +4337,24 @@ impl Pet {
             self.set_mode(Mode::Happy, 1.0);
             return;
         }
-        if what == Visiting::Chase {
+        match what {
+            Visiting::Ride => {
+                self.ensure(Mode::Idle);
+                if rng.chance(dt / 6.0) {
+                    self.hearts(1, rng);
+                }
+            }
+            Visiting::Walk => self.amble(dt, world, rng),
+            Visiting::Catch if self.phase > 1 => self.amble(dt, world, rng),
+            Visiting::Catch if self.catching() && dx.abs() < (self.half_w + b.half_w) * 0.9 && (b.y - self.y).abs() < self.body_h * 0.8 => {
+                (self.phase, self.phase_t, self.sub) = (2, VISIT_CARRY, 1);
+                self.pause_t = 1.5;
+                self.sfx(Sfx::Happy);
+                self.hearts(2, rng);
+            }
+            _ => {}
+        }
+        if what == Visiting::Chase || (what == Visiting::Catch && self.phase == 1) {
             if dx.abs() > (self.half_w + b.half_w) * 0.8 || (self.roam && (b.y - self.y).abs() > self.body_h * 0.5) {
                 let ty = if self.roam { b.y } else { self.y };
                 let _ = self.step_to(b.x, ty, self.run_speed() * 0.45, dt, world, rng);

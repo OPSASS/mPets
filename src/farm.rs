@@ -32,6 +32,10 @@ const ROT_TIME: f32 = 4.0 * HOUR;
 const BIRTH_TIME: f32 = 3.0 * HOUR;
 /// Seconds between two droppings of a grown bird.
 const POOP_TIME: f32 = 25.0 * 60.0;
+/// How often a foal is a unicorn: of two horses, with a unicorn for a parent, and when bought.
+const WONDER: (f32, f32, f32) = (0.12, 0.35, 0.08);
+/// Mouthfuls of hay the trough holds.
+const TROUGH: usize = 40;
 /// Hunger one grain takes away.
 const GRAIN: f32 = 9.0;
 /// Seconds a bird woken at night stays up.
@@ -52,6 +56,10 @@ const SELL0: u32 = 1730;
 const PAT0: u32 = 1800;
 const CHASE0: u32 = 1820;
 const TEND: u32 = 1840;
+/// Ride or walk animal `id` - first (livestock), catch it (poultry).
+const RIDE0: u32 = 1841;
+const WALK0: u32 = RIDE0 + MAX_HERD as u32;
+const CATCH0: u32 = 1841;
 const FIRST: u32 = TOGGLE;
 const LAST: u32 = 1859;
 const HERD_SHIFT: u32 = 200;
@@ -234,6 +242,22 @@ pub enum Errand {
     Pat(String),
     Chase(String),
     Tend,
+    /// Rides on its back.
+    Ride(String),
+    /// Takes it for a walk on a lead.
+    Walk(String),
+    /// Runs it down and carries it about.
+    Catch(String),
+}
+
+impl Errand {
+    /// The animal it is about.
+    pub fn animal(&self) -> Option<&str> {
+        match self {
+            Errand::Pat(n) | Errand::Chase(n) | Errand::Ride(n) | Errand::Walk(n) | Errand::Catch(n) => Some(n),
+            Errand::Tend => None,
+        }
+    }
 }
 
 /// A yard of animals: poultry with a coop and a pond, or livestock with a barn and a mud hole.
@@ -266,11 +290,12 @@ pub struct Farm {
     warned: (bool, bool),
     /// Day of the month the rooster last crowed at dawn.
     crowed: u32,
-    /// Dark, with everyone in bed: it is night and the lamp is off.
+    /// Dark, with everyone in bed: the lamp is off.
     night: bool,
     /// Whether it is night by the user's sleeping hours; None goes by the yard's own clock.
     pub bedtime: Option<bool>,
-    /// It is night outside, and the user put the lamp on.
+    /// It is night outside; the lamp goes off as it falls and on in the morning, and the user
+    /// switches it at any time.
     late: bool,
     lamp: bool,
     ps: i32,
@@ -287,6 +312,8 @@ pub struct Farm {
     /// News for the user, and sounds to play.
     pub notes: Vec<String>,
     pub sounds: Vec<Sfx>,
+    /// The animal the mouse just let go of, and where.
+    pub dropped: Option<(String, (f32, f32))>,
     /// Coins from eggs picked up, not yet handed over.
     pub coins: u32,
     /// New windows were made: the stacking order has to be renewed.
@@ -333,7 +360,7 @@ impl Farm {
             night: false,
             bedtime: None,
             late: false,
-            lamp: false,
+            lamp: true,
             ps: 3,
             k: 1.0,
             t: 0.0,
@@ -347,6 +374,7 @@ impl Farm {
             notes: Vec::new(),
             sounds: Vec::new(),
             coins: 0,
+            dropped: None,
             restack: false,
             changed: false,
         };
@@ -385,13 +413,16 @@ impl Farm {
     fn to_text(&self) -> String {
         let spots = |v: &[(f32, f32)]| v.iter().map(|p| format!("{:.0}:{:.0}", p.0, p.1)).collect::<Vec<_>>().join(",");
         let mut s = format!(
-            "on={}\ndoor={}\nsize={}\npos={}\ncrowed={}\npoop={}\n",
+            "on={}\ndoor={}\nsize={}\npos={}\ncrowed={}\npoop={}\nhay={}\nlate={}\nlamp={}\n",
             self.on as u8,
             self.door_open as u8,
             self.size,
             self.pos.map_or(String::new(), |p| format!("{},{}", p.0, p.1)),
             self.crowed,
             spots(&self.poop),
+            if self.herd { self.grain.len() } else { 0 },
+            self.late as u8,
+            self.lamp as u8,
         );
         for b in &self.birds {
             s += &format!(
@@ -416,6 +447,7 @@ impl Farm {
 
     fn parse(herd: bool, text: &str) -> Farm {
         let mut f = Farm::empty(herd);
+        let mut hay = 0;
         for line in text.lines() {
             let Some((k, v)) = line.split_once('=') else { continue };
             match k {
@@ -423,6 +455,9 @@ impl Farm {
                 "door" => f.door_open = v == "1",
                 "size" => f.set_size(v.parse().unwrap_or(1)),
                 "pos" => f.pos = v.split_once(',').and_then(|(x, y)| Some((x.parse().ok()?, y.parse().ok()?))),
+                "late" => f.late = v == "1",
+                "lamp" => f.lamp = v == "1",
+                "hay" if herd => hay = v.parse().unwrap_or(0),
                 "crowed" => f.crowed = v.parse().unwrap_or(0),
                 "poop" => {
                     f.poop = v.split(',').filter_map(|p| p.split_once(':')).filter_map(|(x, y)| Some((x.parse().ok()?, y.parse().ok()?))).take(MAX_POOP).collect();
@@ -448,6 +483,7 @@ impl Farm {
                 _ => {}
             }
         }
+        f.fill_trough(hay);
         // The saved spots may lie outside a yard made smaller since.
         let (x0, x1, y0, y1) = f.walk_area();
         for e in &mut f.eggs {
@@ -505,15 +541,27 @@ impl Farm {
             TEND => Some(Errand::Tend),
             c @ PAT0..CHASE0 => self.name_at((c - PAT0) as usize).map(Errand::Pat),
             c @ CHASE0..TEND => self.name_at((c - CHASE0) as usize).map(Errand::Chase),
+            c @ RIDE0..WALK0 if self.herd => self.name_at((c - RIDE0) as usize).map(|n| self.hands_on(n)),
+            c @ WALK0..=LAST if self.herd => self.name_at((c - WALK0) as usize).map(Errand::Walk),
+            c @ CATCH0..=LAST => self.name_at((c - CATCH0) as usize).map(Errand::Catch),
             _ => None,
         }
+    }
+
+    /// What the pet does with the animal called `name` when put right on it.
+    pub fn hands_on(&self, name: String) -> Errand {
+        if self.rideable(&name) { Errand::Ride(name) } else { Errand::Catch(name) }
     }
 
     fn set_size(&mut self, size: usize) {
         self.size = size.min(SIZES.len() - 1);
         let (w, h) = if self.herd { HERD_SIZES } else { SIZES }[self.size];
         self.cells = Cells::new(w, h);
+        let hay = self.grain.len();
         self.grain.clear();
+        if self.herd {
+            self.fill_trough(hay);
+        }
         self.frame_t = 0.0;
         let (x0, x1, y0, y1) = self.walk_area();
         for e in &mut self.eggs {
@@ -555,6 +603,22 @@ impl Farm {
     /// Left edge, right edge and door of the coop or barn.
     fn coop(&self) -> (i32, i32, f32) {
         if self.herd { (3, 45, 24.0) } else { (3, 31, 17.0) }
+    }
+
+    /// Left and right end of the trough, and the row it stands on.
+    fn trough(&self) -> (i32, i32, i32) {
+        let left = self.coop().1 + 6;
+        let right = (self.cells.w * 3 / 5).min(left + 56);
+        (left, right, self.ground_top() + GROUND - 2)
+    }
+
+    /// Puts hay in the trough, spread along it, until it holds `n` mouthfuls.
+    fn fill_trough(&mut self, n: usize) {
+        let (l, r, y) = self.trough();
+        while self.grain.len() < n.min(TROUGH) {
+            let x = self.rng.range(l as f32 + 3.0, r as f32 - 3.0);
+            self.grain.push((x, y as f32 - 3.0));
+        }
     }
 
     fn random_spot(&mut self) -> (f32, f32) {
@@ -624,7 +688,7 @@ impl Farm {
         let k = &KINDS[kind];
         match k.male() {
             Some(m) => self.living().any(|b| b.kind == m && b.grown()),
-            None => self.living().filter(|b| b.kind == kind && b.grown()).count() >= 2,
+            None => self.living().filter(|b| b.info().family() == k.family() && b.grown()).count() >= 2,
         }
     }
 
@@ -635,9 +699,10 @@ impl Farm {
         let late = self.bedtime.unwrap_or_else(|| night_hour(hour.0));
         if late != self.late {
             self.late = late;
-            self.lamp = false;
+            self.lamp = !late;
+            self.changed = true;
         }
-        let night = late && !self.lamp;
+        let night = !self.lamp;
         if night != self.night {
             self.night = night;
             for b in &mut self.birds {
@@ -715,6 +780,7 @@ impl Farm {
     /// Hunger, health, growth, laying and droppings.
     fn live(&mut self, i: usize, dt: f32) {
         let dirt = self.dirt();
+        let (trough, front) = (self.herd.then(|| self.trough()), self.walk_area().3);
         let (in_pond, fertile) = {
             let b = &self.birds[i];
             (self.in_pond(b.x, b.y), self.fertile(b.kind) && b.grown())
@@ -749,7 +815,9 @@ impl Farm {
             b.lay_t += dt;
             if b.lay_t >= k.lay && !in_pond && self.eggs.len() < MAX_EGGS {
                 b.lay_t = 0.0;
-                self.eggs.push(Egg { kind: b.kind, x: b.x - b.face * 2.0, y: b.y, age: 0.0, fertile: fertile && !k.herd });
+                // Behind the trough it would not be seen.
+                let hidden = trough.is_some_and(|t| b.x > t.0 as f32 - 4.0 && b.x < t.1 as f32 + 4.0);
+                self.eggs.push(Egg { kind: b.kind, x: b.x - b.face * 2.0, y: if hidden { front } else { b.y }, age: 0.0, fertile: fertile && !k.herd });
                 self.sounds.push(k.sound);
                 self.changed = true;
             }
@@ -773,14 +841,27 @@ impl Farm {
                 continue;
             }
             let b = &self.birds[i];
-            let (kind, x, y, mother) = (b.kind, b.x, b.y, b.name.clone());
+            let (mut kind, x, y, mother) = (b.kind, b.x, b.y, b.name.clone());
+            // Of the horse family, a foal is mostly a horse and now and then a unicorn.
+            if KINDS[kind].family() == "horse" {
+                let magic = self.living().any(|b| b.info().rare() && b.grown());
+                kind = self.horse_or_wonder(if magic { WONDER.1 } else { WONDER.0 });
+            }
             let j = self.add_bird(kind, 0.0);
             (self.birds[j].x, self.birds[j].y) = (x, y);
             self.birds[j].goal = (x, y);
-            self.notes.push(format!("{mother} vừa sinh bé {}, một con {} con!", self.birds[j].name, KINDS[kind].name.to_lowercase()));
+            let what = if KINDS[kind].rare() { "điều kỳ diệu là một chú kỳ lân" } else { "một con" };
+            let kind_name = if KINDS[kind].rare() { String::new() } else { format!(" {}", KINDS[kind].name.to_lowercase()) };
+            self.notes.push(format!("{mother} vừa sinh bé {}, {what}{kind_name} con!", self.birds[j].name));
             self.sounds.push(KINDS[kind].sound);
             self.changed = true;
         }
+    }
+
+    /// A horse, or with chance `p` a unicorn.
+    fn horse_or_wonder(&mut self, p: f32) -> usize {
+        let horse = birds::kind_index("horse").unwrap_or(0);
+        if self.rng.chance(p) { KINDS[horse].wonder().unwrap_or(horse) } else { horse }
     }
 
     /// Eggs left lying about hatch when a male is around, or go bad.
@@ -854,19 +935,9 @@ impl Farm {
             b.doing = Doing::Walk;
             (b.x, b.y) = (door, y0);
             b.goal = (door + 10.0, y0 + 4.0);
-        } else if let Some(g) = self.grain.iter().enumerate().filter(|_| hungry).min_by(|a, b| {
-            let d = |p: &(f32, f32)| (p.0 - bx).powi(2) + (p.1 - by).powi(2);
-            d(a.1).total_cmp(&d(b.1))
-        }) {
-            let (j, (gx, gy)) = (g.0, *g.1);
+        } else if let Some((j, side, stand, gy)) = self.nearest_food(i).filter(|_| hungry) {
             let b = &mut self.birds[i];
-            // It stands so that its mouth, not its middle, is over the food.
             let reach = b.reach();
-            let mut side = if b.x <= gx { 1.0 } else { -1.0 };
-            if !(x0..=x1).contains(&(gx - side * reach)) {
-                side = -side;
-            }
-            let stand = (gx - side * reach).clamp(x0, x1);
             if b.doing != Doing::Flap {
                 if (stand - b.x).abs() < 2.0 && (gy - b.y).abs() < 1.5 {
                     if reach > 0.0 {
@@ -969,6 +1040,18 @@ impl Farm {
         }
     }
 
+    /// The food animal `i` has the shortest way to: its index, the side it lies on, and where to stand
+    /// so that the mouth, not the middle of the body, is over it.
+    fn nearest_food(&self, i: usize) -> Option<(usize, f32, f32, f32)> {
+        let b = &self.birds[i];
+        let (x0, x1, ..) = self.walk_area();
+        let reach = b.reach();
+        let sides: &[f32] = if reach > 0.0 { &[1.0, -1.0] } else { &[1.0] };
+        let places = self.grain.iter().enumerate().flat_map(|(j, g)| sides.iter().map(move |&side| (j, side, g.0 - side * reach, g.1)));
+        let way = |p: &(usize, f32, f32, f32)| (p.2 - b.x).powi(2) + (p.3 - b.y).powi(2);
+        places.filter(|p| reach == 0.0 || (x0..=x1).contains(&p.2)).min_by(|p, q| way(p).total_cmp(&way(q))).map(|p| (p.0, p.1, p.2.clamp(x0, x1), p.3))
+    }
+
     /// The user woke bird `i` at night: it comes out and stays up for a while, half asleep.
     fn rouse(&mut self, i: usize) {
         let b = &mut self.birds[i];
@@ -1009,6 +1092,11 @@ impl Farm {
     }
 
     fn feed(&mut self) {
+        if self.herd {
+            self.fill_trough(TROUGH);
+            self.sounds.extend([Sfx::Rustle, Sfx::Munch]);
+            return;
+        }
         let (x0, x1, y0, y1) = self.walk_area();
         let mid = self.rng.range(0.25, 0.55) * self.cells.w as f32;
         for _ in 0..16 {
@@ -1019,9 +1107,6 @@ impl Farm {
         }
         self.grain.truncate(60);
         self.sounds.push(Sfx::Rustle);
-        if self.herd {
-            self.sounds.push(Sfx::Munch);
-        }
     }
 
     /// Picks up every egg, for coins.
@@ -1093,7 +1178,10 @@ impl Farm {
                 self.cells.paint(w, self.ps);
                 w.present(p.0, p.1);
             }
-            self.show_out();
+            self.show_out(false);
+        } else if self.any_tame() {
+            // Those with the pet move at its pace, not the yard's.
+            self.show_out(true);
         }
     }
 
@@ -1121,6 +1209,9 @@ impl Farm {
         }
         if matches!(self.drag, Drag::Yard { moved: true, .. } | Drag::Bird { moved: true, .. }) {
             return 1.0 / 60.0;
+        }
+        if self.any_tame() {
+            return 1.0 / 30.0;
         }
         1.0 / self.fps(away)
     }
@@ -1278,9 +1369,13 @@ impl Farm {
             c if (BUY0..BUY0 + KINDS.len() as u32).contains(&c) => {
                 let kind = (c - BUY0) as usize;
                 let price = KINDS[kind].price;
-                if KINDS[kind].herd == self.herd && self.birds.len() < self.max() && *coins >= price {
+                if KINDS[kind].herd == self.herd && !KINDS[kind].rare() && self.birds.len() < self.max() && *coins >= price {
                     *coins -= price;
+                    let kind = if KINDS[kind].wonder().is_some() { self.horse_or_wonder(WONDER.2) } else { kind };
                     let i = self.add_bird(kind, 1.0);
+                    if KINDS[kind].rare() {
+                        self.notes.push("Bất ngờ chưa, con ngựa vừa mua là một chú kỳ lân!".into());
+                    }
                     self.bought = Some(self.birds[i].name.clone());
                     self.startle(i);
                     self.sounds.push(Sfx::Coin);
@@ -1305,6 +1400,14 @@ impl Farm {
                 o.win = None;
                 o.held = false;
             }
+        }
+    }
+
+    /// Puts the animal in the pet's hands in front of the pet's window.
+    pub fn raise_carried(&self) {
+        let carried = |b: &&Bird| b.out.as_ref().is_some_and(|o| matches!(o.tame, Some((roam::Tame::Carried, _))));
+        for w in self.birds.iter().filter(carried).filter_map(|b| b.out.as_ref()?.win.as_ref()) {
+            w.keep_on_top();
         }
     }
 
@@ -1579,6 +1682,8 @@ mod tests {
         let grain = f.grain.len();
         run(&mut f, 200.0);
         assert!(f.grain.len() < grain, "they get their mouths to the food");
+        let hay = f.grain.len();
+        assert_eq!(Farm::parse(true, &f.to_text()).grain.len(), hay, "what is left in the trough is kept");
         f.birds.iter_mut().for_each(|b| b.hunger = 10.0);
         f.birds[0].lay_t = f.birds[0].info().lay;
         (f.birds[0].x, f.birds[0].y) = (60.0, 48.0);
@@ -1642,13 +1747,195 @@ mod tests {
         assert!(f.eggs.is_empty() && f.poop.is_empty());
     }
 
+    #[test]
+    fn hay_goes_into_the_trough_and_no_further_than_it_holds() {
+        for size in 0..3 {
+            let mut f = farm(&["cow", "horse"]);
+            f.set_size(size);
+            f.feed();
+            f.feed();
+            let (l, r, _) = f.trough();
+            assert_eq!(f.grain.len(), TROUGH);
+            assert!(f.grain.iter().all(|g| g.0 > l as f32 && g.0 < r as f32));
+            for b in &mut f.birds {
+                b.hunger = 60.0;
+            }
+            f.on = true;
+            run(&mut f, 60.0);
+            assert!(f.birds.iter().all(|b| b.hunger < 30.0), "size {size}: everyone reaches it");
+        }
+    }
+
+    #[test]
+    fn a_horse_now_and_then_turns_out_a_unicorn() {
+        let mut f = farm(&[]);
+        let magic = (0..4000).filter(|_| KINDS[f.horse_or_wonder(0.1)].rare()).count();
+        assert!((250..600).contains(&magic), "{magic}");
+        let unicorn = birds::kind_index("unicorn").unwrap();
+        let mut coins = 9999;
+        f.command(BUY0 + HERD_SHIFT + unicorn as u32, &mut coins);
+        assert!(f.birds.is_empty(), "never sold as such");
+        f.add_bird(unicorn, 1.0);
+        f.add_bird(birds::kind_index("horse").unwrap(), 1.0);
+        assert!(f.fertile(unicorn), "it has foals with a horse");
+        let g = Farm::parse(true, &f.to_text());
+        assert_eq!(g.birds[0].info().id, "unicorn");
+        assert!(g.birds[0].price() > g.birds[1].price());
+    }
+
+    #[test]
+    fn a_ridden_animal_grows_leaves_the_yard_and_is_free_when_left_alone() {
+        let mut f = farm(&["horse"]);
+        f.on = true;
+        f.pos = Some((200, 700));
+        run(&mut f, 1.0);
+        let name = f.birds[0].name.clone();
+        assert!(f.rideable(&name));
+        let from = f.spot(&name).unwrap();
+        assert_eq!(f.under(from.x, from.y - from.h), Some(name.clone()));
+        assert_eq!(f.under(from.x + 400.0, from.y), None);
+        let mut far = 0.0f32;
+        for _ in 0..80 {
+            let (x, y, up, _) = f.ridden(&name, 112.0).unwrap();
+            assert!(up > 20.0 && y - up > 100.0, "the rider stays on the screen");
+            far = far.max((x - from.x).abs());
+            run_out(&mut f, 0.25, 12);
+        }
+        assert!(far > 100.0, "goes about: {far}");
+        assert!(f.birds[0].out.as_ref().unwrap().big > 0);
+        run_out(&mut f, 2.0, 12);
+        let o = f.birds[0].out.as_ref();
+        assert!(o.is_none_or(|o| o.tame.is_none() && o.big == 0), "small and free again");
+        run_out(&mut f, 90.0, 12);
+        assert!(f.birds[0].out.is_none(), "back in the shut yard");
+    }
+
+    #[test]
+    fn a_led_animal_follows_and_a_carried_one_is_put_down_on_the_floor() {
+        let mut f = farm(&["cow"]);
+        f.on = true;
+        f.pos = Some((200, 700));
+        let name = f.birds[0].name.clone();
+        let at = f.spot(&name).unwrap();
+        for _ in 0..100 {
+            f.led(&name, at.x + 300.0, at.y + 20.0).unwrap();
+            run_out(&mut f, 0.25, 12);
+        }
+        assert!((f.spot(&name).unwrap().x - at.x - 300.0).abs() < 5.0);
+
+        let mut f = Farm::empty(false);
+        f.on = true;
+        f.pos = Some((200, 700));
+        f.add_bird(birds::kind_index("hen").unwrap(), 1.0);
+        f.door_open = true;
+        let name = f.birds[0].name.clone();
+        assert!(!f.rideable(&name));
+        f.carried(&name, 900.0, 500.0, 560.0, 1.0);
+        let r = f.animal_rect(f.level_of(&name).unwrap()).unwrap();
+        assert!(r.left < 900 && r.right > 900 && r.top < 500 && r.bottom > 500 && r.bottom < 560, "bubbles go over it, not over the yard");
+        run_out(&mut f, 1.5, 12);
+        let o = f.birds[0].out.as_ref().unwrap();
+        assert!(o.z == 0.0 && o.tame.is_none());
+    }
+
+    #[test]
+    fn an_animal_stands_still_under_its_bubbles() {
+        let mut f = farm(&["horse", "goat"]);
+        f.on = true;
+        f.pos = Some((200, 700));
+        run(&mut f, 3.0);
+        let level = f.level_of(&f.birds[1].name.clone()).unwrap();
+        f.stay(level);
+        let at = f.animal_rect(level).unwrap();
+        for _ in 0..200 {
+            f.stay(level);
+            f.sim(0.05, (12, 1));
+        }
+        assert!((f.animal_rect(level).unwrap().left - at.left).abs() < 6);
+        assert!(f.animal_rect(f.level0()).is_none());
+        assert!(at.top > f.pos.unwrap().1, "right over its head");
+    }
+
+    /// Draws a person and a cat riding, leading and carrying: `MPETS_PREVIEW=dir cargo test ride_preview -- --ignored`
+    #[test]
+    #[ignore]
+    fn ride_preview() {
+        use crate::character::{Character, Key};
+        use birds::Pose;
+        let dir = std::env::var("MPETS_PREVIEW").unwrap_or_else(|_| ".".into());
+        let (w, h) = (1500usize, 520usize);
+        let mut img = image::RgbaImage::from_pixel(w as u32, h as u32, image::Rgba([200, 220, 200, 255]));
+        let mut blit = |px: &[u32], pw: usize, left: i32, top: i32| {
+            for (i, &p) in px.iter().enumerate() {
+                let (x, y) = (left + (i % pw) as i32, top + (i / pw) as i32);
+                if p >> 24 > 0x7F && x >= 0 && y >= 0 && (x as usize) < w && (y as usize) < h {
+                    img.put_pixel(x as u32, y as u32, image::Rgba([(p >> 16) as u8, (p >> 8) as u8, p as u8, 255]));
+                }
+            }
+        };
+        let kinds = ["horse", "unicorn", "cow", "pig", "goat", "sheep"];
+        for (row, ch) in [Character::person(1, &crate::look::Look::default()), Character::cat_3d(1)].iter().enumerate() {
+            let floor = 240 + row as i32 * 250;
+            let (bw, bh) = ch.body_px();
+            let (cw, chh) = ch.window_size();
+            for (i, id) in kinds.iter().enumerate() {
+                let x = 110 + i as i32 * 210;
+                let s = Sprite::new(&KINDS[birds::kind_index(id).unwrap()], 0, false, false);
+                let ps = 3 + ((bh * 0.8 / s.h as f32).ceil() as i32 - 3).clamp(0, 4);
+                let mut c = Cells::new(s.w + 6, s.h + 7);
+                let (cx, feet) = (c.w as f32 / 2.0, (c.h - 2) as f32);
+            s.draw(&mut c, cx, feet, 1.0, Pose::Step, s.h, false, (0, 0.0));
+                let big: Vec<u32> = (0..c.w * ps * c.h * ps).map(|k| c.get(k % (c.w * ps) / ps, k / (c.w * ps) / ps)).collect();
+                blit(&big, (c.w * ps) as usize, x - c.w * ps / 2, floor - (c.h - 1) * ps);
+                let mut buf = vec![0; cw * chh];
+                ch.compose(&mut buf, cw, chh, if i % 2 == 0 { Key::Dangle0 } else { Key::Dangle1 }, 2, &[], 0);
+                let seat = floor as f32 - s.back() as f32 * ps as f32 + bh * 0.2;
+                blit(&buf, cw, x - (s.w * ps) / 10 - cw as i32 / 2, seat as i32 - chh as i32);
+            }
+            let x = 1380;
+            let mut buf = vec![0; cw * chh];
+            ch.compose(&mut buf, cw, chh, Key::Stand, 2, &[], 0);
+            blit(&buf, cw, x - cw as i32 / 2, floor - chh as i32);
+            let s = Sprite::new(&KINDS[0], 0, false, false);
+            let mut c = Cells::new(s.w + 6, s.h + 7);
+            let (cx, feet) = (c.w as f32 / 2.0, (c.h - 2) as f32);
+            s.draw(&mut c, cx, feet, 1.0, Pose::Stand, s.h, false, (0, 0.0));
+            let big: Vec<u32> = (0..c.w * 3 * c.h * 3).map(|k| c.get(k % (c.w * 3) / 3, k / (c.w * 3) / 3)).collect();
+            let hands = if row == 0 { (x as f32 + bw * 0.3, floor as f32 - bh * 0.4) } else { (x as f32 + bw * 0.3, floor as f32 - bh * 0.45) };
+            blit(&big, (c.w * 3) as usize, hands.0 as i32 - c.w * 3 / 2, (hands.1 + s.h as f32 * 1.5) as i32 - (c.h - 1) * 3);
+        }
+        img.save(format!("{dir}/ride.png")).unwrap();
+    }
+
+    #[test]
+    fn the_lamp_can_be_switched_by_day_and_is_remembered() {
+        for id in ["cow", "hen"] {
+            let mut f = farm(&[id, id]);
+            f.herd = id == "cow";
+            f.on = true;
+            let lamp = f.shift() + LAMP;
+            run(&mut f, 5.0);
+            assert!(!f.night);
+            assert!(f.panel(f.level0(), 0).items.iter().any(|i| i.id == lamp), "the switch is there by day too");
+            f.command(lamp, &mut 0);
+            run(&mut f, 120.0);
+            assert!(f.night && f.birds.iter().all(|b| b.doing == Doing::Sleep), "{id}: dark, all to bed");
+            let mut g = Farm::parse(f.herd, &f.to_text());
+            run(&mut g, 1.0);
+            assert!(g.night, "still off after a restart");
+            f.command(lamp, &mut 0);
+            run(&mut f, 5.0);
+            assert!(!f.night && f.birds.iter().all(|b| b.doing != Doing::Sleep));
+        }
+    }
+
     /// Exports the yard by day, at a dance and at night: `MPETS_PREVIEW=dir cargo test farm_preview -- --ignored`
     #[test]
     #[ignore]
     fn farm_preview() {
         let dir = std::env::var("MPETS_PREVIEW").unwrap_or_else(|_| ".".into());
         let herd = std::env::var("MPETS_HERD").is_ok();
-        let ids: &[&str] = if herd { &["pig", "cow", "goat", "sheep", "horse", "cow"] } else { &["hen", "hen", "rooster", "duck", "duck", "goose", "quail"] };
+        let ids: &[&str] = if herd { &["pig", "cow", "goat", "sheep", "horse", "unicorn"] } else { &["hen", "hen", "rooster", "duck", "duck", "goose", "quail"] };
         let mut f = farm(ids);
         f.door_open = std::env::var("MPETS_GATE").is_ok();
         f.add_bird(birds::kind_index(ids[1]).unwrap(), 0.2);
@@ -1696,7 +1983,7 @@ mod tests {
         let dir = std::env::var("MPETS_PREVIEW").unwrap_or_else(|_| ".".into());
         use birds::Pose;
         let poses = [Pose::Stand, Pose::Step, Pose::Peck, Pose::LiftBack, Pose::LiftFront];
-        let mut c = Cells::new(34 * 7, 28 * 15);
+        let mut c = Cells::new(34 * 7, 28 * 18);
         c.px.fill(0xFF9A_C878);
         for (row, (k, v)) in KINDS.iter().filter(|k| k.herd).flat_map(|k| (0..3).map(move |v| (k, v))).enumerate() {
             let feet = row as f32 * 28.0 + 26.0;
